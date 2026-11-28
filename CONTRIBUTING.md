@@ -12,6 +12,12 @@ Check the [issue list](https://github.com/frost-1256/sweet-ime/issues) for simil
 - **Conversion errors or candidate ranking** reports should include the reading, the candidate you got, and the candidate you expected. Include the preceding text or your AI conversion setting if it affects the result.
 - **Feature requests** should describe what you are trying to do and what would make it easier.
 
+Follow these rules when you open an issue:
+
+- Report one problem per issue. Do not add a different problem as a comment on an existing issue; open a new issue instead.
+- Always start from a template. Issues that do not fit a template may be closed.
+- Use **GitHub に送る** in the settings app only for conversion results. Report display or behavior problems with the bug report template and suggestions with the feature request template.
+
 Replace personal details and private input history in examples, logs, and screenshots with information you can share publicly.
 
 ## Make a change
