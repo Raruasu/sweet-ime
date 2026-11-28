@@ -78,7 +78,7 @@ final class Native {
     /** Learn nothing in this field (a password or a private tab). */
     static native void setPrivate(long ctx, boolean on);
     /** Whether the field may contribute Alpha feedback (an ordinary text field). */
-    static native void setFeedbackField(long ctx, boolean on);
+    static native void setFeedbackField(long ctx, boolean on, int inputType);
     /** Sends pending Alpha feedback without waiting for the batch window. */
     static native void feedbackFlush();
     /** The compiled-in Alpha feedback destination, or null when this build cannot send. */

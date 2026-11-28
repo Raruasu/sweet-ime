@@ -35,11 +35,16 @@ const ITEM: char = '\u{1e}';
 static DICT_PATH: OnceLock<PathBuf> = OnceLock::new();
 
 /// Whether the last field started may send Alpha feedback, for the debug menu.
-static FEEDBACK_FIELD: std::sync::Mutex<&str> = std::sync::Mutex::new("まだ入力欄を開いていません");
+static FEEDBACK_FIELD: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
 /// The Alpha feedback state for the settings screen's debug menu.
 pub fn feedback_debug(consent_file: &Path) -> String {
-    let field = *FEEDBACK_FIELD.lock().unwrap_or_else(|e| e.into_inner());
+    let field = FEEDBACK_FIELD.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let field = if field.is_empty() {
+        "まだ入力欄を開いていません".to_string()
+    } else {
+        field
+    };
     format!("最後に開いた入力欄: {field}\n{}", alpha_feedback::debug_report(alpha_feedback::consent_at(consent_file).is_some()))
 }
 
@@ -168,6 +173,8 @@ pub struct Context {
     /// The field may contribute Alpha feedback (an ordinary text field), as
     /// the Java side judged from its input type.
     feedback_field: bool,
+    /// The field's Android input type; 0 when no editor is focused.
+    input_type: i32,
     /// The consent in effect for this field, read when the field started.
     feedback: Option<alpha_feedback::Consent>,
 }
@@ -189,6 +196,7 @@ impl Context {
             listed: Vec::new(),
             private_field: false,
             feedback_field: false,
+            input_type: 0,
             feedback: None,
         }
     }
@@ -204,8 +212,9 @@ impl Context {
 
     /// Whether the new field is an ordinary text field that may send
     /// feedback; the consent file is read again here.
-    pub fn set_feedback_field(&mut self, on: bool) {
+    pub fn set_feedback_field(&mut self, on: bool, input_type: i32) {
         self.feedback_field = on;
+        self.input_type = input_type;
         self.refresh_feedback();
     }
 
@@ -220,7 +229,12 @@ impl Context {
         } else {
             "対象"
         };
-        *FEEDBACK_FIELD.lock().unwrap_or_else(|e| e.into_inner()) = status;
+        // A window without an editor (such as this settings screen) also
+        // starts input; keep the last real field's status for the debug menu.
+        if self.input_type != 0 {
+            *FEEDBACK_FIELD.lock().unwrap_or_else(|e| e.into_inner()) =
+                format!("{status} [inputType=0x{:x}]", self.input_type);
+        }
         self.feedback = consent.filter(|_| self.feedback_field && !self.private_field);
         self.session.capture_feedback = self.feedback.is_some();
     }

@@ -75,6 +75,8 @@ public final class SweetIme extends InputMethodService implements KeyboardView.L
     private boolean privateField;
     /** The field is plain text that may contribute Alpha feedback (see feedbackField). */
     private boolean feedbackField;
+    /** The current field's input type, shown in the feedback debug menu. */
+    private int fieldInputType;
     /** Direct English input (the あ/A key) or a field that wants no conversion. */
     private boolean english;
     /** The globe key's choice for ordinary text fields, kept across fields. */
@@ -268,7 +270,7 @@ public final class SweetIme extends InputMethodService implements KeyboardView.L
             ctx = Native.create();
             if (ctx != 0) {
                 Native.setPrivate(ctx, privateField);
-                Native.setFeedbackField(ctx, feedbackField);
+                Native.setFeedbackField(ctx, feedbackField, fieldInputType);
             }
             String before = textBeforeCursor();
             if (before != null) Native.setLeftContext(ctx, before);
@@ -446,13 +448,17 @@ public final class SweetIme extends InputMethodService implements KeyboardView.L
     /**
      * Alpha feedback is collected only from plain text fields: not from
      * passwords, addresses, names, URLs, filters or any other variation.
+     * Web editors (WEB_EDIT_TEXT, used by browsers such as Firefox) and mail
+     * subjects count as plain text.
      */
     private static boolean feedbackField(int inputType) {
         if ((inputType & EditorInfo.TYPE_MASK_CLASS) != EditorInfo.TYPE_CLASS_TEXT) return false;
         int variation = inputType & EditorInfo.TYPE_MASK_VARIATION;
         return variation == EditorInfo.TYPE_TEXT_VARIATION_NORMAL
                 || variation == EditorInfo.TYPE_TEXT_VARIATION_SHORT_MESSAGE
-                || variation == EditorInfo.TYPE_TEXT_VARIATION_LONG_MESSAGE;
+                || variation == EditorInfo.TYPE_TEXT_VARIATION_LONG_MESSAGE
+                || variation == EditorInfo.TYPE_TEXT_VARIATION_EMAIL_SUBJECT
+                || variation == EditorInfo.TYPE_TEXT_VARIATION_WEB_EDIT_TEXT;
     }
 
     @Override
@@ -473,10 +479,11 @@ public final class SweetIme extends InputMethodService implements KeyboardView.L
                 || (cls == EditorInfo.TYPE_CLASS_NUMBER
                     && variation == EditorInfo.TYPE_NUMBER_VARIATION_PASSWORD);
         privateField = fieldPassword || (attr.imeOptions & EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0;
+        fieldInputType = attr.inputType;
         feedbackField = !privateField && feedbackField(attr.inputType);
         if (ctx != 0) {
             Native.setPrivate(ctx, privateField);
-            Native.setFeedbackField(ctx, feedbackField);
+            Native.setFeedbackField(ctx, feedbackField, fieldInputType);
         }
         if (clipboardPanel != null) clipboardPanel.setInputActive(false, privateField);
         clipboardOpen = false;

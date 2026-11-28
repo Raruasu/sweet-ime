@@ -487,9 +487,10 @@ pub unsafe extern "system" fn Java_io_github_sweetime_Native_setFeedbackField(
     _: JClass,
     p: jlong,
     on: jboolean,
+    input_type: jint,
 ) {
     let c = unsafe { ctx(p) };
-    guard((), || c.set_feedback_field(on != 0));
+    guard((), || c.set_feedback_field(on != 0, input_type));
 }
 
 /// Sends pending feedback without waiting for the batch window.
