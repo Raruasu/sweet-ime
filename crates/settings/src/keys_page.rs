@@ -84,6 +84,8 @@ impl KeysPage {
                 first = false;
                 let duplicate = self.map.bindings.iter().filter(|x| x.chord == b.chord && x.when == b.when).count() > 1;
                 ui.horizontal(|ui| {
+                    // As tall as the buttons, so the labels center beside them.
+                    ui.set_min_height(30.0);
                     // Fixed-width key column.
                     let w = ui.label(RichText::new(chord_text).strong()).rect.width();
                     ui.add_space((170.0 - w).max(8.0));

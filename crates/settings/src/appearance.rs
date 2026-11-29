@@ -104,10 +104,16 @@ impl Appearance {
         if selected {
             button = button.fill(self.selected).stroke(Stroke::NONE);
         }
-        let response = ui.add(button);
+        // Leave room for the marker between the edge and the label.
+        let response = ui
+            .scope(|ui| {
+                ui.spacing_mut().button_padding.x = 20.0;
+                ui.add(button)
+            })
+            .inner;
         if selected {
             let marker = egui::Rect::from_center_size(
-                egui::pos2(response.rect.left() + 6.0, response.rect.center().y),
+                egui::pos2(response.rect.left() + 9.0, response.rect.center().y),
                 Vec2::new(3.0, 16.0),
             );
             ui.painter()

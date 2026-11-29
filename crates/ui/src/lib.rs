@@ -16,6 +16,9 @@ pub fn setup(ctx: &egui::Context) {
     ctx.all_styles_mut(|s| {
         s.spacing.item_spacing = Vec2::new(10.0, 10.0);
         s.spacing.button_padding = Vec2::new(14.0, 6.0);
+        // Rows start as tall as a button, so labels center beside buttons
+        // added after them.
+        s.spacing.interact_size.y = 32.0;
         s.text_styles
             .insert(egui::TextStyle::Body, egui::FontId::proportional(15.0));
         s.text_styles
@@ -40,7 +43,7 @@ fn install_fonts(ctx: &egui::Context) {
             data.index = index;
             if matches!(name.as_str(), "yugothic" | "meiryo" | "hiragino" | "ja") {
                 // Adjust the primary fonts for vertical alignment in buttons.
-                data.tweak.y_offset_factor = 0.12;
+                data.tweak.y_offset_factor = 0.25;
             }
             fonts
                 .font_data
@@ -163,6 +166,25 @@ fn fontconfig_fonts(output: &str) -> Vec<(String, String, u32)> {
     fonts
 }
 
+/// The style's animation time for the widget `id`, or zero when the widget
+/// was not drawn in the previous frame. Automatic ids repeat across pages,
+/// so without this a widget on a newly opened page would animate from the
+/// state of another page's widget.
+fn animation_time(ui: &egui::Ui, id: egui::Id) -> f32 {
+    let frame = ui.ctx().cumulative_frame_nr();
+    let key = id.with("sweet_ui_drawn");
+    let last: Option<u64> = ui.ctx().data_mut(|d| {
+        let last = d.get_temp(key);
+        d.insert_temp(key, frame);
+        last
+    });
+    if last.is_some_and(|last| last + 1 >= frame) {
+        ui.style().animation_time
+    } else {
+        0.0
+    }
+}
+
 /// A Windows 11 style on/off switch.
 pub fn toggle(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
     let size = Vec2::new(40.0, 20.0);
@@ -171,9 +193,8 @@ pub fn toggle(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
         *on = !*on;
         response.mark_changed();
     }
-    let t = ui
-        .ctx()
-        .animate_bool_with_time(response.id, *on, ui.style().animation_time);
+    let time = animation_time(ui, response.id);
+    let t = ui.ctx().animate_bool_with_time(response.id, *on, time);
     let accent = ui.visuals().selection.bg_fill;
     let off_stroke = ui.visuals().widgets.inactive.fg_stroke.color;
     let radius = rect.height() / 2.0;
@@ -270,8 +291,8 @@ pub fn segmented<T: PartialEq + Copy>(
     value: &mut T,
     options: &[(T, &str)],
 ) -> egui::Response {
-    const PAD_X: f32 = 14.0;
-    const HEIGHT: f32 = 32.0;
+    const PAD_X: f32 = 16.0;
+    const HEIGHT: f32 = 36.0;
     const INSET: f32 = 3.0;
     const GAP: f32 = 2.0;
     let font = egui::TextStyle::Button.resolve(ui.style());
@@ -325,7 +346,7 @@ pub fn segmented<T: PartialEq + Copy>(
         painter.rect_filled(segments[i], inner_radius, hover_fill(&visuals, track));
     }
     if let Some(i) = chosen {
-        let time = ui.style().animation_time;
+        let time = animation_time(ui, response.id);
         let ctx = ui.ctx();
         let left = ctx.animate_value_with_time(response.id.with("left"), segments[i].left(), time);
         let right =
@@ -333,8 +354,8 @@ pub fn segmented<T: PartialEq + Copy>(
         let thumb = egui::Rect::from_x_y_ranges(left..=right, segments[i].y_range());
         painter.rect_filled(thumb, inner_radius, chosen_fill(&visuals, track));
         let bar = egui::Rect::from_center_size(
-            egui::pos2(thumb.center().x, thumb.bottom() - 2.5),
-            Vec2::new(16.0, 3.0),
+            egui::pos2(thumb.center().x, thumb.bottom() - 3.0),
+            Vec2::new(14.0, 3.0),
         );
         painter.rect_filled(bar, 1.5, visuals.selection.bg_fill);
     }
@@ -344,7 +365,8 @@ pub fn segmented<T: PartialEq + Copy>(
         } else {
             visuals.text_color()
         };
-        let pos = segment.center() - galley.size() / 2.0 - Vec2::new(0.0, 1.0);
+        // Center the text in the space above the accent bar.
+        let pos = segment.center() - galley.size() / 2.0 - Vec2::new(0.0, 1.5);
         painter.galley(pos, galley, ink);
     }
     response

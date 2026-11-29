@@ -369,6 +369,56 @@ fn color_field(ui: &mut egui::Ui, label: &str, rgb: &mut [u8; 3]) -> bool {
     changed
 }
 
+/// The outline of `rect` with corners of `radius`, clockwise from the top left.
+fn rounded_outline(rect: egui::Rect, radius: f32) -> Vec<egui::Pos2> {
+    const STEPS: usize = 6;
+    let corners = [
+        (pos2(rect.right() - radius, rect.top() + radius), -90.0f32),
+        (pos2(rect.right() - radius, rect.bottom() - radius), 0.0),
+        (pos2(rect.left() + radius, rect.bottom() - radius), 90.0),
+        (pos2(rect.left() + radius, rect.top() + radius), 180.0),
+    ];
+    let mut points = Vec::with_capacity(4 * (STEPS + 1));
+    for (center, start) in corners {
+        for step in 0..=STEPS {
+            let angle = (start + 90.0 * step as f32 / STEPS as f32).to_radians();
+            points.push(center + radius * vec2(angle.cos(), angle.sin()));
+        }
+    }
+    points
+}
+
+/// Clips the convex polygon `subject` to the convex polygon `clip`; both wind
+/// clockwise on screen (y down).
+fn clip_convex(subject: &[egui::Pos2], clip: &[egui::Pos2]) -> Vec<egui::Pos2> {
+    let mut output = subject.to_vec();
+    for (i, &a) in clip.iter().enumerate() {
+        let b = clip[(i + 1) % clip.len()];
+        let inside = |p: egui::Pos2| (b - a).x * (p - a).y - (b - a).y * (p - a).x >= 0.0;
+        let input = std::mem::take(&mut output);
+        for (j, &p) in input.iter().enumerate() {
+            let q = input[(j + 1) % input.len()];
+            let (p_in, q_in) = (inside(p), inside(q));
+            if p_in {
+                output.push(p);
+            }
+            if p_in != q_in {
+                let d = q - p;
+                let e = b - a;
+                let denom = e.x * d.y - e.y * d.x;
+                if denom != 0.0 {
+                    let t = (e.x * (a - p).y - e.y * (a - p).x) / denom;
+                    output.push(p + d * t);
+                }
+            }
+        }
+        if output.is_empty() {
+            break;
+        }
+    }
+    output
+}
+
 fn tile(
     ui: &mut egui::Ui,
     name: &str,
@@ -406,16 +456,21 @@ fn tile(
         let dark_sq = Color32::from_gray(120);
         let cols = (win.width() / cell).ceil() as usize;
         let rows = (win.height() / cell).ceil() as usize;
+        // Keep the squares inside the window's rounded corners.
+        let outline = rounded_outline(win, 6.0);
         for row in 0..rows {
             for col in 0..cols {
                 let min = pos2(win.left() + col as f32 * cell, win.top() + row as f32 * cell);
                 let max = pos2((min.x + cell).min(win.right()), (min.y + cell).min(win.bottom()));
-                let sq = egui::Rect::from_min_max(min, max);
-                painter.rect_filled(
-                    sq,
-                    CornerRadius::ZERO,
-                    if (row + col) % 2 == 0 { light_sq } else { dark_sq },
-                );
+                let square = [min, pos2(max.x, min.y), max, pos2(min.x, max.y)];
+                let clipped = clip_convex(&square, &outline);
+                if clipped.len() >= 3 {
+                    painter.add(egui::Shape::convex_polygon(
+                        clipped,
+                        if (row + col) % 2 == 0 { light_sq } else { dark_sq },
+                        Stroke::NONE,
+                    ));
+                }
             }
         }
     }
@@ -452,21 +507,21 @@ fn tile(
                 Color32::from_rgba_unmultiplied(h.0, h.1, h.2, a),
             );
             let bar = egui::Rect::from_min_max(
-                pos2(win.left() + 4.0, top + 8.0),
-                pos2(win.left() + 7.0, top + row_h - 8.0),
+                pos2(win.left() + 7.0, top + 8.0),
+                pos2(win.left() + 10.0, top + row_h - 8.0),
             );
             painter.rect_filled(bar, CornerRadius::same(1), accent);
         }
         let y = top + row_h / 2.0;
         painter.text(
-            pos2(win.left() + 16.0, y),
+            pos2(win.left() + 18.0, y),
             Align2::LEFT_CENTER,
             (i + 1).to_string(),
             FontId::proportional(11.0),
             c32(c.sub),
         );
         painter.text(
-            pos2(win.left() + 32.0, y),
+            pos2(win.left() + 34.0, y),
             Align2::LEFT_CENTER,
             *word,
             FontId::proportional(14.0),
@@ -489,4 +544,37 @@ fn tile(
         label_color,
     );
     response.on_hover_text(hover_text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn checkerboard_squares_stay_inside_rounded_corners() {
+        let win = egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(100.0, 50.0));
+        let outline = rounded_outline(win, 6.0);
+        let square = |x: f32, y: f32| {
+            [
+                pos2(x, y),
+                pos2(x + 10.0, y),
+                pos2(x + 10.0, y + 10.0),
+                pos2(x, y + 10.0),
+            ]
+        };
+        // A square away from the corners is kept whole.
+        assert_eq!(
+            clip_convex(&square(40.0, 20.0), &outline),
+            square(40.0, 20.0).to_vec()
+        );
+        // A corner square loses its corner but keeps the rest.
+        let corner = clip_convex(&square(0.0, 0.0), &outline);
+        assert!(corner.len() > 4);
+        assert!(
+            corner
+                .iter()
+                .all(|p| p.distance(pos2(6.0, 6.0)) <= 6.01 || p.x >= 6.0 || p.y >= 6.0)
+        );
+        assert!(!corner.contains(&pos2(0.0, 0.0)));
+    }
 }
