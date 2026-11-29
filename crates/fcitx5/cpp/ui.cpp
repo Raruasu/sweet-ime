@@ -34,6 +34,7 @@
 #include <wayland-client.h>
 #include <wayland_public.h>
 #include "ext-background-effect-v1-client-protocol.h"
+#include "input-method-unstable-v1-client-protocol.h"
 #include "input-method-unstable-v2-client-protocol.h"
 #define namespace wl_namespace
 #include "wlr-layer-shell-unstable-v1-client-protocol.h"
@@ -1051,6 +1052,7 @@ public:
                 wl_proxy_destroy(reinterpret_cast<wl_proxy *>(layerShell_));
             }
         }
+        if (inputPanel_) zwp_input_panel_v1_destroy(inputPanel_);
         if (shm_) wl_shm_destroy(shm_);
         if (compositor_) wl_compositor_destroy(compositor_);
         if (registry_) wl_registry_destroy(registry_);
@@ -1072,6 +1074,10 @@ public:
             imPopupSurface_ = nullptr;
             imPopupOwner_ = nullptr;
         }
+        if (panelSurface_) {
+            zwp_input_panel_surface_v1_destroy(panelSurface_);
+            panelSurface_ = nullptr;
+        }
         if (layerSurface_) {
             zwlr_layer_surface_v1_destroy(layerSurface_);
             layerSurface_ = nullptr;
@@ -1090,7 +1096,7 @@ public:
     }
 
     PresentResult present(SweetPanelRenderer &renderer, const fcitx::Rect &cursor,
-                          zwp_input_method_v2 *rawIm = nullptr) {
+                          zwp_input_method_v2 *rawIm = nullptr, bool inputMethodV1 = false) {
         if (!ready()) return PresentResult::Failed;
         const int w = renderer.width();
         const int h = renderer.height();
@@ -1102,7 +1108,7 @@ public:
         if (rawIm) {
             // Wayland native input-method-v2 popup: the compositor positions the
             // surface directly at the focused text caret (Niri, Hyprland, Sway, ...).
-            if (layerSurface_ || (imPopupSurface_ && imPopupOwner_ != rawIm)) {
+            if (layerSurface_ || panelSurface_ || (imPopupSurface_ && imPopupOwner_ != rawIm)) {
                 hide();
             }
             if (!surface_) {
@@ -1117,8 +1123,27 @@ public:
                 imPopupOwner_ = rawIm;
                 configured_ = true;
             }
+        } else if (inputMethodV1 && inputPanel_) {
+            // input-method-v1, as KWin uses for its virtual keyboard: an overlay
+            // panel, which the compositor shows next to the text cursor. The
+            // input method does not learn the cursor position in this protocol.
+            if (layerSurface_ || imPopupSurface_) {
+                hide();
+            }
+            if (!surface_) {
+                surface_ = wl_compositor_create_surface(compositor_);
+                if (!surface_) return PresentResult::Failed;
+                wl_surface_add_listener(surface_, &kSurfaceListener, this);
+                panelSurface_ = zwp_input_panel_v1_get_input_panel_surface(inputPanel_, surface_);
+                if (!panelSurface_) {
+                    hide();
+                    return PresentResult::Failed;
+                }
+                zwp_input_panel_surface_v1_set_overlay_panel(panelSurface_);
+                configured_ = true;
+            }
         } else {
-            if (imPopupSurface_) {
+            if (imPopupSurface_ || panelSurface_) {
                 hide();
             }
             if (!surface_) {
@@ -1415,6 +1440,9 @@ private:
             self->layerShellVersion_ = std::min(version, 3u);
             self->layerShell_ = static_cast<zwlr_layer_shell_v1 *>(wl_registry_bind(
                 reg, name, &zwlr_layer_shell_v1_interface, self->layerShellVersion_));
+        } else if (std::strcmp(iface, zwp_input_panel_v1_interface.name) == 0 && !self->inputPanel_) {
+            self->inputPanel_ = static_cast<zwp_input_panel_v1 *>(
+                wl_registry_bind(reg, name, &zwp_input_panel_v1_interface, 1));
         } else if (std::strcmp(iface, ext_background_effect_manager_v1_interface.name) == 0) {
             self->bgEffectManager_ = static_cast<ext_background_effect_manager_v1 *>(
                 wl_registry_bind(reg, name, &ext_background_effect_manager_v1_interface, 1));
@@ -1621,6 +1649,8 @@ private:
     wl_surface *surface_ = nullptr;
     zwlr_layer_surface_v1 *layerSurface_ = nullptr;
     zwp_input_popup_surface_v2 *imPopupSurface_ = nullptr;
+    zwp_input_panel_v1 *inputPanel_ = nullptr;
+    zwp_input_panel_surface_v1 *panelSurface_ = nullptr;
     zwp_input_method_v2 *imPopupOwner_ = nullptr;
     std::array<ShmSlot, 4> slots_{};
     fcitx::Rect lastCursor_{};
@@ -1960,13 +1990,17 @@ private:
         if (kind == BackendKind::Wayland) {
             if (auto it = wlPopups_.find(name); it != wlPopups_.end()) {
                 zwp_input_method_v2 *rawIm = nullptr;
-                if (auto *ic = activeIC_.get(); ic && ic->frontendName() == "wayland_v2") {
+                bool inputMethodV1 = false;
+                if (auto *ic = activeIC_.get(); ic && ic->frontendName() == "wayland") {
+                    inputMethodV1 = true;
+                } else if (ic && ic->frontendName() == "wayland_v2") {
                     if (auto *waylandim = instance_->addonManager().addon("waylandim", true)) {
                         auto *im = waylandim->call<fcitx::IWaylandIMModule::getInputMethodV2>(ic);
                         rawIm = extractRawInputMethodV2(im);
                     }
                 }
-                const auto res = it->second->present(renderer_, activeCursor_, rawIm);
+                const auto res =
+                    it->second->present(renderer_, activeCursor_, rawIm, inputMethodV1);
                 ok = (res == WaylandPopup::PresentResult::Ok ||
                       res == WaylandPopup::PresentResult::PendingConfigure);
                 completed = (res == WaylandPopup::PresentResult::Ok);
