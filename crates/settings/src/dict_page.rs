@@ -103,33 +103,44 @@ impl DictPage {
                             .desired_width(260.0),
                     );
                     ui.end_row();
-                });
-            ui.horizontal(|ui| {
-                let label = if self.editing.is_some() {
-                    "保存"
-                } else {
-                    "登録"
-                };
-                if ui.add(sweet_ui::primary_button(ui, label)).clicked() {
-                    let r = match self.editing {
-                        Some(i) => {
-                            dict.replace(i, &self.reading, &self.surface, &self.pos, &self.comment)
+                    // Under the fields, not the labels.
+                    ui.label("");
+                    ui.horizontal(|ui| {
+                        let label = if self.editing.is_some() {
+                            "保存"
+                        } else {
+                            "登録"
+                        };
+                        if ui.add(sweet_ui::primary_button(ui, label)).clicked() {
+                            let r = match self.editing {
+                                Some(i) => dict.replace(
+                                    i,
+                                    &self.reading,
+                                    &self.surface,
+                                    &self.pos,
+                                    &self.comment,
+                                ),
+                                None => {
+                                    dict.add(&self.reading, &self.surface, &self.pos, &self.comment)
+                                }
+                            };
+                            let ok = r.is_ok();
+                            *status = Some(match r {
+                                Ok(()) => {
+                                    (format!("「{}」を登録しました。", self.surface.trim()), true)
+                                }
+                                Err(e) => (e.to_string(), false),
+                            });
+                            if ok {
+                                self.clear_form();
+                            }
                         }
-                        None => dict.add(&self.reading, &self.surface, &self.pos, &self.comment),
-                    };
-                    let ok = r.is_ok();
-                    *status = Some(match r {
-                        Ok(()) => (format!("「{}」を登録しました。", self.surface.trim()), true),
-                        Err(e) => (e.to_string(), false),
+                        if self.editing.is_some() && ui.button("取り消し").clicked() {
+                            self.clear_form();
+                        }
                     });
-                    if ok {
-                        self.clear_form();
-                    }
-                }
-                if self.editing.is_some() && ui.button("取り消し").clicked() {
-                    self.clear_form();
-                }
-            });
+                    ui.end_row();
+                });
         });
 
         card_frame(ui).show(ui, |ui| {

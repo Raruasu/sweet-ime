@@ -1246,14 +1246,13 @@ impl App {
             ui.hyperlink_to("small モデルページ", ModelKind::Small.url());
             ui.label(RichText::new("·").weak());
             ui.hyperlink_to("sweet-zenz モデルページ", ModelKind::SweetSmall.url());
-            if let Some(dir) = &data_dir {
-                ui.label(RichText::new("·").weak());
-                if ui.small_button("モデルフォルダを開く").clicked() {
-                    let _ = std::fs::create_dir_all(dir);
-                    super::open_folder(dir);
-                }
-            }
         });
+        if let Some(dir) = &data_dir
+            && ui.button("モデルフォルダを開く").clicked()
+        {
+            let _ = std::fs::create_dir_all(dir);
+            super::open_folder(dir);
+        }
     }
 }
 

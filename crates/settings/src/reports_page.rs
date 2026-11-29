@@ -99,13 +99,17 @@ impl ReportsSection {
                      直後に Ctrl+F12 を押しても追加できます(キーは「キー」で変えられます)。報告はこの PC の中だけに\
                      保存され、「GitHub に送る」で開く画面で内容を確かめて送信するまで、どこにも送られません。",
                 )
+                .small()
                 .weak(),
             );
             ui.horizontal(|ui| {
+                // The two fields share the row beside the button.
+                let add_w = ui.spacing().interact_size.y * 2.0;
+                let field_w = ((ui.available_width() - add_w) / 2.0 - ui.spacing().item_spacing.x).max(120.0);
                 let reading = egui::TextEdit::singleline(&mut self.reading).hint_text("読み(例: ほかにあんある)");
-                ui.add(reading.desired_width(180.0));
+                ui.add(reading.desired_width(field_w));
                 let wanted = egui::TextEdit::singleline(&mut self.wanted).hint_text("期待する変換(例: 他に案ある)");
-                ui.add(wanted.desired_width(180.0));
+                ui.add(wanted.desired_width(field_w));
                 let ready = !self.reading.trim().is_empty() && !self.wanted.trim().is_empty();
                 if ui
                     .add_enabled(ready, sweet_ui::accent_button(ui, "追加"))

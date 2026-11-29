@@ -84,6 +84,12 @@ pub(super) fn apply(ui: &mut Ui, theme: Theme, user_theme: &UserTheme) -> Appear
     }
     visuals.selection.bg_fill = accent;
     visuals.selection.stroke.color = sweet_ui::contrasting_ink(accent);
+    // Links in the accent color, adjusted to stay readable on the page.
+    visuals.hyperlink_color = if colors.dark {
+        accent.lerp_to_gamma(Color32::WHITE, 0.35)
+    } else {
+        accent.lerp_to_gamma(Color32::BLACK, 0.3)
+    };
 
     Appearance {
         background,

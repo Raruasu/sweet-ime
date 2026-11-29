@@ -48,6 +48,8 @@ pub fn apply_shapes(visuals: &mut egui::Visuals) {
     }
     visuals.window_corner_radius = CornerRadius::same(RADIUS_CARD);
     visuals.menu_corner_radius = CornerRadius::same(RADIUS_CARD);
+    // Round slider knobs, like the switch knobs.
+    visuals.handle_shape = egui::style::HandleShape::Circle;
 }
 
 /// Applies fonts and spacing. Call once from the app constructor.

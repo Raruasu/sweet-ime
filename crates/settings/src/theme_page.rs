@@ -12,7 +12,17 @@ use sweet_ui::eframe::egui::{
 };
 use sweet_ui::metrics::{L, M, RADIUS_CARD, RADIUS_CONTROL, RADIUS_SMALL, S, XS};
 
+/// The smallest theme tile; tiles grow to fill each row of the gallery.
 const TILE: Vec2 = Vec2::new(176.0, 150.0);
+
+/// The width of theme tiles that fill rows of `available` width evenly.
+fn tile_width(available: f32) -> f32 {
+    let columns = ((available + M) / (TILE.x + M)).floor().max(1.0);
+    // Stay just under the row width, so rounding never wraps a tile.
+    ((available - M * (columns - 1.0)) / columns - 0.5)
+        .floor()
+        .max(TILE.x)
+}
 
 fn c32(v: Rgb) -> Color32 {
     Color32::from_rgb(v.0, v.1, v.2)
@@ -52,12 +62,15 @@ pub fn ui(
         let note = "fcitx5 の候補ウィンドウのテーマとして書き込みます (ほかの入力メソッドにも使われます)。デフォルトはデスクトップのライト/ダークに合わせます。";
         ui.label(RichText::new(note).small().weak());
         ui.add_space(4.0);
+        let tile_w = tile_width(ui.available_width());
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(M, M);
             for t in Theme::BUILTINS {
                 let colors = t.colors(sys_light);
                 let name = if t == Theme::Default { "デフォルト" } else { t.label() };
-                if tile(ui, name, t.label(), colors, *current == t).clicked() && *current != t {
+                if tile(ui, tile_w, name, t.label(), colors, *current == t).clicked()
+                    && *current != t
+                {
                     *current = t;
                     change.theme_selected = true;
                 }
@@ -101,6 +114,7 @@ pub fn ui(
             let colors = user_theme.colors();
             if tile(
                 ui,
+                tile_width(ui.available_width()),
                 "ユーザーテーマ",
                 "ユーザーテーマ (背景透過・カスタム配色)",
                 colors,
@@ -141,12 +155,14 @@ pub fn ui(
 
                 #[cfg(windows)]
                 {
-                    edited |= ui
-                        .checkbox(&mut user_theme.acrylic, "アクリルエフェクトを使う")
-                        .on_hover_text(
-                            "Windows 11 22H2以降で、背景の不透明度が100%未満のときに適用されます。",
-                        )
-                        .changed();
+                    ui.horizontal(|ui| {
+                        ui.label("アクリルエフェクトを使う");
+                        edited |= sweet_ui::toggle(ui, &mut user_theme.acrylic)
+                            .on_hover_text(
+                                "Windows 11 22H2以降で、背景の不透明度が100%未満のときに適用されます。",
+                            )
+                            .changed();
+                    });
                 }
 
                 #[cfg(windows)]
@@ -285,6 +301,7 @@ pub fn ui(
             ui.label(RichText::new("保存したユーザーテーマ").size(14.5));
             ui.add_space(S);
             let mut remove_idx = None;
+            let tile_w = tile_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(M, M);
                 for (i, saved) in saved_themes.iter().enumerate() {
@@ -292,7 +309,7 @@ pub fn ui(
                         ui.spacing_mut().item_spacing = vec2(XS, XS);
                         let is_active =
                             *current == Theme::Custom && saved.theme.colors() == user_theme.colors();
-                        if tile(ui, &saved.name, &saved.name, saved.theme.colors(), is_active)
+                        if tile(ui, tile_w, &saved.name, &saved.name, saved.theme.colors(), is_active)
                             .clicked()
                         {
                             *user_theme = saved.theme;
@@ -301,7 +318,7 @@ pub fn ui(
                         }
                         if ui
                             .add_sized(
-                                [TILE.x, 24.0],
+                                [tile_w, 24.0],
                                 egui::Button::new(RichText::new("削除").small()),
                             )
                             .clicked()
@@ -399,12 +416,13 @@ fn clip_convex(subject: &[egui::Pos2], clip: &[egui::Pos2]) -> Vec<egui::Pos2> {
 
 fn tile(
     ui: &mut egui::Ui,
+    width: f32,
     name: &str,
     hover_text: &str,
     c: Colors,
     selected: bool,
 ) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(TILE, Sense::click());
+    let (rect, response) = ui.allocate_exact_size(vec2(width, TILE.y), Sense::click());
     let visuals = ui.visuals();
     let accent_ui = visuals.selection.bg_fill;
     let outline = if selected {
@@ -425,7 +443,7 @@ fn tile(
     );
 
     // Mini candidate window.
-    let win = egui::Rect::from_min_size(rect.min + vec2(14.0, 12.0), vec2(TILE.x - 28.0, 98.0));
+    let win = egui::Rect::from_min_size(rect.min + vec2(14.0, 12.0), vec2(width - 28.0, 98.0));
     let bg_alpha = c.bg_alpha.clamp(MIN_BG_ALPHA, 1.0);
     if bg_alpha < 0.99 {
         // Subtle checkerboard behind translucent previews so opacity is visible.
@@ -521,7 +539,11 @@ fn tile(
         FontId::proportional(14.0),
         label_color,
     );
-    response.on_hover_text(hover_text)
+    if hover_text == name {
+        response
+    } else {
+        response.on_hover_text(hover_text)
+    }
 }
 
 #[cfg(test)]
