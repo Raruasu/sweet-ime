@@ -25,7 +25,7 @@ unsafe impl Sync for SendPtr {}
 
 /// Activations share one int8 scale per row and group of this many k.
 /// Smaller groups follow the outlier features of GPT-2 activations more closely.
-pub const GROUP: usize = 64;
+pub const GROUP: usize = 32;
 
 /// Per-column symmetric INT8 quantized weight matrix `[k, n]`, pre-packed into
 /// contiguous 16-column strips. Within a strip, each run of 4 consecutive k

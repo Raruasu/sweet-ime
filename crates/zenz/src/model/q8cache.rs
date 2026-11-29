@@ -17,7 +17,7 @@ use std::time::UNIX_EPOCH;
 use crate::kernels::Q8Matrix;
 
 /// Bump the last byte when the quantization or the layout changes.
-const MAGIC: &[u8; 8] = b"SWZQ8\0\0\x02";
+const MAGIC: &[u8; 8] = b"SWZQ8\0\0\x03";
 const HEADER: usize = 24;
 const ENTRY: usize = 32;
 const SAMPLES: usize = 64;
