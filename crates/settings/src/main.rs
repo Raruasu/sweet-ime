@@ -335,9 +335,9 @@ impl eframe::App for App {
             ui.spacing_mut().scroll.bar_inner_margin = SCROLL_GAP;
             let bar_width = ui.spacing().scroll.allocated_width();
             let outer_width = ui.available_width();
-            egui::ScrollArea::vertical()
-                // One scroll state per page, so a page never starts out
-                // with another page's scroll bar.
+            // One scroll state per page, so a page never starts out with
+            // another page's scroll bar.
+            let scroll = egui::ScrollArea::vertical()
                 .id_salt(("page_scroll", self.page.label()))
                 .auto_shrink(false)
                 .show(ui, |ui| {
@@ -487,6 +487,18 @@ impl eframe::App for App {
                 }
                 });
             });
+            // egui slides the scroll bar in when a scroll area first finds
+            // its content too tall. On a page's first frame, show the bar as
+            // it ends up, and draw the frame again with it.
+            let shown = scroll.id.with("sweet_shown");
+            if !ui.ctx().data(|d| d.get_temp::<bool>(shown).unwrap_or(false)) {
+                ui.ctx().data_mut(|d| d.insert_temp(shown, true));
+                let overflows = scroll.content_size.y > scroll.inner_rect.height();
+                ui.ctx().animate_bool_with_time(scroll.id.with("v"), overflows, 0.0);
+                if overflows {
+                    ui.ctx().request_discard("page scroll bar shown");
+                }
+            }
         });
     }
 }
