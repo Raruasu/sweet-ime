@@ -341,11 +341,9 @@ impl eframe::App for App {
                 .auto_shrink(false)
                 .show(ui, |ui| {
                 ui.spacing_mut().scroll.bar_inner_margin = bar_inner_margin;
-                // Keep the scroll bar's room on pages that fit, so the page
-                // does not shift sideways when switching to a page that scrolls.
-                let shown = outer_width - ui.available_width() >= bar_width - 0.5;
-                let reserve = if shown { 0.0 } else { bar_width };
-                centered_column(ui, MAX_PAGE_WIDTH, reserve, |ui| {
+                // Always leave the scroll bar's room, so the page keeps its
+                // width while egui slides the bar in and on pages that fit.
+                centered_column(ui, outer_width - bar_width, MAX_PAGE_WIDTH, |ui| {
                 sweet_ui::title(ui, self.page.label());
                 ui.add_space(4.0);
                 if self.page != Page::About {
@@ -498,15 +496,15 @@ const SCROLL_GAP: f32 = sweet_ui::metrics::M;
 const MAX_PAGE_WIDTH: f32 = 920.0;
 
 /// Lays out `add_contents` in a column at most `max_width` wide, centered in
-/// the available width less `reserve` on the right.
+/// the first `width` of the available space.
 fn centered_column(
     ui: &mut egui::Ui,
+    width: f32,
     max_width: f32,
-    reserve: f32,
     add_contents: impl FnOnce(&mut egui::Ui),
 ) {
     let mut available = ui.available_rect_before_wrap();
-    available.max.x -= reserve;
+    available.max.x = available.min.x + width;
     let width = available.width().min(max_width);
     let rect = egui::Rect::from_min_size(
         egui::pos2(available.center().x - width / 2.0, available.top()),
