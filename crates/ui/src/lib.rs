@@ -197,6 +197,71 @@ pub fn toggle(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
     response
 }
 
+/// A Windows 11 style segmented control for one of a few `options`: the
+/// chosen segment is filled with the accent color. The response is marked
+/// changed when the user picks another option.
+pub fn segmented<T: PartialEq + Copy>(
+    ui: &mut egui::Ui,
+    value: &mut T,
+    options: &[(T, &str)],
+) -> egui::Response {
+    const PAD_X: f32 = 12.0;
+    const HEIGHT: f32 = 28.0;
+    const INSET: f32 = 2.0;
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let galleys: Vec<_> = options
+        .iter()
+        .map(|(_, label)| {
+            ui.painter()
+                .layout_no_wrap((*label).to_owned(), font.clone(), Color32::PLACEHOLDER)
+        })
+        .collect();
+    let widths: Vec<f32> = galleys.iter().map(|g| g.size().x + 2.0 * PAD_X).collect();
+    let total = Vec2::new(widths.iter().sum::<f32>() + 2.0 * INSET, HEIGHT);
+    let (rect, mut response) = ui.allocate_exact_size(total, egui::Sense::hover());
+    let visuals = ui.visuals().clone();
+    let radius = 6.0;
+    let painter = ui.painter().clone();
+    painter.rect(
+        rect,
+        radius,
+        visuals.widgets.inactive.weak_bg_fill,
+        visuals.widgets.inactive.bg_stroke,
+        egui::StrokeKind::Inside,
+    );
+    let fill = accent_button_fill(visuals.selection.bg_fill);
+    let mut x = rect.left() + INSET;
+    for (i, ((option, _), galley)) in options.iter().zip(galleys).enumerate() {
+        let segment = egui::Rect::from_min_size(
+            egui::pos2(x, rect.top() + INSET),
+            Vec2::new(widths[i], HEIGHT - 2.0 * INSET),
+        );
+        x += widths[i];
+        let r = ui.interact(segment, response.id.with(i), egui::Sense::click());
+        if r.clicked() && *value != *option {
+            *value = *option;
+            response.mark_changed();
+        }
+        let selected = *value == *option;
+        let ink = if selected {
+            painter.rect_filled(segment, radius - INSET, fill);
+            Color32::WHITE
+        } else {
+            if r.hovered() {
+                painter.rect_filled(
+                    segment,
+                    radius - INSET,
+                    visuals.widgets.hovered.weak_bg_fill,
+                );
+            }
+            visuals.text_color()
+        };
+        let pos = segment.center() - galley.size() / 2.0;
+        painter.galley(pos, galley, ink);
+    }
+    response
+}
+
 /// Black or white, whichever contrasts more with `background`.
 pub fn contrasting_ink(background: Color32) -> Color32 {
     // At this relative luminance black and white have equal contrast ratios.

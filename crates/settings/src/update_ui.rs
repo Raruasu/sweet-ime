@@ -113,13 +113,8 @@ pub fn section(ui: &mut egui::Ui, u: &mut Updater, auto: &mut bool) -> bool {
         "受け取るバージョン",
         "ベータ版を選ぶと、正式版より前に公開するベータ版も知らせます。アルファ版を選ぶと、さらに早い試験版も知らせます。早い版ほど不具合が残っていることがあります。",
         |ui| {
-            let before = u.channel;
-            egui::ComboBox::from_id_salt("update_channel").selected_text(u.channel.label()).show_ui(ui, |ui| {
-                for c in crate::update::Channel::ALL {
-                    ui.selectable_value(&mut u.channel, c, c.label());
-                }
-            });
-            if u.channel != before {
+            let options = crate::update::Channel::ALL.map(|c| (c, c.label()));
+            if sweet_ui::segmented(ui, &mut u.channel, &options).changed() {
                 let mut m = crate::update::Remembered::load();
                 m.channel = Some(u.channel);
                 m.save();
