@@ -1776,6 +1776,13 @@ public:
         if (!panel.auxDown().empty()) {
             snap.aux_down = panel.auxDown().toString();
         }
+#ifdef SWEET_HAVE_OVERLAY_MESSAGE
+        // The input method information, such as the mode after a switch. Like
+        // classicui, show it in place of aux up when the panel is otherwise empty.
+        if (panel.empty() && !panel.overlayMessage().empty()) {
+            snap.aux_up = panel.overlayMessage().toString();
+        }
+#endif
         if (auto cands = panel.candidateList()) {
             const int n = cands->size();
             for (int i = 0; i < n; ++i) {
