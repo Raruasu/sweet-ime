@@ -125,8 +125,10 @@ impl ReportsSection {
                 .show(ui, |ui| {
                 for (i, r) in self.reports.iter().enumerate() {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(&r.text).size(16.0));
+                        // In the order of the fields above and of the report sent to GitHub.
                         ui.label(RichText::new(&r.reading).weak());
+                        ui.label(RichText::new("→").weak());
+                        ui.label(RichText::new(&r.text).size(16.0));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.add_space(6.0);
                             if ui.small_button("削除").clicked() {
