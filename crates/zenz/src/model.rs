@@ -490,15 +490,14 @@ impl Model {
     }
 }
 
-/// Runs `f` on a pool worker with the caller's cancellation flag.
+/// Runs `f` on a pool worker with the caller's cancellation flag, or with
+/// none. The worker may be waiting inside other, cancelled work, whose flag
+/// must not apply to `f`.
 pub(crate) fn in_pool_with<T>(
     cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     f: impl FnOnce() -> T,
 ) -> T {
-    match cancel {
-        Some(flag) => sweet_engine::cancel::with_flag(&flag, f),
-        None => f(),
-    }
+    sweet_engine::cancel::with_current(cancel, f)
 }
 
 /// log-softmax value of `idx` within `logits`.

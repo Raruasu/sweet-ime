@@ -14,13 +14,23 @@ thread_local! {
 
 /// Runs `f` with `flag` as the cancellation flag of the current thread.
 pub fn with_flag<T>(flag: &Arc<AtomicBool>, f: impl FnOnce() -> T) -> T {
+    with_current(Some(Arc::clone(flag)), f)
+}
+
+/// Runs `f` with `flag`, or with no flag, as the cancellation flag of the
+/// current thread.
+///
+/// Work that moves to another thread must set the flag there even when it
+/// has none: a thread pool worker that waits inside cancellable work can run
+/// another caller's work, which must not see the first one's flag.
+pub fn with_current<T>(flag: Option<Arc<AtomicBool>>, f: impl FnOnce() -> T) -> T {
     struct Restore(Option<Arc<AtomicBool>>);
     impl Drop for Restore {
         fn drop(&mut self) {
             CURRENT.with(|current| *current.borrow_mut() = self.0.take());
         }
     }
-    let _restore = Restore(CURRENT.with(|current| current.replace(Some(Arc::clone(flag)))));
+    let _restore = Restore(CURRENT.with(|current| current.replace(flag)));
     f()
 }
 
@@ -53,6 +63,8 @@ mod tests {
             assert!(is_cancelled());
             let inner = Arc::new(AtomicBool::new(false));
             with_flag(&inner, || assert!(!is_cancelled()));
+            assert!(is_cancelled());
+            with_current(None, || assert!(current().is_none()));
             assert!(is_cancelled());
         });
         assert!(current().is_none());
