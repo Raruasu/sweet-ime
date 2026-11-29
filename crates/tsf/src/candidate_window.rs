@@ -34,7 +34,7 @@ use windows::Win32::Graphics::DirectWrite::{
     IDWriteFactory, IDWriteFontCollection, IDWriteTextFormat, IDWriteTextLayout,
 };
 use windows::Win32::Graphics::Dwm::{
-    DWMWA_BORDER_COLOR, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
+    DWMWA_BORDER_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
     DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmExtendFrameIntoClientArea,
     DwmSetWindowAttribute,
 };
@@ -269,6 +269,7 @@ struct State {
     rainbow_border: Option<RainbowBorder>,
     items: Vec<String>,
     rows: Vec<Option<(IDWriteTextLayout, f32)>>,
+    row_text_limit: f32,
     input: Option<(IDWriteTextLayout, DWRITE_TEXT_METRICS)>,
     selected: usize,
     page_start: usize,
@@ -617,21 +618,9 @@ fn create_backdrop(owner: Option<HWND>, dark: bool, blur: AcrylicBlur) -> Result
             AcrylicBlur::Standard => 24.0,
             AcrylicBlur::Coarse => 48.0,
         };
-        match crate::acrylic::custom_blur(hwnd, deviation) {
-            Ok(composition) => {
-                backdrop.composition = Some(composition);
-                return Ok(backdrop);
-            }
-            Err(error) => crate::debug_log!("custom acrylic blur: {error}"),
-        }
-        // DWMSBT_TRANSIENTWINDOW selects Desktop Acrylic on Windows 11.
-        let acrylic = 3i32;
-        DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_SYSTEMBACKDROP_TYPE,
-            (&raw const acrylic).cast(),
-            4,
-        )?;
+        // Desktop Acrylic can substitute a solid fill. Let the candidate
+        // window use its plain opacity if custom blur is unavailable.
+        backdrop.composition = Some(crate::acrylic::custom_blur(hwnd, deviation)?);
         Ok(backdrop)
     }
 }
@@ -724,6 +713,7 @@ impl CandidateWindow {
                 rainbow_border: None,
                 items: Vec::new(),
                 rows: Vec::new(),
+                row_text_limit: 0.0,
                 input: None,
                 selected: 0,
                 page_start: 0,
@@ -800,6 +790,8 @@ impl CandidateWindow {
             st.last_anchor = Some(anchor);
             let dpi = GetDpiForWindow(hwnd);
             st.scale = if dpi == 0 { 1.0 } else { dpi as f32 / 96.0 };
+            let work = monitor_work_area(anchor);
+            let width_limit = (work.right.saturating_sub(work.left) as f32 / st.scale).max(1.0);
             let (page_start, items, selected, total, suggest) =
                 list.map_or((0, &[][..], 0, 0, false), |list| {
                     let start = list.page_start();
@@ -840,36 +832,47 @@ impl CandidateWindow {
                 st.format = format;
                 font_changed = true;
             }
-            if font_changed || st.items != items || st.rows.iter().any(Option::is_none) {
-                let prev_width = st.width;
+            let row_text_limit = (width_limit - st.padding() * 2.0 - INDEX_W - TEXT_PAD_R).max(1.0);
+            if font_changed || st.items != items || st.row_text_limit != row_text_limit
+                || st.rows.iter().any(Option::is_none)
+            {
                 st.items = items.to_vec();
+                st.row_text_limit = row_text_limit;
                 let mut max_width: f32 = 0.0;
+                let ellipsis = st.dwrite.CreateEllipsisTrimmingSign(&st.format).ok();
+                let trim = DWRITE_TRIMMING {
+                    granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                    ..Default::default()
+                };
                 st.rows = items
                     .iter()
                     .map(|item| {
                         let layout = st
                             .dwrite
-                            .CreateTextLayout(&wide(item), &st.format, 2000.0, ROW_H)
+                            .CreateTextLayout(&wide(item), &st.format, row_text_limit, ROW_H)
                             .ok()?;
+                        layout.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP).ok()?;
+                        if let Some(ellipsis) = &ellipsis {
+                            layout.SetTrimming(&trim, ellipsis).ok()?;
+                        }
                         let mut metrics = DWRITE_TEXT_METRICS::default();
                         let _ = layout.GetMetrics(&mut metrics);
                         max_width = max_width.max(metrics.widthIncludingTrailingWhitespace);
-                        Some((layout, metrics.height))
+                        Some((layout, metrics.height.min(ROW_H)))
                     })
                     .collect();
                 st.width = (PAD * 2.0 + INDEX_W + max_width + TEXT_PAD_R)
                     .max(MIN_W)
                     .ceil();
-                // Predictions change on every keystroke: don't let the
-                // window shrink and grow with them.
-                if !font_changed && was_visible && suggest && st.suggest {
-                    st.width = st.width.max(prev_width);
-                }
             }
             st.input = input.and_then(|text| {
                 let layout = st
                     .dwrite
-                    .CreateTextLayout(&wide(text), &st.small, INPUT_MAX_W, INPUT_H)
+                    .CreateTextLayout(
+                        &wide(text), &st.small,
+                        (width_limit - 2.0 * (st.padding() + INPUT_PAD)).clamp(1.0, INPUT_MAX_W),
+                        INPUT_H,
+                    )
                     .ok()?;
                 layout.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP).ok()?;
                 let ellipsis = st.dwrite.CreateEllipsisTrimmingSign(&st.small).ok()?;
@@ -915,7 +918,7 @@ impl CandidateWindow {
                 );
             }
             let padding = st.padding();
-            let target_size = (st.window_width(), st.target_height());
+            let target_size = (st.window_width().min(width_limit), st.target_height());
             if !was_visible {
                 st.size_from = target_size;
                 st.size_to = target_size;
@@ -929,6 +932,7 @@ impl CandidateWindow {
                 st.size_to = target_size;
                 st.size_anim_start = Instant::now();
             }
+            st.size_from.0 = st.size_from.0.min(width_limit);
             let (cur_w, cur_h) = st.animated_size();
             let text_offset = if st.page_len > 0 { INDEX_W } else { INPUT_PAD };
             let text_x = (padding + text_offset) * st.scale;
@@ -937,7 +941,7 @@ impl CandidateWindow {
             let h_px = (cur_h * st.scale).round().max(1.0) as i32;
             let placement = choose_placement(
                 anchor,
-                monitor_work_area(anchor),
+                work,
                 w_px.max((target_size.0 * st.scale).round() as i32),
                 (target_size.1 * st.scale).round() as i32,
                 text_x,
@@ -967,12 +971,14 @@ impl CandidateWindow {
                 }
                 let owner = HWND(self.owner.get() as _);
                 let backdrop =
-                    create_backdrop((!owner.is_invalid()).then_some(owner), dark, blur).ok();
+                    create_backdrop((!owner.is_invalid()).then_some(owner), dark, blur)
+                        .inspect_err(|error| crate::debug_log!("candidate acrylic: {error}"))
+                        .ok();
                 with_state(self.hwnd, |st| st.backdrop = backdrop);
             }
         }
         let (per_pixel_alpha, changed) = with_state(self.hwnd, |st| {
-            let per_pixel_alpha = st.backdrop.is_some();
+            let per_pixel_alpha = st.pal.bg_alpha < 1.0;
             let changed = st.per_pixel_alpha != per_pixel_alpha;
             if changed {
                 st.per_pixel_alpha = per_pixel_alpha;
@@ -1508,7 +1514,7 @@ fn render(hwnd: HWND, st: &mut State) -> Result<()> {
                     origin,
                     layout,
                     &brush,
-                    D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
                 );
             }
         }
@@ -1744,6 +1750,47 @@ mod tests {
         let shrinking = choose_placement(anchor, work, 250, 40, 20.0, Some(growing));
         let settled = choose_placement(anchor, work, 100, 40, 20.0, Some(shrinking));
         assert_eq!(settled.rect(100, 40), (550, 476, 100, 40));
+    }
+
+    #[test]
+    fn long_suggestions_stay_on_one_line_within_the_monitor() {
+        let popup = CandidateWindow::new(None, true).unwrap();
+        let candidates = CandidateList {
+            items: vec!["あ".repeat(2000), "短い候補".into()],
+            selected: 0,
+            page_size: 9,
+            kind: ListKind::Suggestion,
+        };
+        let anchor = RECT { left: 80, top: 80, right: 120, bottom: 100 };
+        popup.show(Some(&candidates), None, anchor, false, false, "");
+        let work = unsafe { monitor_work_area(anchor) };
+        with_state(popup.hwnd, |state| {
+            let (layout, _) = state.rows[0].as_ref().unwrap();
+            let mut metrics = DWRITE_TEXT_METRICS::default();
+            unsafe { layout.GetMetrics(&mut metrics).unwrap() };
+            assert_eq!(metrics.lineCount, 1);
+            let (left, _, width, _) = state.last_rect.unwrap();
+            assert!(left >= work.left && left + width <= work.right);
+        }).unwrap();
+    }
+
+    #[test]
+    fn visible_suggestions_shrink_after_text_is_deleted() {
+        let popup = CandidateWindow::new(None, true).unwrap();
+        let mut candidates = CandidateList {
+            items: vec!["あ".repeat(28)],
+            selected: 0,
+            page_size: 9,
+            kind: ListKind::Suggestion,
+        };
+        let anchor = RECT { left: 80, top: 80, right: 120, bottom: 100 };
+        popup.show(Some(&candidates), None, anchor, false, false, "");
+        let wide = with_state(popup.hwnd, |state| state.size_to.0).unwrap();
+
+        candidates.items[0] = "ああ".into();
+        popup.show(Some(&candidates), None, anchor, false, false, "");
+        let narrow = with_state(popup.hwnd, |state| state.size_to.0).unwrap();
+        assert!(narrow < wide, "candidate width stayed at {wide}");
     }
 
     #[test]
