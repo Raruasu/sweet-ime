@@ -140,8 +140,7 @@ pub fn ui(
                 ui.spacing_mut().slider_width = 180.0;
 
                 ui.horizontal_wrapped(|ui| {
-                    egui::ComboBox::from_id_salt("user_theme_preset")
-                        .selected_text("既存テーマからコピー")
+                    sweet_ui::dropdown("user_theme_preset", "既存テーマからコピー")
                         .show_ui(ui, |ui| {
                             for preset in Theme::BUILTINS {
                                 if ui.selectable_label(false, preset.label()).clicked() {
@@ -184,9 +183,7 @@ pub fn ui(
                     ];
                     ui.horizontal(|ui| {
                         ui.label("ぼかしの粒度");
-                        for (blur, label) in choices {
-                            ui.selectable_value(&mut user_theme.acrylic_blur, blur, label);
-                        }
+                        sweet_ui::segmented(ui, &mut user_theme.acrylic_blur, &choices);
                     });
                     edited |= user_theme.acrylic_blur != previous;
                 }

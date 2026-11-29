@@ -64,7 +64,7 @@ impl AppsPage {
                 ui.label(RichText::new("一覧にないアプリ").size(15.5));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let before = self.modes.default;
-                    egui::ComboBox::from_id_salt("default_mode").selected_text(before.label()).show_ui(ui, |ui| {
+                    sweet_ui::dropdown("default_mode", before.label()).show_ui(ui, |ui| {
                         for m in [AppMode::Normal, AppMode::English] {
                             ui.selectable_value(&mut self.modes.default, m, m.label());
                         }
@@ -152,7 +152,7 @@ impl AppsPage {
 /// A mode picker; returns whether the mode changed.
 fn mode_combo(ui: &mut egui::Ui, id: impl std::hash::Hash + std::fmt::Debug, mode: &mut AppMode) -> bool {
     let before = *mode;
-    egui::ComboBox::from_id_salt(id).selected_text(mode.label()).show_ui(ui, |ui| {
+    sweet_ui::dropdown(id, mode.label()).show_ui(ui, |ui| {
         for m in AppMode::ALL {
             ui.selectable_value(mode, m, m.label());
         }

@@ -197,6 +197,43 @@ pub fn toggle(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
     response
 }
 
+/// A drop-down list in the app's style: a rounded list with roomy rows, the
+/// chosen row filled like [`accent_button`]. Configure it further like any
+/// [`egui::ComboBox`] and fill it with `selectable_label` or
+/// `selectable_value`.
+pub fn dropdown(
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    selected_text: impl Into<egui::WidgetText>,
+) -> egui::ComboBox<'static> {
+    egui::ComboBox::from_id_salt(id_salt)
+        .selected_text(selected_text.into())
+        .popup_style(egui::style::StyleModifier::from(|s: &mut egui::Style| {
+            let accent = s.visuals.selection.bg_fill;
+            s.visuals.selection.bg_fill = accent_button_fill(accent);
+            s.visuals.selection.stroke.color = Color32::WHITE;
+            s.visuals.menu_corner_radius = CornerRadius::same(8);
+            s.visuals.popup_shadow = egui::Shadow {
+                offset: [0, 4],
+                blur: 16,
+                spread: 0,
+                color: Color32::from_black_alpha(60),
+            };
+            s.spacing.menu_margin = Margin::same(6);
+            s.spacing.item_spacing.y = 2.0;
+            s.spacing.button_padding = Vec2::new(12.0, 7.0);
+            for w in [
+                &mut s.visuals.widgets.inactive,
+                &mut s.visuals.widgets.hovered,
+                &mut s.visuals.widgets.active,
+                &mut s.visuals.widgets.open,
+            ] {
+                w.corner_radius = CornerRadius::same(5);
+                w.expansion = 0.0;
+                w.bg_stroke = Stroke::NONE;
+            }
+        }))
+}
+
 /// A Windows 11 style segmented control for one of a few `options`: the
 /// chosen segment is filled with the accent color. The response is marked
 /// changed when the user picks another option.
