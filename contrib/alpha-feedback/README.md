@@ -1,13 +1,13 @@
 # Windows Alpha conversion feedback
 
-An Alpha build offers feedback in **変換の報告** when built with
+Alpha, beta, and release candidate builds offer feedback in **変換の報告** when built with
 `SWEET_IME_ALPHA_FEEDBACK_URL`. The user enters an Alpha invitation and
 explicitly consents before any conversions are collected.
 
 The client batches up to 32 records per active Windows application, at
 roughly one-minute intervals. A record contains the kana reading and
 confirmed text, with the first candidate when the user selected a
-different candidate in the same composition. The batch includes the Alpha
+different candidate in the same composition. The batch includes the build
 version. It contains no surrounding text, raw keystrokes, app names,
 installation IDs, or device identifiers. Fields with missing, unknown, or
 sensitive scopes are excluded. Records containing Latin letters, digits,
@@ -34,7 +34,7 @@ npx wrangler secret put ALPHA_INVITE
 ```
 
 Set the GitHub repository variable `SWEET_IME_ALPHA_FEEDBACK_URL` to the
-Worker's HTTPS URL plus `/v1/batches` before building an Alpha. For a local
+Worker's HTTPS URL plus `/v1/batches` before building a supported prerelease. For a local
 build, set the same environment variable before building both
 `sweet-settings` and `sweet-tsf`. The invite stays out of the build.
 Without an endpoint, the Alpha option is hidden.
