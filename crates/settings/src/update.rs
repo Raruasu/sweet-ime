@@ -108,6 +108,54 @@ fn compare_prerelease(a: &str, b: &str) -> Ordering {
     }
 }
 
+/// Which releases the update check offers. Each channel includes the more
+/// stable ones before it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Channel {
+    Stable,
+    Beta,
+    Alpha,
+}
+
+impl Channel {
+    pub const ALL: [Channel; 3] = [Channel::Stable, Channel::Beta, Channel::Alpha];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Channel::Stable => "正式版",
+            Channel::Beta => "ベータ版",
+            Channel::Alpha => "アルファ版",
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Channel::Stable => "stable",
+            Channel::Beta => "beta",
+            Channel::Alpha => "alpha",
+        }
+    }
+
+    fn parse(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|c| c.key() == key)
+    }
+
+    /// The channel a version is published on: alpha pre-releases on alpha,
+    /// other pre-releases (beta, rc) on beta.
+    pub fn of(version: &str) -> Self {
+        let version = version.trim().trim_start_matches('v');
+        match version.split('+').next().unwrap_or("").split_once('-') {
+            None => Channel::Stable,
+            Some((_, pre)) if pre.starts_with("alpha") => Channel::Alpha,
+            Some(_) => Channel::Beta,
+        }
+    }
+
+    pub fn offers(self, version: &str) -> bool {
+        Channel::of(version) <= self
+    }
+}
+
 /// Whether `latest` is a newer version than `current`.
 pub fn is_newer(latest: &str, current: &str) -> bool {
     compare_versions(latest, current) == Ordering::Greater
@@ -148,9 +196,9 @@ fn parse_release(json: &[u8]) -> Result<Release, String> {
     release_from(&v)
 }
 
-/// The newest published release in a `releases` API response, preferring one
-/// with the installer of this platform. Pre-releases count.
-fn newest_release(json: &[u8]) -> Result<Release, String> {
+/// The newest published release on `channel` in a `releases` API response,
+/// preferring one with the installer of this platform.
+fn newest_release(json: &[u8], channel: Channel) -> Result<Release, String> {
     let v: serde_json::Value = serde_json::from_slice(json).map_err(|e| format!("応答を読めません: {e}"))?;
     let releases: Vec<Release> = v
         .as_array()
@@ -158,6 +206,7 @@ fn newest_release(json: &[u8]) -> Result<Release, String> {
         .iter()
         .filter(|r| !r["draft"].as_bool().unwrap_or(false))
         .filter_map(|r| release_from(r).ok())
+        .filter(|r| channel.offers(&r.version))
         .collect();
     let newest = |with_installer: bool| {
         releases
@@ -192,13 +241,11 @@ fn release_from(v: &serde_json::Value) -> Result<Release, String> {
     })
 }
 
-/// Fetches the latest release: the latest one that is not a pre-release, or
-/// with `beta` the newest of all.
-pub fn fetch_latest(beta: bool) -> Result<Release, String> {
-    if beta {
-        newest_release(&get(&format!("https://api.github.com/repos/{REPO}/releases?per_page=30"))?)
-    } else {
-        parse_release(&get(&format!("https://api.github.com/repos/{REPO}/releases/latest"))?)
+/// Fetches the newest release on `channel`.
+pub fn fetch_latest(channel: Channel) -> Result<Release, String> {
+    match channel {
+        Channel::Stable => parse_release(&get(&format!("https://api.github.com/repos/{REPO}/releases/latest"))?),
+        _ => newest_release(&get(&format!("https://api.github.com/repos/{REPO}/releases?per_page=30"))?, channel),
     }
 }
 
@@ -587,8 +634,8 @@ fn state_file() -> Option<PathBuf> {
 pub struct Remembered {
     pub last_check: u64,
     pub skip: String,
-    /// Whether to offer pre-releases, when the user chose.
-    pub beta: Option<bool>,
+    /// The channel the user chose.
+    pub channel: Option<Channel>,
 }
 
 fn now() -> u64 {
@@ -603,7 +650,7 @@ impl Remembered {
             match line.split_once('=').map(|(k, v)| (k.trim(), v.trim())) {
                 Some(("last_check", v)) => r.last_check = v.parse().unwrap_or(0),
                 Some(("skip", v)) => r.skip = v.to_string(),
-                Some(("beta", v)) => r.beta = v.parse().ok(),
+                Some(("channel", v)) => r.channel = Channel::parse(v),
                 _ => {}
             }
         }
@@ -616,8 +663,8 @@ impl Remembered {
                 let _ = std::fs::create_dir_all(d);
             }
             let mut text = format!("last_check = {}\nskip = {}\n", self.last_check, self.skip);
-            if let Some(beta) = self.beta {
-                text.push_str(&format!("beta = {beta}\n"));
+            if let Some(channel) = self.channel {
+                text.push_str(&format!("channel = {}\n", channel.key()));
             }
             let _ = std::fs::write(p, text);
         }
@@ -629,10 +676,10 @@ impl Remembered {
         now().saturating_sub(self.last_check) >= Duration::from_secs(20 * 3600).as_secs()
     }
 
-    /// Whether to offer pre-releases: by default only to a pre-release build,
-    /// so a beta updates to the next beta and a release stays on releases.
-    pub fn beta(&self) -> bool {
-        self.beta.unwrap_or_else(is_prerelease_build)
+    /// The channel to check: by default the one of the running build, so a
+    /// beta updates to the next beta and a release stays on releases.
+    pub fn channel(&self) -> Channel {
+        self.channel.unwrap_or_else(|| Channel::of(env!("CARGO_PKG_VERSION")))
     }
 
     pub fn checked(&mut self) {
@@ -667,21 +714,21 @@ enum Event {
 
 pub struct Updater {
     pub state: State,
-    /// Whether checks include pre-releases (see [`Remembered::beta`]).
-    pub beta: bool,
+    /// The channel to check (see [`Remembered::channel`]).
+    pub channel: Channel,
     rx: Option<Receiver<Event>>,
     download_path: Option<(PathBuf, u64)>,
 }
 
 impl Updater {
     pub fn new() -> Self {
-        Self { state: State::Idle, beta: Remembered::load().beta(), rx: None, download_path: None }
+        Self { state: State::Idle, channel: Remembered::load().channel(), rx: None, download_path: None }
     }
 
     /// Starts with a known release (from a check done before the window opened).
     #[cfg(not(target_os = "macos"))]
     pub fn with_release(r: Release) -> Self {
-        Self { state: State::Available(r), beta: Remembered::load().beta(), rx: None, download_path: None }
+        Self { state: State::Available(r), channel: Remembered::load().channel(), rx: None, download_path: None }
     }
 
     pub fn busy(&self) -> bool {
@@ -694,9 +741,9 @@ impl Updater {
         }
         let (tx, rx) = channel();
         let ctx = ctx.clone();
-        let beta = self.beta;
+        let channel = self.channel;
         std::thread::spawn(move || {
-            let _ = tx.send(Event::Checked(fetch_latest(beta)));
+            let _ = tx.send(Event::Checked(fetch_latest(channel)));
             ctx.request_repaint();
         });
         self.rx = Some(rx);
@@ -810,15 +857,33 @@ mod tests {
             format!(r#"{{"tag_name": "{tag}", "draft": {draft}, "assets": {assets}}}"#)
         };
         let json = format!(
-            "[{}, {}, {}, {}]",
+            "[{}, {}, {}, {}, {}]",
+            release("v1.1.0-alpha.1", false, true),
             release("v1.0.0-beta.10", true, true),
             release("v1.0.0-beta.9", false, false),
             release("v1.0.0-beta.8", false, true),
             release("v0.9.0", false, true),
         );
-        assert_eq!(newest_release(json.as_bytes()).unwrap().version, "1.0.0-beta.8");
+        let newest = |channel| newest_release(json.as_bytes(), channel).unwrap().version;
+        assert_eq!(newest(Channel::Alpha), "1.1.0-alpha.1");
+        assert_eq!(newest(Channel::Beta), "1.0.0-beta.8");
+        assert_eq!(newest(Channel::Stable), "0.9.0");
         let json = format!("[{}]", release("v1.0.0-beta.9", false, false));
-        assert_eq!(newest_release(json.as_bytes()).unwrap().version, "1.0.0-beta.9");
+        assert_eq!(newest_release(json.as_bytes(), Channel::Beta).unwrap().version, "1.0.0-beta.9");
+        assert!(newest_release(json.as_bytes(), Channel::Stable).is_err());
+    }
+
+    #[test]
+    fn sorts_versions_into_channels() {
+        assert_eq!(Channel::of("v1.0.0"), Channel::Stable);
+        assert_eq!(Channel::of("1.0.0+build"), Channel::Stable);
+        assert_eq!(Channel::of("1.0.0-beta.5"), Channel::Beta);
+        assert_eq!(Channel::of("1.0.0-rc.1"), Channel::Beta);
+        assert_eq!(Channel::of("1.0.0-alpha.9"), Channel::Alpha);
+        assert!(Channel::Beta.offers("1.0.0"));
+        assert!(!Channel::Beta.offers("1.1.0-alpha.1"));
+        assert!(!Channel::Stable.offers("1.0.0-beta.5"));
+        assert!(Channel::Alpha.offers("1.0.0-beta.5"));
     }
 
     #[test]
@@ -845,7 +910,7 @@ mod tests {
     #[test]
     #[ignore]
     fn fetches_latest_release() {
-        let r = fetch_latest(false).unwrap();
+        let r = fetch_latest(Channel::Stable).unwrap();
         assert!(!parse_version(&r.version).is_empty());
         let a = r.installer.expect("installer asset");
         assert!(a.size > 1_000_000);
@@ -856,8 +921,8 @@ mod tests {
     #[test]
     #[ignore]
     fn fetches_newest_release_with_betas() {
-        let newest = fetch_latest(true).unwrap();
-        let latest = fetch_latest(false).unwrap();
+        let newest = fetch_latest(Channel::Beta).unwrap();
+        let latest = fetch_latest(Channel::Stable).unwrap();
         assert!(!is_newer(&latest.version, &newest.version));
         assert!(newest.installer.is_some());
     }
@@ -866,7 +931,7 @@ mod tests {
     #[test]
     #[ignore]
     fn downloads_and_verifies_installer() {
-        let a = fetch_latest(false).unwrap().installer.unwrap();
+        let a = fetch_latest(Channel::Stable).unwrap().installer.unwrap();
         let dest = std::env::temp_dir().join(format!("sweet-update-test-{}", installer()));
         download(&a, &dest).unwrap();
         let _ = std::fs::remove_file(&dest);

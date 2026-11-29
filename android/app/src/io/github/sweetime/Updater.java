@@ -40,8 +40,11 @@ final class Updater {
     static final String APK = "SweetIME-Android.apk";
     /** Keyboard preference: check automatically (on by default, as on the desktop). */
     static final String AUTO_CHECK = "update_check";
-    /** Whether to offer pre-releases; unset follows the running build. */
-    static final String BETA = "update_beta";
+    /** Which releases to offer (CHANNEL_STABLE...); unset follows the running build. */
+    static final String UPDATE_CHANNEL = "update_channel";
+    static final int CHANNEL_STABLE = 0;
+    static final int CHANNEL_BETA = 1;
+    static final int CHANNEL_ALPHA = 2;
     /** Sent back to SettingsActivity by the installer session. */
     static final String ACTION_INSTALL_STATUS = "io.github.sweetime.INSTALL_STATUS";
 
@@ -146,6 +149,13 @@ final class Updater {
         }
     }
 
+    /** Alpha pre-releases are on the alpha channel, other pre-releases (beta, rc) on beta. */
+    static int channelOf(String version) {
+        String[] parts = strip(version).split("-", 2);
+        if (parts.length == 1) return CHANNEL_STABLE;
+        return parts[1].startsWith("alpha") ? CHANNEL_ALPHA : CHANNEL_BETA;
+    }
+
     static boolean isNewer(String latest, String current) {
         return compare(latest, current) > 0;
     }
@@ -157,13 +167,13 @@ final class Updater {
     // ---- Check ----
 
     /**
-     * Fetches the latest release that is not a pre-release, or with `beta` the
-     * newest of all, preferring one with the APK. Blocks; not on the UI thread.
+     * Fetches the newest release on `channel`, preferring one with the APK.
+     * Blocks; not on the UI thread.
      */
-    static Release fetchLatest(boolean beta) throws IOException {
+    static Release fetchLatest(int channel) throws IOException {
         String base = "https://api.github.com/repos/" + REPO + "/releases";
         try {
-            if (!beta) return parse(new JSONObject(get(base + "/latest")));
+            if (channel == CHANNEL_STABLE) return parse(new JSONObject(get(base + "/latest")));
             JSONArray list = new JSONArray(get(base + "?per_page=30"));
             Release newest = null;
             Release newestApk = null;
@@ -171,6 +181,7 @@ final class Updater {
                 JSONObject v = list.getJSONObject(i);
                 if (v.optBoolean("draft", false)) continue;
                 Release r = parse(v);
+                if (channelOf(r.version) > channel) continue;
                 if (newest == null || compare(r.version, newest.version) > 0) newest = r;
                 if (r.apkUrl != null && (newestApk == null || compare(r.version, newestApk.version) > 0)) {
                     newestApk = r;
@@ -258,9 +269,9 @@ final class Updater {
         return Prefs.flag(c, AUTO_CHECK, true);
     }
 
-    /** Whether to offer pre-releases: by default only to a pre-release build. */
-    static boolean beta(Context c) {
-        return Prefs.flag(c, BETA, isPrerelease(current(c)));
+    /** The channel to check: by default the one of the running build. */
+    static int channel(Context c) {
+        return Prefs.number(c, UPDATE_CHANNEL, channelOf(current(c)));
     }
 
     static boolean due(Context c) {

@@ -747,12 +747,12 @@ public final class SettingsActivity extends Activity {
                     Updater.schedule(this);
                     if (on) askNotifications();
                 }));
-        c.addView(toggle("ベータ版も受け取る",
-                "正式版より前に公開するベータ版(プレリリース)も、アップデートとして知らせます。ベータ版には不具合が残っていることがあります。",
-                Updater.beta(this), on -> {
-                    Prefs.keyboard(this).edit().putBoolean(Updater.BETA, on).apply();
-                    checkUpdate(true);
-                }));
+        c.addView(choice("受け取るバージョン", new String[] {"正式版", "ベータ版", "アルファ版"},
+                Updater.UPDATE_CHANNEL, Updater.channel(this), () -> checkUpdate(true)));
+        TextView channelNote = text("ベータ版を選ぶと、正式版より前に公開するベータ版も知らせます。"
+                + "アルファ版を選ぶと、さらに早い試験版も知らせます。早い版ほど不具合が残っていることがあります。",
+                13, theme.subText);
+        c.addView(channelNote);
     }
 
     private boolean newer() {
@@ -802,7 +802,7 @@ public final class SettingsActivity extends Activity {
             Updater.Release found = null;
             String error = null;
             try {
-                found = Updater.fetchLatest(Updater.beta(this));
+                found = Updater.fetchLatest(Updater.channel(this));
                 Updater.checked(this);
             } catch (Exception e) {
                 error = Updater.describe(e);
@@ -1702,6 +1702,10 @@ public final class SettingsActivity extends Activity {
     }
 
     private View choice(String title, String[] labels, String key, int def) {
+        return choice(title, labels, key, def, null);
+    }
+
+    private View choice(String title, String[] labels, String key, int def, Runnable onChange) {
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
         col.setPadding(0, dp(10), 0, dp(6));
@@ -1719,7 +1723,9 @@ public final class SettingsActivity extends Activity {
             group.addView(rb, new RadioGroup.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
             if (i == current) rb.setChecked(true);
             rb.setOnCheckedChangeListener((b, checked) -> {
-                if (checked) Prefs.keyboard(this).edit().putInt(key, value).apply();
+                if (!checked) return;
+                Prefs.keyboard(this).edit().putInt(key, value).apply();
+                if (onChange != null) onChange.run();
             });
         }
         col.addView(group);

@@ -110,12 +110,18 @@ pub fn section(ui: &mut egui::Ui, u: &mut Updater, auto: &mut bool) -> bool {
     card(ui, "アップデートを自動で確認", DESC, |ui| changed = toggle(ui, auto).changed());
     card(
         ui,
-        "ベータ版も受け取る",
-        "正式版より前に公開するベータ版(プレリリース)も、アップデートとして知らせます。ベータ版には不具合が残っていることがあります。",
+        "受け取るバージョン",
+        "ベータ版を選ぶと、正式版より前に公開するベータ版も知らせます。アルファ版を選ぶと、さらに早い試験版も知らせます。早い版ほど不具合が残っていることがあります。",
         |ui| {
-            if toggle(ui, &mut u.beta).changed() {
+            let before = u.channel;
+            egui::ComboBox::from_id_salt("update_channel").selected_text(u.channel.label()).show_ui(ui, |ui| {
+                for c in crate::update::Channel::ALL {
+                    ui.selectable_value(&mut u.channel, c, c.label());
+                }
+            });
+            if u.channel != before {
                 let mut m = crate::update::Remembered::load();
-                m.beta = Some(u.beta);
+                m.channel = Some(u.channel);
                 m.save();
                 u.check(ui.ctx());
             }
@@ -182,7 +188,7 @@ pub fn check_at_sign_in() -> eframe::Result<()> {
     if !m.due() {
         return Ok(());
     }
-    let Ok(r) = update::fetch_latest(m.beta()) else { return Ok(()) };
+    let Ok(r) = update::fetch_latest(m.channel()) else { return Ok(()) };
     m.checked();
     if !update::is_newer(&r.version, &current()) || r.version == m.skip {
         return Ok(());
@@ -381,7 +387,7 @@ pub fn debug_section(ui: &mut egui::Ui, d: &mut NotifyDebug) {
             }
             if ui.add_enabled(idle, egui::Button::new("更新の予行演習")).clicked() {
                 d.run(ui.ctx(), "最新版をダウンロードしています…", || {
-                    let release = match update::fetch_latest(Remembered::load().beta()) {
+                    let release = match update::fetch_latest(Remembered::load().channel()) {
                         Ok(release) => release,
                         Err(e) => return format!("✗ {e}"),
                     };
