@@ -153,8 +153,8 @@ impl UserHistory {
         self.evict();
         if self.save().is_ok() {
             self.legacy_mtime = mtime;
-            if Self::file_mtime(&legacy) == mtime {
-                let _ = std::fs::remove_file(&legacy);
+            if Self::file_mtime(&legacy) == mtime && std::fs::remove_file(&legacy).is_ok() {
+                self.legacy_mtime = None;
             }
         }
     }
@@ -369,6 +369,7 @@ mod tests {
         h.learn("きしゃ", "汽車", 1, 1);
         let newer = now() + 1000;
         std::fs::write(&legacy, format!("きしゃ\t汽車\t1\t1\t5\t1\nかんじ\t漢字\t2\t2\t1\t{newer}\n")).unwrap();
+        let original_mtime = std::fs::metadata(&legacy).unwrap().modified().unwrap();
         let mut h = UserHistory::with_file(&path).with_legacy_file(&legacy);
         assert!(!legacy.exists());
         let kisha = &h.lookup("きしゃ")[0];
@@ -376,6 +377,12 @@ mod tests {
         assert_eq!(h.lookup("かんじ")[0].last, newer);
         // An app still running beta.8 writes its file again.
         std::fs::write(&legacy, "ほん\t本\t3\t3\t1\t1\n").unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&legacy)
+            .unwrap()
+            .set_modified(original_mtime)
+            .unwrap();
         h.reload_if_changed();
         assert!(!legacy.exists());
         assert_eq!(UserHistory::with_file(&path).len(), 3);
