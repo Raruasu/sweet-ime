@@ -59,6 +59,10 @@ FCITX_ADDON_DECLARE_FUNCTION(
 #include <notificationitem_public.h>
 #endif
 
+#ifndef SWEET_HAVE_OVERLAY_MESSAGE
+#include <dlfcn.h>
+#endif
+
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -80,6 +84,22 @@ FCITX_DEFINE_LOG_CATEGORY(sweet_ui_log, "sweetui");
 #define SWEETUI_WARN() FCITX_LOGC(sweet_ui_log, Warn)
 
 using Clock = std::chrono::steady_clock;
+
+// The input method information, such as the mode after a switch. fcitx5
+// 5.1.22 shows it as the overlay message of the input panel instead of aux up.
+std::string overlayMessage(const fcitx::InputPanel &panel) {
+#ifdef SWEET_HAVE_OVERLAY_MESSAGE
+    return panel.overlayMessage().toString();
+#else
+    // Built against older headers, as the release packages are: look the
+    // accessor up in the running fcitx5, so a newer fcitx5 still shows the
+    // message. A const member function takes `this` as its first argument.
+    using Accessor = const fcitx::Text &(*)(const fcitx::InputPanel *);
+    static const auto accessor = reinterpret_cast<Accessor>(
+        dlsym(RTLD_DEFAULT, "_ZNK5fcitx10InputPanel14overlayMessageEv"));
+    return accessor ? accessor(&panel).toString() : std::string();
+#endif
+}
 
 constexpr double FADE_MS = 90.0;
 constexpr double FADE_OUT_MS = 90.0;
@@ -1776,13 +1796,11 @@ public:
         if (!panel.auxDown().empty()) {
             snap.aux_down = panel.auxDown().toString();
         }
-#ifdef SWEET_HAVE_OVERLAY_MESSAGE
-        // The input method information, such as the mode after a switch. Like
-        // classicui, show it in place of aux up when the panel is otherwise empty.
-        if (panel.empty() && !panel.overlayMessage().empty()) {
-            snap.aux_up = panel.overlayMessage().toString();
+        // Like classicui, show the overlay message in place of aux up when the
+        // panel is otherwise empty.
+        if (panel.empty()) {
+            snap.aux_up = overlayMessage(panel);
         }
-#endif
         if (auto cands = panel.candidateList()) {
             const int n = cands->size();
             for (int i = 0; i < n; ++i) {

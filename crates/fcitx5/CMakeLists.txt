@@ -127,9 +127,11 @@ if(CAIRO_FOUND AND PANGOCAIRO_FOUND)
         target_include_directories(sweetui PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
         target_compile_definitions(sweetui PRIVATE ${SWEETUI_DEFS})
         # fcitx5 5.1.22 moved the input method information into the overlay
-        # message of the input panel.
+        # message of the input panel. Older headers look it up at run time.
         if(Fcitx5Core_VERSION VERSION_GREATER_EQUAL 5.1.22)
             target_compile_definitions(sweetui PRIVATE SWEET_HAVE_OVERLAY_MESSAGE=1)
+        else()
+            target_link_libraries(sweetui PRIVATE ${CMAKE_DL_LIBS})
         endif()
         target_link_libraries(sweetui PRIVATE ${SWEETUI_LIBS})
         target_link_options(sweetui PRIVATE "LINKER:--exclude-libs,ALL" "LINKER:--as-needed")
