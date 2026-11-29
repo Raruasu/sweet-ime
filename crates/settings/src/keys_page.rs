@@ -142,7 +142,8 @@ fn editor(ui: &mut egui::Ui, i: usize, b: &mut Binding) -> bool {
                 ui.horizontal(|ui| {
                     if !is_modifier_key(b.chord.vk) {
                         for (on, name) in [(&mut b.chord.ctrl, "Ctrl"), (&mut b.chord.shift, "Shift"), (&mut b.chord.alt, "Alt")] {
-                            if ui.add(egui::Button::new(name).selected(*on).min_size(Vec2::new(56.0, 30.0))).clicked() {
+                            let button = if *on { sweet_ui::accent_button(ui, name) } else { egui::Button::new(name) };
+                            if ui.add(button.min_size(Vec2::new(56.0, 30.0))).clicked() {
                                 *on = !*on;
                             }
                         }
