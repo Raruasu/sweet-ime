@@ -43,6 +43,16 @@ GitHub Actions tests Windows, Android, and Linux. Enable auto-merge per PR when 
 
 A passing CodeRabbit check does not mean the review found nothing. CodeRabbit can post review comments after its check succeeds, and auto-merge does not wait for them. Before you merge a PR or enable auto-merge, wait until CodeRabbit has reviewed the latest pushed commit. Read its inline comments with `gh api repos/{owner}/{repo}/pulls/<n>/comments`. Fix each valid finding, or reply to say why you skipped it. Repeat this after every push to the PR. Never tag a release from a merge that has unaddressed review comments.
 
+## Alpha Feedback Data
+
+Opted-in prerelease builds upload confirmed conversions to a Cloudflare Worker that stores each batch in the R2 bucket `sweet-ime-alpha-feedback`. Each object `v1/<sha256>.json` is one upload, `{"schema": 1, "version": "<app version>", "records": [{"reading", "text", "original"?}]}`, where `original` is present when the user picked another candidate. R2 deletes objects after 30 days, so export before counting long-term growth.
+
+- Check what the IME logged and sent on this machine in `%LOCALAPPDATA%\SweetIME\alpha-feedback-debug.log`. It keeps only recent lines, so use R2 for totals.
+- Sign in with `npx wrangler login`. Wrangler stores its OAuth token as `oauth_token` in `%APPDATA%\xdg.config\.wrangler\config\Default.toml`, and `GET https://api.cloudflare.com/client/v4/accounts` returns the account ID.
+- List the objects with `GET /client/v4/accounts/<account>/r2/buckets/sweet-ime-alpha-feedback/objects?per_page=1000`. Follow `result_info.cursor` while `result_info.is_truncated` is true. Download each object from `.../objects/<key>` with the same bearer token.
+- Save the export to `%LOCALAPPDATA%\SweetIME\alpha-feedback-export\` as `batches-<YYYYMMDD-HHMMSS>.jsonl` (one line per object with `key` and `uploaded` added) and `records-<YYYYMMDD-HHMMSS>.tsv` (`uploaded`, `version`, `reading`, `text`, `original`). Never commit exports, because they hold users' text.
+- `version` is the core loaded in the host app. Apps that started before an update keep sending with their old core until they restart.
+
 ## Releases
 
 Release timing is a separate, manual decision. Use the patch version for bug fixes and the minor version for compatible new features during the `0.x` series.
