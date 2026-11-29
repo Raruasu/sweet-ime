@@ -514,10 +514,14 @@ fn centered_column(
         egui::pos2(available.center().x - width / 2.0, available.top()),
         egui::vec2(width, available.height()),
     );
-    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-        ui.set_width(width);
-        add_contents(ui);
-    });
+    let mut column = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    column.set_width(width);
+    add_contents(&mut column);
+    // Report the column's width, not what its contents took: a vertical
+    // scroll area grows to fit wider content, which would push its scroll
+    // bar toward the window edge when a row does not quite fit.
+    let used = egui::Rect::from_min_size(rect.min, egui::vec2(width, column.min_rect().height()));
+    ui.advance_cursor_after_rect(used);
 }
 
 impl App {
