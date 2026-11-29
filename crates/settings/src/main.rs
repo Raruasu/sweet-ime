@@ -705,15 +705,22 @@ fn about_page(&mut self, ui: &mut egui::Ui) {
     card_frame(ui).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.label(RichText::new("ライセンス").size(15.5));
-        ui.label("Sweet IME 本体: MIT License");
-        ui.label("システム辞書: Mozc OSS 辞書(IPAdic・沖縄辞書を含む)。それぞれのライセンスに従います。");
-        ui.label("追加語彙: SudachiDict (Works Applications Co., Ltd.、Apache License 2.0)");
-        ui.label("AI 変換モデル(任意・別途ダウンロード): zenz by Miwa Keita, CC BY-SA 4.0");
+        // Set like the notes on other cards.
+        ui.spacing_mut().item_spacing.y = sweet_ui::metrics::XS;
+        for line in [
+            "Sweet IME 本体: MIT License",
+            "システム辞書: Mozc OSS 辞書(IPAdic・沖縄辞書を含む)。それぞれのライセンスに従います。",
+            "追加語彙: SudachiDict (Works Applications Co., Ltd.、Apache License 2.0)",
+            "AI 変換モデル(任意・別途ダウンロード): zenz by Miwa Keita, CC BY-SA 4.0",
+        ] {
+            ui.label(RichText::new(line).small().weak());
+        }
         let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf()));
         let licenses = exe_dir.and_then(|d| {
             [d.join("licenses"), d.join("../share/sweet-ime/licenses"), d.join("../Resources/licenses")].into_iter().find(|p| p.exists())
         });
         if let Some(dir) = licenses {
+            ui.add_space(sweet_ui::metrics::XS);
             if ui.button("ライセンス文書を開く").clicked() {
                 open_folder(&dir);
             }
