@@ -270,7 +270,11 @@ impl eframe::App for App {
 
         let theme = appearance::apply(ui, self.opts.theme, &self.user_theme);
         // Animate the app's own controls only when the candidate window fades.
-        ui.style_mut().animation_time = if self.opts.window_fade { 0.18 } else { 0.0 };
+        ui.style_mut().animation_time = if self.opts.window_fade {
+            self.opts.animation_speed.seconds()
+        } else {
+            0.0
+        };
         let nav_frame = egui::Frame::new()
             .fill(theme.sidebar)
             .stroke(egui::Stroke::new(1.0, theme.border))
@@ -350,6 +354,31 @@ impl eframe::App for App {
                                         toggle(ui, &mut self.opts.window_fade).changed();
                                 },
                             );
+                            if self.opts.window_fade {
+                                setting_divider(ui);
+                                setting_row(
+                                    ui,
+                                    "アニメーションの速度",
+                                    "この設定画面でボタンなどが動く速さを選びます。",
+                                    |ui| {
+                                        use sweet_engine::AnimationSpeed;
+                                        let options = AnimationSpeed::ALL.map(|s| {
+                                            let label = match s {
+                                                AnimationSpeed::Fast => "速い",
+                                                AnimationSpeed::Normal => "標準",
+                                                AnimationSpeed::Slow => "ゆっくり",
+                                            };
+                                            (s, label)
+                                        });
+                                        display_changed |= sweet_ui::segmented(
+                                            ui,
+                                            &mut self.opts.animation_speed,
+                                            &options,
+                                        )
+                                        .changed();
+                                    },
+                                );
+                            }
                             setting_divider(ui);
                             setting_row(
                                 ui,

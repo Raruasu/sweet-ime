@@ -65,6 +65,7 @@ impl FontPicker {
                                 egui::TextEdit::singleline(&mut self.filter)
                                     .hint_text("フォント名で絞り込み"),
                             );
+                            ui.add_space(6.0);
                             if ui
                                 .selectable_label(self.family.is_empty(), "標準")
                                 .clicked()
