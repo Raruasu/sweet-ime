@@ -54,7 +54,8 @@ for arch in arm64 x86_64; do
     binaries="$CARGO_TARGET_DIR/$target/release"
     xcrun clang -arch "$arch" -fobjc-arc -Wall -Wextra -Wno-unused-parameter \
         macos/main.m macos/candidate_panel.m "$binaries/libsweet_macos.a" -o "$work/SweetIME-$arch" \
-        -framework AppKit -framework Carbon -framework InputMethodKit -framework QuartzCore \
+        -framework AppKit -framework Carbon -framework CoreFoundation -framework InputMethodKit \
+        -framework QuartzCore -framework Security \
         -liconv -lSystem -lc -lm
     cp "$binaries/sweet-settings" "$work/sweet-settings-$arch"
     cp "$binaries/sweet-zenz-pack" "$work/sweet-zenz-pack-$arch"

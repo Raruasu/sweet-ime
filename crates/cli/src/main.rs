@@ -21,6 +21,9 @@ fn main() -> Result<()> {
             "usage: sweet-cli <dict> (repl | eval <tsv> | eval-ajimee <json> | bench | audit [readings])"
         );
     }
+    // `eval` reads reports.tsv, which macOS and Linux encrypt with a key in
+    // the key store. The key is only fetched for an encrypted file.
+    sweet_engine::user_file::enable_key_store();
     let t0 = Instant::now();
     let mut conv = Converter::new(Dictionary::open(&args[1])?);
     if let Ok(path) = std::env::var("SWEET_USER_DICT") {
@@ -136,7 +139,8 @@ fn dump_line(out: &mut impl Write, value: serde_json::Value) -> Result<()> {
 fn eval(conv: &Converter, path: &str) -> Result<()> {
     // evaluation.tsv columns: status (Mozc OSS result), input, Mozc output,
     // command, argument. Only conversion commands are scored.
-    let text = std::fs::read_to_string(path)?;
+    // Reports from the settings app are encrypted at rest.
+    let text = sweet_engine::user_file::read(std::path::Path::new(path))?;
     let (mut cases, mut ok, mut mozc_ok, mut agree) = (0, 0, 0, 0);
     // [top-1 tests, top-N tests] x [cases, sweet ok, mozc ok]
     let mut split = [[0i32; 3]; 2];

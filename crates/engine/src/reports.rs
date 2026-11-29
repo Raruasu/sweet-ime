@@ -51,7 +51,7 @@ impl Report {
 
 /// The reports in `path`, oldest first; none if the file is missing.
 pub fn load(path: &Path) -> io::Result<Vec<Report>> {
-    match std::fs::read_to_string(path) {
+    match crate::user_file::read(path) {
         Ok(text) => Ok(text.lines().filter(|l| !l.starts_with('#')).filter_map(Report::parse).collect()),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(e) => Err(e),
@@ -66,10 +66,7 @@ pub fn save(path: &Path, reports: &[Report]) -> io::Result<()> {
             _ => Ok(()),
         };
     }
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    std::fs::write(path, to_text(reports))
+    crate::user_file::write(path, &to_text(reports))
 }
 
 /// Adds a report to `path`. Returns whether it was new.

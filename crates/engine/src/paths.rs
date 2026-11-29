@@ -125,9 +125,26 @@ pub fn save_candidate_font(family: &str) -> std::io::Result<()> {
     std::fs::write(path, family)
 }
 
-/// Learning history.
+/// Learning history, encrypted where the platform can (see
+/// [`crate::user_file`]).
 pub fn history_file() -> Option<PathBuf> {
+    config_dir().map(|d| d.join("history.dat"))
+}
+
+/// Plain text learning history that versions before encryption wrote, and
+/// that apps still running such a version may write again. It is a separate
+/// file because those versions would save over a file they cannot read.
+pub fn legacy_history_file() -> Option<PathBuf> {
     config_dir().map(|d| d.join("history.tsv"))
+}
+
+/// The learning history, with the legacy file merged in.
+pub fn user_history() -> Option<crate::UserHistory> {
+    let history = crate::UserHistory::with_file(history_file()?);
+    Some(match legacy_history_file() {
+        Some(legacy) => history.with_legacy_file(legacy),
+        None => history,
+    })
 }
 
 /// Conversions the user reported (see [`crate::reports`]).
@@ -140,10 +157,23 @@ pub fn user_dict_file() -> Option<PathBuf> {
     config_dir().map(|d| d.join("user_dict.tsv"))
 }
 
-/// Attaches the learning history and user dictionary in the settings directory.
+/// Lets this process use the system key store and encrypts user files that
+/// are still plain text (see [`crate::user_file`]). Frontends call it through
+/// [`with_user_data`]; the settings app calls it at startup.
+pub fn protect_user_files() {
+    crate::user_file::enable_key_store();
+    for path in [history_file(), user_dict_file(), reports_file()].into_iter().flatten() {
+        // Best effort: a file that stays plain text keeps working.
+        let _ = crate::user_file::protect_existing(&path);
+    }
+}
+
+/// Attaches the learning history and user dictionary in the settings
+/// directory, after encrypting them where the platform can.
 pub fn with_user_data(mut converter: crate::Converter) -> crate::Converter {
-    if let Some(path) = history_file() {
-        converter = converter.with_history(crate::UserHistory::with_file(path));
+    protect_user_files();
+    if let Some(history) = user_history() {
+        converter = converter.with_history(history);
     }
     if let Some(path) = user_dict_file() {
         converter = converter.with_user_dict(crate::UserDictionary::with_file(path));

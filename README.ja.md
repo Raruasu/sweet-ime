@@ -200,11 +200,13 @@ Shift、Ctrl、Alt（macOS では Option）は左右別々に割り当てられ�
 | `romaji.tsv` | ローマ字テーブル（Mozc 形式。無ければ組み込みの表） | ローマ字テーブル |
 | `user_theme.txt` | 現在のユーザーテーマ | 現在のユーザーテーマ |
 | `user_themes.txt` | 名前付き保存ユーザーテーマ | 名前付き保存ユーザーテーマ |
-| `history.tsv` | 学習履歴 | 学習履歴 |
-| `user_dict.tsv` | ユーザー辞書（Mozc / MS IME 形式インポート対応） | ユーザー辞書 |
-| `reports.tsv` | 誤変換レポート | 誤変換レポート |
+| `history.dat` | 学習履歴（暗号化） | 学習履歴（暗号化） |
+| `user_dict.tsv` | ユーザー辞書（暗号化。Mozc / MS IME 形式インポート対応） | ユーザー辞書（暗号化） |
+| `reports.tsv` | 誤変換レポート（暗号化） | 誤変換レポート（暗号化） |
 | `apps.txt` | アプリ別初期モード | — |
 | `zenz.swz` | `%LOCALAPPDATA%\SweetIME\` | `$XDG_DATA_HOME/sweet-ime/` |
+
+学習履歴・ユーザー辞書・誤変換レポートは、Windows では DPAPI、macOS ではキーチェーン、Linux では Secret Service（GNOME Keyring・KWallet）の鍵で暗号化して保存します。Linux でキーリングが使えないときは平文のままです。手で書いた平文のファイルも読み込み、次に保存するときに暗号化します。以前の `history.tsv` は `history.dat` に取り込んでから削除します。ユーザー辞書を平文で取り出すときは、設定アプリのエクスポートを使ってください。
 
 `config.txt` の例:
 ```ini

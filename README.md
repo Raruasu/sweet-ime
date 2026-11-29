@@ -209,11 +209,13 @@ Open **設定 → テーマ** (Windows & Linux):
 | `romaji.tsv` | Romaji table (Mozc compatible; built-in table when missing) | Romaji table |
 | `user_theme.txt` | Active custom user theme | Active custom user theme |
 | `user_themes.txt` | Saved named user themes | Saved named user themes |
-| `history.tsv` | Learned words | Learned words |
-| `user_dict.tsv` | User dictionary (Mozc / MS IME compatible) | User dictionary |
-| `reports.tsv` | Conversion reports | Conversion reports |
+| `history.dat` | Learned words (encrypted) | Learned words (encrypted) |
+| `user_dict.tsv` | User dictionary (encrypted; imports Mozc / MS IME files) | User dictionary (encrypted) |
+| `reports.tsv` | Conversion reports (encrypted) | Conversion reports (encrypted) |
 | `apps.txt` | Per-app input modes | — |
 | `zenz.swz` | `%LOCALAPPDATA%\SweetIME\` | `$XDG_DATA_HOME/sweet-ime/` |
+
+Learned words, the user dictionary and conversion reports are encrypted at rest: with DPAPI on Windows, and with a key in the keychain on macOS or in the Secret Service (GNOME Keyring, KWallet) on Linux. On Linux without a keyring they stay plain text. Plain text files written by hand are still read and are encrypted the next time they are saved. An older `history.tsv` is merged into `history.dat` and removed. Use the settings app's export to get the user dictionary as plain text.
 
 Example `config.txt`:
 ```ini

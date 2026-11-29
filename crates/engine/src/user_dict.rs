@@ -8,7 +8,7 @@
 //! with `#` or `!` (Microsoft IME headers) are ignored.
 
 use std::collections::HashMap;
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -195,7 +195,7 @@ impl UserDictionary {
             return Ok(());
         }
         let text = if mtime.is_some() {
-            std::fs::read_to_string(&path)?
+            crate::user_file::read(&path)?
         } else {
             String::new()
         };
@@ -385,16 +385,7 @@ impl UserDictionary {
         let Some(path) = self.path.clone() else {
             return Ok(());
         };
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        let tmp = path.with_extension(format!("tmp{}", std::process::id()));
-        {
-            let mut f = io::BufWriter::new(std::fs::File::create(&tmp)?);
-            f.write_all(self.export().as_bytes())?;
-            f.flush()?;
-        }
-        std::fs::rename(&tmp, &path)?;
+        crate::user_file::write(&path, &self.export())?;
         self.mtime = Self::file_mtime(&path);
         Ok(())
     }

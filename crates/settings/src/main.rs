@@ -149,6 +149,8 @@ struct App {
     font_picker: Option<font_picker::FontPicker>,
     status: Option<(String, bool)>,
     history: Option<UserHistory>,
+    /// How the learning history, user dictionary and reports are encrypted.
+    protection: sweet_engine::user_file::Protection,
     learned: Vec<(String, Learned)>,
     filter: String,
     confirm_clear: bool,
@@ -172,7 +174,8 @@ impl App {
         page: Page,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         sweet_ui::setup(&cc.egui_ctx);
-        let history = paths::history_file().map(UserHistory::with_file);
+        paths::protect_user_files();
+        let history = paths::user_history();
         let opts = paths::load_options();
         let user_theme = paths::load_user_theme();
         #[cfg(not(target_os = "macos"))]
@@ -204,6 +207,7 @@ impl App {
             font_picker: Some(font_picker::FontPicker::new()),
             status: None,
             history,
+            protection: sweet_engine::user_file::protection(),
             learned: Vec::new(),
             filter: String::new(),
             confirm_clear: false,

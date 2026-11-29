@@ -392,6 +392,13 @@ pub extern "system" fn Java_io_github_sweetime_Native_updateUserWord(
     to_java(&mut env, error)
 }
 
+/// The user history at `path` (`history.dat`), with the plain text
+/// `history.tsv` that older versions wrote beside it merged in.
+fn history_at(path: String) -> sweet_engine::UserHistory {
+    let legacy = std::path::Path::new(&path).with_file_name("history.tsv");
+    sweet_engine::UserHistory::with_file(path).with_legacy_file(legacy)
+}
+
 /// How many words the user history at `path` holds.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_github_sweetime_Native_learnedCount(
@@ -401,7 +408,7 @@ pub extern "system" fn Java_io_github_sweetime_Native_learnedCount(
 ) -> jint {
     let path = to_string(&mut env, &path);
     guard(0, || {
-        sweet_engine::UserHistory::with_file(path).len() as jint
+        history_at(path).len() as jint
     })
 }
 
@@ -417,7 +424,7 @@ pub extern "system" fn Java_io_github_sweetime_Native_forgetLearned(
 ) -> jint {
     let path = to_string(&mut env, &path);
     guard(-1, || {
-        let mut h = sweet_engine::UserHistory::with_file(path);
+        let mut h = history_at(path);
         let n = h.len();
         let r = if secs > 0 {
             h.forget_recent(std::time::Duration::from_secs(secs as u64))

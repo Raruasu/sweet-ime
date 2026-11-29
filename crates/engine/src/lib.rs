@@ -22,6 +22,7 @@ pub mod text_file;
 pub mod theme;
 pub mod typo;
 pub mod user_dict;
+pub mod user_file;
 pub mod width;
 
 pub use converter::{Conversion, Converter, Reranker, Segment, Word};
