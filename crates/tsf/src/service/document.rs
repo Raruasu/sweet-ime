@@ -346,16 +346,20 @@ pub(super) fn refresh_candidates(
         sub_range(&range, ec, u16_at(&pre.text, start), u16_at(&pre.text, end)).ok()
     });
     let caret = u16_at(&pre.text, pre.caret);
+    let view = unsafe { ctx.GetActiveView().ok() };
+    let view_owner = view.as_ref()
+        .and_then(|view| unsafe { view.GetWnd().ok() })
+        .filter(|h| !h.is_invalid());
+    let owner = view_owner.or_else(|| Some(unsafe { GetFocus() }).filter(|h| !h.is_invalid()));
     let anchor = unsafe {
-        ctx.GetActiveView()
-            .ok()
+        view.as_ref()
             .and_then(|view| {
-                let owner = view.GetWnd().ok().filter(|h| !h.is_invalid());
-                let bounds = leading.as_ref().and_then(|r| range_bounds(&view, ec, r, owner))
-                    .or_else(|| range_bounds(&view, ec, target.as_ref().unwrap_or(&range), owner))
+                let owner = view_owner;
+                let bounds = leading.as_ref().and_then(|r| range_bounds(view, ec, r, owner))
+                    .or_else(|| range_bounds(view, ec, target.as_ref().unwrap_or(&range), owner))
                     .or_else(|| {
                         let selection = sub_range(&range, ec, caret, caret).ok()?;
-                        range_bounds(&view, ec, &selection, owner)
+                        range_bounds(view, ec, &selection, owner)
                     });
                 bounds.map(|rc| (rc, owner))
             })
@@ -364,22 +368,21 @@ pub(super) fn refresh_candidates(
     let Some((rc, owner)) = anchor else {
         // The host has not laid out the composition yet, and may not say
         // when it has: keep a showing list where it is and look again
-        // shortly, then fall back to where the list was last shown.
+        // shortly. Some editors never report usable caret geometry.
         if st.window.is_none() {
-            st.window = make_window(
-                this,
-                Some(unsafe { GetFocus() }).filter(|h| !h.is_invalid()),
-                st.bitmap_candidates,
-            );
+            st.window = make_window(this, owner, st.bitmap_candidates);
         }
         if let Some(w) = &st.window {
             st.relayout_tries += 1;
             if let Some(rc) = w.visible_anchor() {
                 show(w, rc);
-            } else if st.relayout_tries > RELAYOUT_TRIES {
-                if let Some(rc) = w.last_anchor() {
-                    show(w, rc);
+            } else if st.relayout_tries > RELAYOUT_TRIES
+                && let Some(rc) = fallback_anchor(view.as_ref(), owner).or_else(|| w.last_anchor())
+            {
+                if let Some(owner) = owner {
+                    w.set_owner(owner);
                 }
+                show(w, rc);
             }
             if st.relayout_tries <= RELAYOUT_TRIES {
                 crate::candidate_window::relayout_after(w.raw(), 25 * st.relayout_tries);
@@ -399,6 +402,35 @@ pub(super) fn refresh_candidates(
         show(w, rc);
     }
     Ok(())
+}
+
+fn fallback_anchor(view: Option<&ITfContextView>, owner: Option<HWND>) -> Option<RECT> {
+    use windows::Win32::Graphics::Gdi::ClientToScreen;
+    use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
+
+    let bounds = view.and_then(|view| unsafe { view.GetScreenExt().ok() })
+        .filter(|rc| rc.right > rc.left && rc.bottom > rc.top);
+    let origin = if let Some(bounds) = bounds {
+        POINT { x: bounds.left, y: bounds.top }
+    } else {
+        let owner = owner?;
+        let mut bounds = RECT::default();
+        unsafe { GetClientRect(owner, &mut bounds).ok()? };
+        if bounds.right <= bounds.left || bounds.bottom <= bounds.top {
+            return None;
+        }
+        let mut origin = POINT { x: bounds.left, y: bounds.top };
+        if !unsafe { ClientToScreen(owner, &mut origin) }.as_bool() {
+            return None;
+        }
+        origin
+    };
+    Some(RECT {
+        left: origin.x,
+        right: origin.x,
+        top: origin.y,
+        bottom: origin.y,
+    })
 }
 
 /// Screen rectangle of the selection (caret) in `ctx`, and the window
