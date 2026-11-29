@@ -491,7 +491,11 @@ unsafe fn monitor_work_area(anchor: RECT) -> RECT {
 
 thread_local! {
     // The window lives on the host's UI thread; state is per-thread.
-    static STATES: RefCell<Vec<(isize, Box<State>)>> = const { RefCell::new(Vec::new()) };
+    // Never dropped with the thread: when a host exits with a candidate
+    // window left, the destructor runs during process shutdown, and
+    // releasing Direct2D objects there raises an exception in dxgi.
+    static STATES: std::mem::ManuallyDrop<RefCell<Vec<(isize, Box<State>)>>> =
+        const { std::mem::ManuallyDrop::new(RefCell::new(Vec::new())) };
 }
 
 fn with_state<R>(hwnd: HWND, f: impl FnOnce(&mut State) -> R) -> Option<R> {
