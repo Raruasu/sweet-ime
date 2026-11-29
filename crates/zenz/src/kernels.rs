@@ -23,23 +23,39 @@ struct SendPtr(*mut f32);
 unsafe impl Send for SendPtr {}
 unsafe impl Sync for SendPtr {}
 
+/// Activations share one int8 scale per row and group of this many k.
+/// Smaller groups follow the outlier features of GPT-2 activations more closely.
+pub const GROUP: usize = 64;
+
 /// Per-column symmetric INT8 quantized weight matrix `[k, n]`, pre-packed into
-/// contiguous 16-column strips `[n_blocks, k, 16]` so small-batch GEMM streams
-/// 1 byte/weight sequentially with zero runtime packing or stride conflicts.
+/// contiguous 16-column strips. Within a strip, each run of 4 consecutive k
+/// is stored per column (`[n_blocks, k_pad / 4, 16, 4]`), the order in which
+/// integer dot product instructions (`SDOT`, `vpmaddubsw`) consume it. `k` is
+/// zero-padded to a multiple of [`GROUP`].
 pub struct Q8Matrix {
     k: usize,
     n: usize,
     n_blocks: usize,
+    k_pad: usize,
     data: Q8Data,
 }
 
-/// Pre-packed int8 weights of length `n_blocks * k * 16` and per-column
+/// Pre-packed int8 weights of length `n_blocks * k_pad * 16` and per-column
 /// dequantization scales of length `n_blocks * 16`.
 enum Q8Data {
     Owned { q: Vec<i8>, scales: Vec<f32> },
     /// Byte offsets into a mapped cache file, which every process and every
     /// loaded copy of the library can share.
     Mapped { map: Arc<memmap2::Mmap>, q: usize, scales: usize },
+}
+
+fn padded_k(k: usize) -> usize {
+    k.div_ceil(GROUP) * GROUP
+}
+
+/// Index of weight `(kk, c)` within a packed strip.
+fn packed_index(kk: usize, c: usize) -> usize {
+    kk / 4 * 64 + c * 4 + kk % 4
 }
 
 impl Q8Matrix {
@@ -52,7 +68,7 @@ impl Q8Matrix {
     }
 
     pub fn q_len(&self) -> usize {
-        self.n_blocks * self.k * 16
+        self.n_blocks * self.k_pad * 16
     }
 
     pub fn scales_len(&self) -> usize {
@@ -82,11 +98,18 @@ impl Q8Matrix {
         }
     }
 
+    /// The quantized weight at `(kk, j)`, without its column scale.
+    pub fn weight(&self, kk: usize, j: usize) -> i8 {
+        assert!(kk < self.k && j < self.n);
+        self.q()[j / 16 * self.k_pad * 16 + packed_index(kk, j % 16)]
+    }
+
     /// A matrix stored in `map` at the given byte offsets, or `None` if it
     /// does not fit.
     pub fn mapped(map: &Arc<memmap2::Mmap>, k: usize, n: usize, q: usize, scales: usize) -> Option<Self> {
         let n_blocks = n.div_ceil(16);
-        let q_len = n_blocks.checked_mul(k)?.checked_mul(16)?;
+        let k_pad = padded_k(k);
+        let q_len = n_blocks.checked_mul(k_pad)?.checked_mul(16)?;
         let s_len = n_blocks.checked_mul(16 * 4)?;
         let fits = |off: usize, len: usize| off.checked_add(len).is_some_and(|end| end <= map.len());
         let aligned = (map.as_ptr() as usize + scales) % std::mem::align_of::<f32>() == 0;
@@ -94,6 +117,7 @@ impl Q8Matrix {
             k,
             n,
             n_blocks,
+            k_pad,
             data: Q8Data::Mapped { map: Arc::clone(map), q, scales },
         })
     }
@@ -102,8 +126,9 @@ impl Q8Matrix {
         assert!(w.len() >= k * n);
         let n_blocks = n.div_ceil(16);
         let n_pad = n_blocks * 16;
+        let k_pad = padded_k(k);
         let mut scales = vec![0f32; n_pad];
-        let mut q = vec![0i8; n_blocks * k * 16];
+        let mut q = vec![0i8; n_blocks * k_pad * 16];
 
         let quantize_block = |jb: usize, q_strip: &mut [i8], sc_strip: &mut [f32]| {
             let j_base = jb * 16;
@@ -127,9 +152,9 @@ impl Q8Matrix {
             }
             for kk in 0..k {
                 let row = &w[kk * n + j_base..kk * n + j_base + cols];
-                let dst = &mut q_strip[kk * 16..kk * 16 + 16];
                 for c in 0..cols {
-                    dst[c] = (row[c] * inv[c]).round().clamp(-127.0, 127.0) as i8;
+                    q_strip[packed_index(kk, c)] =
+                        (row[c] * inv[c]).round().clamp(-127.0, 127.0) as i8;
                 }
             }
         };
@@ -137,14 +162,14 @@ impl Q8Matrix {
         if n_blocks >= 8 && k * n >= 65_536 {
             use rayon::prelude::*;
             pool().install(|| {
-                q.par_chunks_exact_mut(k * 16)
+                q.par_chunks_exact_mut(k_pad * 16)
                     .zip(scales.par_chunks_exact_mut(16))
                     .enumerate()
                     .for_each(|(jb, (q_strip, sc_strip))| quantize_block(jb, q_strip, sc_strip));
             });
         } else {
             for jb in 0..n_blocks {
-                let q_strip = &mut q[jb * k * 16..(jb + 1) * k * 16];
+                let q_strip = &mut q[jb * k_pad * 16..(jb + 1) * k_pad * 16];
                 let sc_strip = &mut scales[jb * 16..(jb + 1) * 16];
                 quantize_block(jb, q_strip, sc_strip);
             }
@@ -154,12 +179,108 @@ impl Q8Matrix {
             k,
             n,
             n_blocks,
+            k_pad,
             data: Q8Data::Owned { q, scales },
         }
     }
 }
 
-/// `y[m,n] (+)= x[m,k] @ w_q8[k,n] (+ bias[n])`
+/// Activation rows quantized to int8 with one scale per row and [`GROUP`]:
+/// `q` is `[m, k_pad]` (zero-padded) and `scales` is `[m, k_pad / GROUP]`.
+#[derive(Default)]
+pub struct QuantizedRows {
+    q: Vec<i8>,
+    scales: Vec<f32>,
+    k_pad: usize,
+    groups: usize,
+}
+
+impl QuantizedRows {
+    pub fn quantize(&mut self, x: &[f32], m: usize, k: usize) {
+        let k_pad = padded_k(k);
+        let groups = k_pad / GROUP;
+        self.k_pad = k_pad;
+        self.groups = groups;
+        self.q.clear();
+        self.q.resize(m * k_pad, 0);
+        self.scales.clear();
+        self.scales.resize(m * groups, 0.0);
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        if std::arch::is_x86_feature_detected!("avx2") {
+            // SAFETY: AVX2 is available.
+            unsafe { quantize_rows_avx2(x, m, k, k_pad, &mut self.q, &mut self.scales) };
+            return;
+        }
+        quantize_rows(x, m, k, k_pad, &mut self.q, &mut self.scales);
+    }
+
+    /// Quantized row `i` and its group scales.
+    pub fn row(&self, i: usize) -> (&[i8], &[f32]) {
+        (
+            &self.q[i * self.k_pad..(i + 1) * self.k_pad],
+            &self.scales[i * self.groups..(i + 1) * self.groups],
+        )
+    }
+}
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[target_feature(enable = "avx2")]
+fn quantize_rows_avx2(
+    x: &[f32],
+    m: usize,
+    k: usize,
+    k_pad: usize,
+    q: &mut [i8],
+    scales: &mut [f32],
+) {
+    quantize_rows(x, m, k, k_pad, q, scales);
+}
+
+/// Written so that the compiler vectorizes it for the enabled features.
+#[inline(always)]
+fn quantize_rows(x: &[f32], m: usize, k: usize, k_pad: usize, q: &mut [i8], scales: &mut [f32]) {
+    let groups = k_pad / GROUP;
+    for i in 0..m {
+        for g in 0..groups {
+            let lo = g * GROUP;
+            if lo >= k {
+                break;
+            }
+            let hi = (lo + GROUP).min(k);
+            let src = &x[i * k + lo..i * k + hi];
+            let mut lanes = [0f32; 8];
+            let (chunks, rest) = src.as_chunks::<8>();
+            for chunk in chunks {
+                for l in 0..8 {
+                    lanes[l] = lanes[l].max(chunk[l].abs());
+                }
+            }
+            let mut max_abs = lanes.iter().fold(0f32, |a, &b| a.max(b));
+            for v in rest {
+                max_abs = max_abs.max(v.abs());
+            }
+            if !(max_abs > 0.0 && max_abs.is_finite()) {
+                continue;
+            }
+            scales[i * groups + g] = max_abs / 127.0;
+            let inv = 127.0 / max_abs;
+            let dst = &mut q[i * k_pad + lo..i * k_pad + hi];
+            for (d, &v) in dst.iter_mut().zip(src) {
+                *d = (v * inv).round_ties_even().clamp(-127.0, 127.0) as i8;
+            }
+        }
+    }
+}
+
+thread_local! {
+    /// Quantized activations of the current product. Taken out for the
+    /// duration of a call, because a worker waiting for its tasks can run a
+    /// nested inference on the same thread.
+    static ACTIVATIONS: std::cell::Cell<QuantizedRows> = std::cell::Cell::new(QuantizedRows::default());
+}
+
+/// `y[m,n] (+)= x[m,k] @ w_q8[k,n] (+ bias[n])`, with `x` quantized to int8
+/// per row and [`GROUP`] and accumulated in integers.
 pub fn matmul_q8_bias(
     x: &[f32],
     w: &Q8Matrix,
@@ -174,6 +295,8 @@ pub fn matmul_q8_bias(
     if let Some(b) = bias {
         assert!(b.len() >= n);
     }
+    let mut act = ACTIVATIONS.take();
+    act.quantize(x, m, k);
     let work = m.saturating_mul(k).saturating_mul(n);
     let threads = if work < 1 << 17 {
         1
@@ -184,29 +307,57 @@ pub fn matmul_q8_bias(
             .min((n_blocks / 2).max(1))
             .min(work.div_ceil(1 << 16))
     };
-    let chunk_blocks = n_blocks.div_ceil(threads).max(1);
+    // Several smaller tasks per worker let faster cores take more of them,
+    // so a slow core (an efficiency core, or one shared with another
+    // thread) does not hold up the whole product.
+    let tasks = if threads == 1 {
+        1
+    } else {
+        (threads * 4).min(work.div_ceil(1 << 15)).max(threads)
+    };
+    let chunk_blocks = n_blocks.div_ceil(tasks).max(1);
     let yp = SendPtr(y.as_mut_ptr());
+    let act_ref = &act;
     let run = |b0: usize, b1: usize| {
         let yp = yp;
         // SAFETY: each task writes a disjoint column range [b0*16, min(b1*16, n)) of y.
-        unsafe { matmul_q8_blocks(x, w, bias, yp.0, m, b0, b1, accumulate) };
+        unsafe { matmul_q8_blocks(act_ref, w, bias, yp.0, m, b0, b1, accumulate) };
     };
     if threads == 1 {
         run(0, n_blocks);
-        return;
+    } else {
+        pool().scope(|s| {
+            let mut b0 = 0;
+            while b0 < n_blocks {
+                let b1 = (b0 + chunk_blocks).min(n_blocks);
+                s.spawn(move |_| run(b0, b1));
+                b0 = b1;
+            }
+        });
     }
-    pool().scope(|s| {
-        let mut b0 = 0;
-        while b0 < n_blocks {
-            let b1 = (b0 + chunk_blocks).min(n_blocks);
-            s.spawn(move |_| run(b0, b1));
-            b0 = b1;
-        }
-    });
+    ACTIVATIONS.set(act);
 }
 
+/// Which integer kernel [`matmul_q8_bias`] uses on this CPU.
+pub fn q8_kernel() -> &'static str {
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    if std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma") {
+        return "avx2";
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        if std::arch::is_aarch64_feature_detected!("dotprod") {
+            return "neon-dotprod";
+        }
+        return "neon";
+    }
+    #[allow(unreachable_code)]
+    "generic"
+}
+
+#[allow(clippy::too_many_arguments)]
 unsafe fn matmul_q8_blocks(
-    x: &[f32],
+    a: &QuantizedRows,
     w: &Q8Matrix,
     bias: Option<&[f32]>,
     y: *mut f32,
@@ -215,210 +366,383 @@ unsafe fn matmul_q8_blocks(
     b1: usize,
     accumulate: bool,
 ) {
+    let bp = bias.map_or(std::ptr::null(), |b| b.as_ptr());
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    if std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma") {
+        unsafe { matmul_q8_avx2(a, w, bp, y, m, b0, b1, accumulate) };
+        return;
+    }
+    #[cfg(target_arch = "aarch64")]
     {
-        if std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma")
-        {
-            unsafe { matmul_q8_avx2(x, w, bias, y, m, b0, b1, accumulate) };
-            return;
+        if std::arch::is_aarch64_feature_detected!("dotprod") {
+            unsafe { matmul_q8_dotprod(a, w, bp, y, m, b0, b1, accumulate) };
+        } else {
+            unsafe { matmul_q8_neon(a, w, bp, y, m, b0, b1, accumulate) };
         }
+        return;
     }
     #[allow(unreachable_code)]
     unsafe {
-        matmul_q8_generic(x, w, bias, y, m, b0, b1, accumulate);
+        matmul_q8_generic(a, w, bp, y, m, b0, b1, accumulate);
     }
 }
 
-unsafe fn matmul_q8_generic(
-    x: &[f32],
-    w: &Q8Matrix,
-    bias: Option<&[f32]>,
-    y: *mut f32,
-    m: usize,
-    b0: usize,
-    b1: usize,
-    accumulate: bool,
-) {
-    let (k, n) = (w.k, w.n);
-    for jb in b0..b1 {
-        let j_base = jb * 16;
-        let cols = (n - j_base).min(16);
-        let q_strip = &w.q()[jb * k * 16..];
-        let sc = &w.scales()[j_base..j_base + cols];
-        for i in 0..m {
-            let xr = &x[i * k..(i + 1) * k];
-            let mut acc = [0f32; 16];
-            for kk in 0..k {
-                let a = xr[kk];
-                let qw = &q_strip[kk * 16..kk * 16 + cols];
-                for c in 0..cols {
-                    acc[c] += a * f32::from(qw[c]);
-                }
-            }
-            for c in 0..cols {
-                let j = j_base + c;
-                let v = acc[c] * sc[c] + bias.map_or(0.0, |b| b[j]);
-                unsafe {
-                    let dst = y.add(i * n + j);
-                    if accumulate {
-                        *dst += v;
-                    } else {
-                        *dst = v;
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-#[target_feature(enable = "avx2,fma")]
-unsafe fn matmul_q8_avx2(
-    x: &[f32],
-    w: &Q8Matrix,
-    bias: Option<&[f32]>,
-    y: *mut f32,
-    m: usize,
-    b0: usize,
-    b1: usize,
-    accumulate: bool,
-) {
-    let (k, n) = (w.k, w.n);
-    let bp = bias.map_or(std::ptr::null(), |b| b.as_ptr());
-    let qp = w.q().as_ptr();
-    let sp = w.scales().as_ptr();
-    for jb in b0..b1 {
-        let j = jb * 16;
-        let q_strip = unsafe { qp.add(jb * k * 16) };
-        let mut i = 0;
-        #[cfg(target_arch = "x86_64")]
-        while i < m {
-            unsafe {
-                match (m - i, accumulate) {
-                    (1, false) => micro_q8_avx2::<1, false>(x, q_strip, sp, bp, y, i, j, k, n),
-                    (2, false) => micro_q8_avx2::<2, false>(x, q_strip, sp, bp, y, i, j, k, n),
-                    (3, false) => micro_q8_avx2::<3, false>(x, q_strip, sp, bp, y, i, j, k, n),
-                    (4, false) => micro_q8_avx2::<4, false>(x, q_strip, sp, bp, y, i, j, k, n),
-                    (5, false) => micro_q8_avx2::<5, false>(x, q_strip, sp, bp, y, i, j, k, n),
-                    (_, false) => micro_q8_avx2::<6, false>(x, q_strip, sp, bp, y, i, j, k, n),
-                    (1, true) => micro_q8_avx2::<1, true>(x, q_strip, sp, bp, y, i, j, k, n),
-                    (2, true) => micro_q8_avx2::<2, true>(x, q_strip, sp, bp, y, i, j, k, n),
-                    (3, true) => micro_q8_avx2::<3, true>(x, q_strip, sp, bp, y, i, j, k, n),
-                    (4, true) => micro_q8_avx2::<4, true>(x, q_strip, sp, bp, y, i, j, k, n),
-                    (5, true) => micro_q8_avx2::<5, true>(x, q_strip, sp, bp, y, i, j, k, n),
-                    (_, true) => micro_q8_avx2::<6, true>(x, q_strip, sp, bp, y, i, j, k, n),
-                }
-            }
-            i += 6;
-        }
-        #[cfg(target_arch = "x86")]
-        while i < m {
-            unsafe {
-                match (m - i, accumulate) {
-                    (1, false) => micro_q8_avx2::<1, false>(x, q_strip, sp, bp, y, i, j, k, n),
-                    (_, false) => micro_q8_avx2::<2, false>(x, q_strip, sp, bp, y, i, j, k, n),
-                    (1, true) => micro_q8_avx2::<1, true>(x, q_strip, sp, bp, y, i, j, k, n),
-                    (_, true) => micro_q8_avx2::<2, true>(x, q_strip, sp, bp, y, i, j, k, n),
-                }
-            }
-            i += 2;
-        }
-    }
-}
-
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-#[target_feature(enable = "avx2,fma")]
-#[inline]
+/// Scales one tile of `R x 16` float accumulators by the column scales, adds
+/// the bias, and stores (or accumulates) the columns that exist into `y`.
+#[inline(always)]
 #[allow(clippy::too_many_arguments)]
-unsafe fn micro_q8_avx2<const R: usize, const ACCUM: bool>(
-    x: &[f32],
-    q_strip: *const i8,
+unsafe fn store_tile(
+    tile: &[[f32; 16]],
     scales: *const f32,
     bp: *const f32,
     y: *mut f32,
     i: usize,
     j: usize,
-    k: usize,
     n: usize,
+    accumulate: bool,
+) {
+    let cols = (n - j).min(16);
+    for (r, row) in tile.iter().enumerate() {
+        unsafe {
+            let yp = y.add((i + r) * n + j);
+            for c in 0..cols {
+                let b = if bp.is_null() { 0.0 } else { *bp.add(j + c) };
+                let v = row[c] * *scales.add(j + c) + b;
+                if accumulate {
+                    *yp.add(c) += v;
+                } else {
+                    *yp.add(c) = v;
+                }
+            }
+        }
+    }
+}
+
+/// Portable fallback with the same integer arithmetic as the SIMD kernels.
+#[allow(clippy::too_many_arguments)]
+unsafe fn matmul_q8_generic(
+    a: &QuantizedRows,
+    w: &Q8Matrix,
+    bp: *const f32,
+    y: *mut f32,
+    m: usize,
+    b0: usize,
+    b1: usize,
+    accumulate: bool,
+) {
+    let k_pad = w.k_pad;
+    let q = w.q();
+    let scales = w.scales().as_ptr();
+    for jb in b0..b1 {
+        let strip = &q[jb * k_pad * 16..(jb + 1) * k_pad * 16];
+        for i in 0..m {
+            let (xq, xs) = a.row(i);
+            let mut tile = [[0f32; 16]; 1];
+            for (g, &sx) in xs.iter().enumerate() {
+                let mut acc = [0i32; 16];
+                for kk4 in g * GROUP / 4..(g + 1) * GROUP / 4 {
+                    let xb = &xq[kk4 * 4..kk4 * 4 + 4];
+                    let wb = &strip[kk4 * 64..kk4 * 64 + 64];
+                    for c in 0..16 {
+                        for t in 0..4 {
+                            acc[c] += i32::from(xb[t]) * i32::from(wb[c * 4 + t]);
+                        }
+                    }
+                }
+                for c in 0..16 {
+                    tile[0][c] += acc[c] as f32 * sx;
+                }
+            }
+            unsafe { store_tile(&tile, scales, bp, y, i, jb * 16, w.n, accumulate) };
+        }
+    }
+}
+
+/// Rows per tile of the AVX2 kernel: 32-bit x86 has only 8 vector registers.
+#[cfg(target_arch = "x86_64")]
+const AVX2_ROWS: usize = 4;
+#[cfg(target_arch = "x86")]
+const AVX2_ROWS: usize = 2;
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[target_feature(enable = "avx2,fma")]
+#[allow(clippy::too_many_arguments)]
+unsafe fn matmul_q8_avx2(
+    a: &QuantizedRows,
+    w: &Q8Matrix,
+    bp: *const f32,
+    y: *mut f32,
+    m: usize,
+    b0: usize,
+    b1: usize,
+    accumulate: bool,
+) {
+    let qp = w.q().as_ptr();
+    let sp = w.scales().as_ptr();
+    for jb in b0..b1 {
+        let strip = unsafe { qp.add(jb * w.k_pad * 16) };
+        let j = jb * 16;
+        let mut i = 0;
+        while i < m {
+            let rows = (m - i).min(AVX2_ROWS);
+            unsafe {
+                match rows {
+                    1 => micro_q8_avx2::<1>(a, strip, sp, bp, y, i, j, w.n, accumulate),
+                    2 => micro_q8_avx2::<2>(a, strip, sp, bp, y, i, j, w.n, accumulate),
+                    #[cfg(target_arch = "x86_64")]
+                    3 => micro_q8_avx2::<3>(a, strip, sp, bp, y, i, j, w.n, accumulate),
+                    #[cfg(target_arch = "x86_64")]
+                    _ => micro_q8_avx2::<4>(a, strip, sp, bp, y, i, j, w.n, accumulate),
+                    #[cfg(target_arch = "x86")]
+                    _ => unreachable!(),
+                }
+            }
+            i += rows;
+        }
+    }
+}
+
+/// `R` rows x 16 columns. `vpmaddubsw` multiplies unsigned by signed bytes,
+/// so each activation's sign moves onto the weights (`vpsignb`). With both
+/// in [-127, 127], a pair of products never saturates the 16-bit sums.
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[target_feature(enable = "avx2,fma")]
+#[inline]
+#[allow(clippy::too_many_arguments)]
+unsafe fn micro_q8_avx2<const R: usize>(
+    a: &QuantizedRows,
+    strip: *const i8,
+    scales: *const f32,
+    bp: *const f32,
+    y: *mut f32,
+    i: usize,
+    j: usize,
+    n: usize,
+    accumulate: bool,
 ) {
     #[cfg(target_arch = "x86")]
     use std::arch::x86::*;
     #[cfg(target_arch = "x86_64")]
     use std::arch::x86_64::*;
     unsafe {
-        let mut acc0 = [_mm256_setzero_ps(); R];
-        let mut acc1 = [_mm256_setzero_ps(); R];
-        let xp = x.as_ptr().add(i * k);
-        let mut wp = q_strip;
-        let mut kk = 0;
-        while kk + 2 <= k {
-            let qa = _mm_loadu_si128(wp as *const __m128i);
-            let w0a = _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(qa));
-            let w1a = _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(_mm_srli_si128(qa, 8)));
-            let qb = _mm_loadu_si128(wp.add(16) as *const __m128i);
-            let w0b = _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(qb));
-            let w1b = _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(_mm_srli_si128(qb, 8)));
-            for r in 0..R {
-                let aa = _mm256_broadcast_ss(&*xp.add(r * k + kk));
-                acc0[r] = _mm256_fmadd_ps(aa, w0a, acc0[r]);
-                acc1[r] = _mm256_fmadd_ps(aa, w1a, acc1[r]);
-                let ab = _mm256_broadcast_ss(&*xp.add(r * k + kk + 1));
-                acc0[r] = _mm256_fmadd_ps(ab, w0b, acc0[r]);
-                acc1[r] = _mm256_fmadd_ps(ab, w1b, acc1[r]);
-            }
-            wp = wp.add(32);
-            kk += 2;
-        }
-        while kk < k {
-            let qa = _mm_loadu_si128(wp as *const __m128i);
-            let w0 = _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(qa));
-            let w1 = _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(_mm_srli_si128(qa, 8)));
-            for r in 0..R {
-                let a = _mm256_broadcast_ss(&*xp.add(r * k + kk));
-                acc0[r] = _mm256_fmadd_ps(a, w0, acc0[r]);
-                acc1[r] = _mm256_fmadd_ps(a, w1, acc1[r]);
-            }
-            wp = wp.add(16);
-            kk += 1;
-        }
-        let s0 = _mm256_loadu_ps(scales.add(j));
-        let s1 = _mm256_loadu_ps(scales.add(j + 8));
-        if j + 16 <= n {
-            let (b0, b1) = if bp.is_null() {
-                (_mm256_setzero_ps(), _mm256_setzero_ps())
-            } else {
-                (_mm256_loadu_ps(bp.add(j)), _mm256_loadu_ps(bp.add(j + 8)))
-            };
-            for r in 0..R {
-                let v0 = _mm256_fmadd_ps(acc0[r], s0, b0);
-                let v1 = _mm256_fmadd_ps(acc1[r], s1, b1);
-                let yp = y.add((i + r) * n + j);
-                if ACCUM {
-                    _mm256_storeu_ps(yp, _mm256_add_ps(_mm256_loadu_ps(yp), v0));
-                    _mm256_storeu_ps(yp.add(8), _mm256_add_ps(_mm256_loadu_ps(yp.add(8)), v1));
-                } else {
-                    _mm256_storeu_ps(yp, v0);
-                    _mm256_storeu_ps(yp.add(8), v1);
+        let ones = _mm256_set1_epi16(1);
+        let mut facc = [[_mm256_setzero_ps(); 2]; R];
+        let xq = a.q.as_ptr().add(i * a.k_pad);
+        let xs = a.scales.as_ptr().add(i * a.groups);
+        for g in 0..a.groups {
+            let mut iacc = [[_mm256_setzero_si256(); 2]; R];
+            for kk4 in g * GROUP / 4..(g + 1) * GROUP / 4 {
+                let wp = strip.add(kk4 * 64);
+                let w0 = _mm256_loadu_si256(wp as *const __m256i);
+                let w1 = _mm256_loadu_si256(wp.add(32) as *const __m256i);
+                for r in 0..R {
+                    let x4 = (xq.add(r * a.k_pad + kk4 * 4) as *const i32).read_unaligned();
+                    let xv = _mm256_set1_epi32(x4);
+                    let xa = _mm256_sign_epi8(xv, xv);
+                    let p0 = _mm256_maddubs_epi16(xa, _mm256_sign_epi8(w0, xv));
+                    let p1 = _mm256_maddubs_epi16(xa, _mm256_sign_epi8(w1, xv));
+                    iacc[r][0] = _mm256_add_epi32(iacc[r][0], _mm256_madd_epi16(p0, ones));
+                    iacc[r][1] = _mm256_add_epi32(iacc[r][1], _mm256_madd_epi16(p1, ones));
                 }
             }
-        } else {
-            let cols = n - j;
             for r in 0..R {
-                let mut tmp = [0f32; 16];
-                _mm256_storeu_ps(tmp.as_mut_ptr(), _mm256_mul_ps(acc0[r], s0));
-                _mm256_storeu_ps(tmp.as_mut_ptr().add(8), _mm256_mul_ps(acc1[r], s1));
-                let yp = y.add((i + r) * n + j);
-                for c in 0..cols {
-                    let b = if bp.is_null() { 0.0 } else { *bp.add(j + c) };
-                    let v = tmp[c] + b;
-                    if ACCUM {
-                        *yp.add(c) += v;
-                    } else {
-                        *yp.add(c) = v;
+                let sx = _mm256_set1_ps(*xs.add(r * a.groups + g));
+                for h in 0..2 {
+                    facc[r][h] = _mm256_fmadd_ps(_mm256_cvtepi32_ps(iacc[r][h]), sx, facc[r][h]);
+                }
+            }
+        }
+        let mut tile = [[0f32; 16]; R];
+        for r in 0..R {
+            _mm256_storeu_ps(tile[r].as_mut_ptr(), facc[r][0]);
+            _mm256_storeu_ps(tile[r].as_mut_ptr().add(8), facc[r][1]);
+        }
+        store_tile(&tile, scales, bp, y, i, j, n, accumulate);
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "dotprod")]
+#[allow(clippy::too_many_arguments)]
+unsafe fn matmul_q8_dotprod(
+    a: &QuantizedRows,
+    w: &Q8Matrix,
+    bp: *const f32,
+    y: *mut f32,
+    m: usize,
+    b0: usize,
+    b1: usize,
+    accumulate: bool,
+) {
+    let qp = w.q().as_ptr();
+    let sp = w.scales().as_ptr();
+    for jb in b0..b1 {
+        let strip = unsafe { qp.add(jb * w.k_pad * 16) };
+        let j = jb * 16;
+        let mut i = 0;
+        while i < m {
+            let rows = (m - i).min(3);
+            unsafe {
+                match rows {
+                    1 => micro_q8_dotprod::<1>(a, strip, sp, bp, y, i, j, w.n, accumulate),
+                    2 => micro_q8_dotprod::<2>(a, strip, sp, bp, y, i, j, w.n, accumulate),
+                    _ => micro_q8_dotprod::<3>(a, strip, sp, bp, y, i, j, w.n, accumulate),
+                }
+            }
+            i += rows;
+        }
+    }
+}
+
+/// `R` rows x 16 columns with `SDOT`: each instruction adds four 4-byte dot
+/// products (4 columns x 4 k) to 32-bit lanes.
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "dotprod")]
+#[inline]
+#[allow(clippy::too_many_arguments)]
+unsafe fn micro_q8_dotprod<const R: usize>(
+    a: &QuantizedRows,
+    strip: *const i8,
+    scales: *const f32,
+    bp: *const f32,
+    y: *mut f32,
+    i: usize,
+    j: usize,
+    n: usize,
+    accumulate: bool,
+) {
+    use std::arch::aarch64::*;
+    unsafe {
+        let mut facc = [[vdupq_n_f32(0.0); 4]; R];
+        let xq = a.q.as_ptr().add(i * a.k_pad);
+        let xs = a.scales.as_ptr().add(i * a.groups);
+        for g in 0..a.groups {
+            let mut iacc = [[vdupq_n_s32(0); 4]; R];
+            for kk4 in g * GROUP / 4..(g + 1) * GROUP / 4 {
+                let wp = strip.add(kk4 * 64);
+                let wv = [
+                    vld1q_s8(wp),
+                    vld1q_s8(wp.add(16)),
+                    vld1q_s8(wp.add(32)),
+                    vld1q_s8(wp.add(48)),
+                ];
+                for r in 0..R {
+                    let x4 = (xq.add(r * a.k_pad + kk4 * 4) as *const i32).read_unaligned();
+                    let xv = vreinterpretq_s8_s32(vdupq_n_s32(x4));
+                    for c in 0..4 {
+                        iacc[r][c] = vdotq_s32(iacc[r][c], wv[c], xv);
                     }
                 }
             }
+            for r in 0..R {
+                let sx = vdupq_n_f32(*xs.add(r * a.groups + g));
+                for c in 0..4 {
+                    facc[r][c] = vfmaq_f32(facc[r][c], vcvtq_f32_s32(iacc[r][c]), sx);
+                }
+            }
         }
+        let mut tile = [[0f32; 16]; R];
+        for r in 0..R {
+            for c in 0..4 {
+                vst1q_f32(tile[r].as_mut_ptr().add(c * 4), facc[r][c]);
+            }
+        }
+        store_tile(&tile, scales, bp, y, i, j, n, accumulate);
+    }
+}
+
+/// For aarch64 CPUs without `SDOT` (Cortex-A53, A73 and older phones).
+#[cfg(target_arch = "aarch64")]
+#[allow(clippy::too_many_arguments)]
+unsafe fn matmul_q8_neon(
+    a: &QuantizedRows,
+    w: &Q8Matrix,
+    bp: *const f32,
+    y: *mut f32,
+    m: usize,
+    b0: usize,
+    b1: usize,
+    accumulate: bool,
+) {
+    let qp = w.q().as_ptr();
+    let sp = w.scales().as_ptr();
+    for jb in b0..b1 {
+        let strip = unsafe { qp.add(jb * w.k_pad * 16) };
+        let j = jb * 16;
+        let mut i = 0;
+        while i < m {
+            let rows = (m - i).min(2);
+            unsafe {
+                match rows {
+                    1 => micro_q8_neon::<1>(a, strip, sp, bp, y, i, j, w.n, accumulate),
+                    _ => micro_q8_neon::<2>(a, strip, sp, bp, y, i, j, w.n, accumulate),
+                }
+            }
+            i += rows;
+        }
+    }
+}
+
+/// `R` rows x 16 columns with widening multiplies: `SMULL` gives 16-bit
+/// products of two columns x 4 k, and `SADALP` adds adjacent pairs to 32-bit
+/// lanes. A final pairwise add leaves one lane per column.
+#[cfg(target_arch = "aarch64")]
+#[inline]
+#[allow(clippy::too_many_arguments)]
+unsafe fn micro_q8_neon<const R: usize>(
+    a: &QuantizedRows,
+    strip: *const i8,
+    scales: *const f32,
+    bp: *const f32,
+    y: *mut f32,
+    i: usize,
+    j: usize,
+    n: usize,
+    accumulate: bool,
+) {
+    use std::arch::aarch64::*;
+    unsafe {
+        let mut facc = [[vdupq_n_f32(0.0); 4]; R];
+        let xq = a.q.as_ptr().add(i * a.k_pad);
+        let xs = a.scales.as_ptr().add(i * a.groups);
+        for g in 0..a.groups {
+            // Lanes of iacc[r][2c] and [2c + 1]: columns 4c..4c+4, two
+            // partial sums each.
+            let mut iacc = [[vdupq_n_s32(0); 8]; R];
+            for kk4 in g * GROUP / 4..(g + 1) * GROUP / 4 {
+                let wp = strip.add(kk4 * 64);
+                let wv = [
+                    vld1q_s8(wp),
+                    vld1q_s8(wp.add(16)),
+                    vld1q_s8(wp.add(32)),
+                    vld1q_s8(wp.add(48)),
+                ];
+                for r in 0..R {
+                    let x4 = (xq.add(r * a.k_pad + kk4 * 4) as *const i32).read_unaligned();
+                    let xv = vreinterpretq_s8_s32(vdupq_n_s32(x4));
+                    for c in 0..4 {
+                        let lo = vmull_s8(vget_low_s8(wv[c]), vget_low_s8(xv));
+                        let hi = vmull_high_s8(wv[c], xv);
+                        iacc[r][2 * c] = vpadalq_s16(iacc[r][2 * c], lo);
+                        iacc[r][2 * c + 1] = vpadalq_s16(iacc[r][2 * c + 1], hi);
+                    }
+                }
+            }
+            for r in 0..R {
+                let sx = vdupq_n_f32(*xs.add(r * a.groups + g));
+                for c in 0..4 {
+                    let sums = vpaddq_s32(iacc[r][2 * c], iacc[r][2 * c + 1]);
+                    facc[r][c] = vfmaq_f32(facc[r][c], vcvtq_f32_s32(sums), sx);
+                }
+            }
+        }
+        let mut tile = [[0f32; 16]; R];
+        for r in 0..R {
+            for c in 0..4 {
+                vst1q_f32(tile[r].as_mut_ptr().add(c * 4), facc[r][c]);
+            }
+        }
+        store_tile(&tile, scales, bp, y, i, j, n, accumulate);
     }
 }
 
@@ -1350,6 +1674,132 @@ unsafe fn attention_row_avx2(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    type Kernel =
+        unsafe fn(&QuantizedRows, &Q8Matrix, *const f32, *mut f32, usize, usize, usize, bool);
+
+    /// Every integer kernel this CPU can run, the portable one included.
+    fn kernels() -> Vec<(&'static str, Kernel)> {
+        let mut all: Vec<(&'static str, Kernel)> = vec![("generic", matmul_q8_generic)];
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        if std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma")
+        {
+            all.push(("avx2", matmul_q8_avx2));
+        }
+        #[cfg(target_arch = "aarch64")]
+        {
+            all.push(("neon", matmul_q8_neon));
+            if std::arch::is_aarch64_feature_detected!("dotprod") {
+                all.push(("neon-dotprod", matmul_q8_dotprod));
+            }
+        }
+        all
+    }
+
+    fn test_matrix(m: usize, k: usize, n: usize) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
+        // Includes an outlier column of activations, as in GPT-2.
+        let x = (0..m * k)
+            .map(|i| {
+                let v = ((i * 7 % 13) as f32 - 6.0) / 7.0;
+                if i % k == 5 { v * 40.0 } else { v }
+            })
+            .collect();
+        let w = (0..k * n)
+            .map(|i| ((i * 11 % 17) as f32 - 8.0) / 9.0)
+            .collect();
+        let b = (0..n).map(|i| ((i * 5 % 11) as f32 - 5.0) / 10.0).collect();
+        (x, w, b)
+    }
+
+    // The row counts cover every tile height. k = 65 and 200 leave a partial
+    // group; n = 37 and 300 leave a partial strip.
+    const SHAPES: [(usize, usize, usize); 8] = [
+        (1, 1, 37),
+        (1, 64, 37),
+        (2, 65, 37),
+        (3, 128, 16),
+        (4, 200, 37),
+        (7, 64, 48),
+        (13, 130, 37),
+        // Large enough to split across workers.
+        (5, 512, 300),
+    ];
+
+    #[test]
+    fn q8_kernels_match_the_integer_reference() {
+        for (m, k, n) in SHAPES {
+            let (x, w, b) = test_matrix(m, k, n);
+            let q = Q8Matrix::from_f32(&w, k, n);
+            let mut a = QuantizedRows::default();
+            a.quantize(&x, m, k);
+            let reference = |i: usize, j: usize| -> f64 {
+                let (xq, xs) = a.row(i);
+                let mut sum = 0f64;
+                for (g, &sx) in xs.iter().enumerate() {
+                    let dot: i64 = (g * GROUP..((g + 1) * GROUP).min(k))
+                        .map(|kk| i64::from(xq[kk]) * i64::from(q.weight(kk, j)))
+                        .sum();
+                    sum += dot as f64 * f64::from(sx);
+                }
+                sum * f64::from(q.scales()[j])
+            };
+            for (name, kernel) in kernels() {
+                let mut y = vec![1.0f32; m * n];
+                let mut yb = vec![99.0f32; m * n];
+                unsafe {
+                    kernel(
+                        &a,
+                        &q,
+                        std::ptr::null(),
+                        y.as_mut_ptr(),
+                        m,
+                        0,
+                        q.n_blocks,
+                        true,
+                    );
+                    kernel(&a, &q, b.as_ptr(), yb.as_mut_ptr(), m, 0, q.n_blocks, false);
+                }
+                for i in 0..m {
+                    for j in 0..n {
+                        let want = reference(i, j);
+                        let tolerance = 1e-5 * (1.0 + want.abs());
+                        let got = f64::from(y[i * n + j]) - 1.0;
+                        assert!(
+                            (got - want).abs() < tolerance,
+                            "{name} {m}x{k}x{n} {i},{j}: {got} vs {want}"
+                        );
+                        let got = f64::from(yb[i * n + j]) - f64::from(b[j]);
+                        assert!(
+                            (got - want).abs() < tolerance,
+                            "{name} bias {m}x{k}x{n} {i},{j}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn q8_matmul_stays_close_to_the_float_product() {
+        for (m, k, n) in SHAPES {
+            let (x, w, b) = test_matrix(m, k, n);
+            let q = Q8Matrix::from_f32(&w, k, n);
+            let mut y = vec![0f32; m * n];
+            matmul_q8_bias(&x, &q, Some(&b), &mut y, m, false);
+            for i in 0..m {
+                let row = &x[i * k..(i + 1) * k];
+                let norm: f32 = row.iter().map(|v| v.abs()).sum();
+                for j in 0..n {
+                    let exact: f32 = b[j] + (0..k).map(|kk| row[kk] * w[kk * n + j]).sum::<f32>();
+                    // Each weight and activation is off by at most half a step.
+                    assert!(
+                        (y[i * n + j] - exact).abs() < 0.02 * norm,
+                        "{m}x{k}x{n} {i},{j}"
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn matmul_matches_naive() {

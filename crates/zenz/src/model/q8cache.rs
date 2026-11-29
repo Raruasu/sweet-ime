@@ -17,7 +17,7 @@ use std::time::UNIX_EPOCH;
 use crate::kernels::Q8Matrix;
 
 /// Bump the last byte when the quantization or the layout changes.
-const MAGIC: &[u8; 8] = b"SWZQ8\0\0\x01";
+const MAGIC: &[u8; 8] = b"SWZQ8\0\0\x02";
 const HEADER: usize = 24;
 const ENTRY: usize = 32;
 const SAMPLES: usize = 64;
@@ -68,8 +68,12 @@ fn cache_name(model: &Path) -> String {
         .collect()
 }
 
+/// The format is part of the name, so libraries of different versions that
+/// run at the same time do not keep replacing each other's file.
 fn cache_path(dir: &Path, model: &Path, key: u64) -> PathBuf {
-    dir.join(format!("{}-{key:016x}.q8", cache_name(model)))
+    let mut name_key = key;
+    fnv(&mut name_key, MAGIC);
+    dir.join(format!("{}-{name_key:016x}.q8", cache_name(model)))
 }
 
 /// The quantized matrices of `model` with the given shapes: mapped from the
