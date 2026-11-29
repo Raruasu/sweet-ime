@@ -200,7 +200,8 @@ impl App {
             #[cfg(not(target_os = "macos"))]
             user_theme_name: String::new(),
             #[cfg(not(target_os = "macos"))]
-            font_picker: None,
+            // Start listing the installed fonts before the page opens.
+            font_picker: Some(font_picker::FontPicker::new()),
             status: None,
             history,
             learned: Vec::new(),

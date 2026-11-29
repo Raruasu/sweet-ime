@@ -6,6 +6,9 @@ use sweet_ui::eframe::egui;
 pub struct FontPicker {
     family: String,
     families: Vec<String>,
+    /// Installed fonts being listed on another thread; listing them takes
+    /// long enough to stall the first frame of the page.
+    loading: Option<std::sync::mpsc::Receiver<Vec<String>>>,
     filter: String,
     #[cfg(not(windows))]
     font_size: u32,
@@ -23,12 +26,17 @@ impl FontPicker {
         let family = crate::fcitx_theme::candidate_font();
         #[cfg(not(windows))]
         let (font_size, font_size_px) = crate::fcitx_theme::candidate_font_size();
-        let mut families = installed_fonts();
-        families.sort_by_cached_key(|name| name.to_lowercase());
-        families.dedup();
+        let (sender, loading) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut families = installed_fonts();
+            families.sort_by_cached_key(|name| name.to_lowercase());
+            families.dedup();
+            let _ = sender.send(families);
+        });
         Self {
             family,
-            families,
+            families: Vec::new(),
+            loading: Some(loading),
             filter: String::new(),
             #[cfg(not(windows))]
             font_size,
@@ -40,6 +48,19 @@ impl FontPicker {
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui, status: &mut Option<(String, bool)>) {
+        if let Some(loading) = &self.loading {
+            match loading.try_recv() {
+                Ok(families) => {
+                    self.families = families;
+                    self.loading = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_millis(50));
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.loading = None,
+            }
+        }
         #[cfg(windows)]
         let note = "インストール済みのフォントを選びます。アプリを切り替えると候補ウィンドウに反映されます。";
         #[cfg(not(windows))]
@@ -87,7 +108,7 @@ impl FontPicker {
                         });
                 },
             );
-            if self.families.is_empty() {
+            if self.families.is_empty() && self.loading.is_none() {
                 ui.label("インストール済みフォントを取得できませんでした。");
             }
             if let Some(family) = selected.filter(|family| family != &self.family) {
