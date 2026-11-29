@@ -125,17 +125,15 @@ pub fn save_candidate_font(family: &str) -> std::io::Result<()> {
     std::fs::write(path, family)
 }
 
-/// Learning history, encrypted where the platform can (see
-/// [`crate::user_file`]).
+/// Learning history.
 pub fn history_file() -> Option<PathBuf> {
-    config_dir().map(|d| d.join("history.dat"))
+    config_dir().map(|d| d.join("history.tsv"))
 }
 
-/// Plain text learning history that versions before encryption wrote, and
-/// that apps still running such a version may write again. It is a separate
-/// file because those versions would save over a file they cannot read.
+/// The encrypted learning history that v1.0.0-beta.8 wrote instead of
+/// [`history_file`], and that apps still running it may write again.
 pub fn legacy_history_file() -> Option<PathBuf> {
-    config_dir().map(|d| d.join("history.tsv"))
+    config_dir().map(|d| d.join("history.dat"))
 }
 
 /// The learning history, with the legacy file merged in.
@@ -157,21 +155,21 @@ pub fn user_dict_file() -> Option<PathBuf> {
     config_dir().map(|d| d.join("user_dict.tsv"))
 }
 
-/// Lets this process use the system key store and encrypts user files that
-/// are still plain text (see [`crate::user_file`]). Frontends call it through
-/// [`with_user_data`]; the settings app calls it at startup.
-pub fn protect_user_files() {
+/// Turns the user files that v1.0.0-beta.8 encrypted back into plain text
+/// (see [`crate::user_file`]). Frontends call it through [`with_user_data`];
+/// the settings app calls it at startup.
+pub fn unprotect_user_files() {
     crate::user_file::enable_key_store();
-    for path in [history_file(), user_dict_file(), reports_file()].into_iter().flatten() {
-        // Best effort: a file that stays plain text keeps working.
-        let _ = crate::user_file::protect_existing(&path);
+    for path in [user_dict_file(), reports_file()].into_iter().flatten() {
+        // Best effort: a file that cannot be decrypted yet stays as it is.
+        let _ = crate::user_file::unprotect_existing(&path);
     }
 }
 
 /// Attaches the learning history and user dictionary in the settings
-/// directory, after encrypting them where the platform can.
+/// directory.
 pub fn with_user_data(mut converter: crate::Converter) -> crate::Converter {
-    protect_user_files();
+    unprotect_user_files();
     if let Some(history) = user_history() {
         converter = converter.with_history(history);
     }

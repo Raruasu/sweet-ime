@@ -486,7 +486,16 @@ mod tests {
         if !std::path::Path::new(dict).exists() {
             return;
         }
-        unsafe { std::env::set_var("SWEET_IME_DICT", dict) };
+        // The shared converter opens the user's files: keep it off the real
+        // settings directory, which the converter may rewrite.
+        let home = std::env::temp_dir().join(format!("sweet-ime-fcitx5-test-{}", std::process::id()));
+        unsafe {
+            std::env::set_var("SWEET_IME_DICT", dict);
+            std::env::set_var("XDG_CONFIG_HOME", &home);
+            std::env::set_var("XDG_DATA_HOME", &home);
+            std::env::set_var("APPDATA", &home);
+            std::env::set_var("LOCALAPPDATA", &home);
+        }
         let mut c = SweetContext::new();
         c.session.options.live_conversion = false;
         c.session.options.suggestions = false;

@@ -1,7 +1,6 @@
 //! User learning: remembers the candidates the user picked and prefers them
 //! in later conversions. Persisted as TSV so every process using the IME
-//! shares it (reloaded when the file changes), encrypted where the platform
-//! can (see [`crate::user_file`]).
+//! shares it (reloaded when the file changes).
 //!
 //! Line format: `reading \t surface \t lid \t rid \t count \t last_used_unix`
 
@@ -31,7 +30,7 @@ pub struct UserHistory {
     mtime: Option<SystemTime>,
     /// The file exists but could not be read, so it must not be saved over.
     unreadable: bool,
-    /// Plain text history from older versions, merged in when it changes.
+    /// History that another version keeps elsewhere, merged in when it changes.
     legacy: Option<PathBuf>,
     legacy_mtime: Option<SystemTime>,
 }
@@ -78,10 +77,12 @@ impl UserHistory {
         std::fs::metadata(path).and_then(|m| m.modified()).ok()
     }
 
-    /// Also takes in the plain text history that older versions keep at
-    /// `legacy`. Its entries are merged into this history, which is saved,
-    /// and the file is removed. Apps still running an older version may
-    /// write it again, so it is merged whenever it changes.
+    /// Also takes in the history that another version keeps at `legacy`
+    /// (v1.0.0-beta.8 wrote an encrypted `history.dat`). Its entries are
+    /// merged into this history, which is saved, and the file is removed.
+    /// Apps still running that version may write it again, so it is merged
+    /// whenever it changes. A file that cannot be read yet (its key is not
+    /// available) is kept and tried again.
     pub fn with_legacy_file(mut self, legacy: impl Into<PathBuf>) -> Self {
         self.legacy = Some(legacy.into());
         self.reload_if_changed();
@@ -123,10 +124,7 @@ impl UserHistory {
         if self.unreadable || mtime.is_none() || mtime == self.legacy_mtime {
             return;
         }
-        let Ok(text) = crate::user_file::read(&legacy) else {
-            self.legacy_mtime = mtime;
-            return;
-        };
+        let Ok(text) = crate::user_file::read(&legacy) else { return };
         for (reading, e) in text.lines().filter_map(parse_line) {
             let known = self.entries.get_mut(reading).and_then(|v| v.iter_mut().find(|x| x.surface == e.surface));
             match known {
@@ -145,9 +143,8 @@ impl UserHistory {
         }
     }
 
-    /// Whether the file exists but could not be read (for example, it is
-    /// encrypted and the key is unavailable). The history is then not saved,
-    /// so the file is kept.
+    /// Whether the file exists but could not be read. The history is then not
+    /// saved, so the file is kept.
     pub fn is_unreadable(&self) -> bool {
         self.unreadable
     }
@@ -336,10 +333,10 @@ mod tests {
     }
 
     #[test]
-    fn merges_and_removes_the_legacy_plain_text_history() {
+    fn merges_and_removes_the_beta_8_history() {
         let dir = std::env::temp_dir().join(format!("sweet-ime-legacy-history-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let (path, legacy) = (dir.join("history.dat"), dir.join("history.tsv"));
+        let (path, legacy) = (dir.join("history.tsv"), dir.join("history.dat"));
         let mut h = UserHistory::with_file(&path);
         h.learn("きしゃ", "汽車", 1, 1);
         let newer = now() + 1000;
@@ -349,12 +346,17 @@ mod tests {
         let kisha = &h.lookup("きしゃ")[0];
         assert_eq!((kisha.count, kisha.last > 1), (5, true));
         assert_eq!(h.lookup("かんじ")[0].last, newer);
-        // An app on an older version writes the plain file again.
+        // An app still running beta.8 writes its file again.
         std::fs::write(&legacy, "ほん\t本\t3\t3\t1\t1\n").unwrap();
         h.reload_if_changed();
         assert!(!legacy.exists());
-        let reopened = UserHistory::with_file(&path);
-        assert_eq!(reopened.len(), 3);
+        assert_eq!(UserHistory::with_file(&path).len(), 3);
+        // One that cannot be decrypted yet stays for a later try.
+        let sealed = b"SWEETIME\0ENC\x01\xffsealed".to_vec();
+        std::fs::write(&legacy, &sealed).unwrap();
+        h.learn("ほん", "本", 3, 3);
+        assert_eq!(std::fs::read(&legacy).unwrap(), sealed);
+        assert_eq!(UserHistory::with_file(&path).lookup("ほん")[0].count, 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

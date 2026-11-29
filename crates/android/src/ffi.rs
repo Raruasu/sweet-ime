@@ -392,10 +392,10 @@ pub extern "system" fn Java_io_github_sweetime_Native_updateUserWord(
     to_java(&mut env, error)
 }
 
-/// The user history at `path` (`history.dat`), with the plain text
-/// `history.tsv` that older versions wrote beside it merged in.
+/// The user history at `path`, with the `history.dat` that
+/// v1.0.0-beta.8 wrote beside it merged in.
 fn history_at(path: String) -> sweet_engine::UserHistory {
-    let legacy = std::path::Path::new(&path).with_file_name("history.tsv");
+    let legacy = std::path::Path::new(&path).with_file_name("history.dat");
     sweet_engine::UserHistory::with_file(path).with_legacy_file(legacy)
 }
 

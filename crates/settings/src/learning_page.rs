@@ -28,20 +28,6 @@ impl App {
                     changed |= toggle(ui, &mut self.opts.private_fields).changed();
                 },
             );
-            setting_divider(ui);
-            let protection = self.protection;
-            setting_row(
-                ui,
-                "保存データの暗号化",
-                if protection == sweet_engine::user_file::Protection::None {
-                    "キーリングが使えないため、学習・ユーザー辞書・報告は暗号化せずに保存しています。"
-                } else {
-                    "学習・ユーザー辞書・報告は、このユーザーだけが読めるように暗号化して保存します。"
-                },
-                |ui| {
-                    ui.label(RichText::new(protection.label()).weak());
-                },
-            );
             if self.history.is_some() {
                 setting_divider(ui);
                 setting_row(
@@ -85,7 +71,7 @@ impl App {
             if self.history.as_ref().is_some_and(|h| h.is_unreadable()) {
                 ui.colored_label(
                     ui.visuals().error_fg_color,
-                    "学習データを読み込めません。暗号化の鍵が使えない(キーチェーンやキーリングがロックされている)可能性があります。読み込めるまで学習データは書き換えません。",
+                    "学習データを読み込めません。読み込めるまで学習データは書き換えません。",
                 );
             }
             ui.horizontal(|ui| {

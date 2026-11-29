@@ -175,6 +175,13 @@ pub fn init(dict: PathBuf, files_dir: &str) -> bool {
             std::env::set_var("XDG_DATA_HOME", files_dir);
             // The model's quantized weights (`paths::zenz_cache_dir`).
             std::env::set_var("XDG_CACHE_HOME", Path::new(files_dir).join("cache"));
+            // Host tests on Windows, where `paths` reads these instead, so
+            // they never touch the user's own files.
+            #[cfg(windows)]
+            {
+                std::env::set_var("APPDATA", files_dir);
+                std::env::set_var("LOCALAPPDATA", files_dir);
+            }
         }
         let _ = DICT_PATH.set(dict);
     }

@@ -1205,7 +1205,7 @@ public final class SettingsActivity extends Activity {
     private TextView learnedStatus;
 
     private String historyFile() {
-        return new File(new File(getFilesDir(), "sweet-ime"), "history.dat").getAbsolutePath();
+        return new File(new File(getFilesDir(), "sweet-ime"), "history.tsv").getAbsolutePath();
     }
 
     /** The conversion history: how much it holds, and ways to forget it. */
