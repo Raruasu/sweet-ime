@@ -10,6 +10,7 @@ use sweet_ui::eframe::egui::{
     self, Align2, Color32, CornerRadius, FontId, RichText, Sense, Stroke, StrokeKind, Vec2, pos2,
     vec2,
 };
+use sweet_ui::metrics::{L, M, RADIUS_CARD, RADIUS_CONTROL, RADIUS_SMALL, S, XS};
 
 const TILE: Vec2 = Vec2::new(176.0, 150.0);
 
@@ -52,7 +53,7 @@ pub fn ui(
         ui.label(RichText::new(note).small().weak());
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(12.0, 12.0);
+            ui.spacing_mut().item_spacing = vec2(M, M);
             for t in Theme::BUILTINS {
                 let colors = t.colors(sys_light);
                 let name = if t == Theme::Default { "デフォルト" } else { t.label() };
@@ -75,18 +76,7 @@ pub fn ui(
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if *current == Theme::Custom {
                     let fill = sweet_ui::accent_button_fill(ui.visuals().selection.bg_fill);
-                    egui::Frame::new()
-                        .fill(fill)
-                        .corner_radius(CornerRadius::same(10))
-                        .inner_margin(egui::Margin::symmetric(8, 2))
-                        .show(ui, |ui| {
-                            ui.label(
-                                RichText::new("使用中")
-                                    .size(11.5)
-                                    .strong()
-                                    .color(Color32::WHITE),
-                            );
-                        });
+                    sweet_ui::badge(ui, "使用中", fill, Color32::WHITE);
                 } else if ui
                     .add(sweet_ui::accent_button(ui, "ユーザーテーマを使う"))
                     .clicked()
@@ -103,11 +93,11 @@ pub fn ui(
             .small()
             .weak(),
         );
-        ui.add_space(10.0);
+        ui.add_space(M);
 
         let mut edited = false;
         ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing = vec2(20.0, 10.0);
+            ui.spacing_mut().item_spacing = vec2(L, S);
             let colors = user_theme.colors();
             if tile(
                 ui,
@@ -124,7 +114,7 @@ pub fn ui(
             }
 
             ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing = vec2(10.0, 8.0);
+                ui.spacing_mut().item_spacing = vec2(S, S);
                 ui.spacing_mut().slider_width = 180.0;
 
                 ui.horizontal_wrapped(|ui| {
@@ -233,7 +223,7 @@ pub fn ui(
                         }
                     });
 
-                ui.add_space(2.0);
+                ui.add_space(XS);
                 egui::Grid::new("user_theme_colors")
                     .num_columns(2)
                     .spacing(vec2(24.0, 8.0))
@@ -289,17 +279,17 @@ pub fn ui(
         });
 
         if !saved_themes.is_empty() {
-            ui.add_space(10.0);
+            ui.add_space(M);
             ui.separator();
-            ui.add_space(6.0);
+            ui.add_space(S);
             ui.label(RichText::new("保存したユーザーテーマ").size(14.5));
-            ui.add_space(6.0);
+            ui.add_space(S);
             let mut remove_idx = None;
             ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = vec2(12.0, 12.0);
+                ui.spacing_mut().item_spacing = vec2(M, M);
                 for (i, saved) in saved_themes.iter().enumerate() {
                     ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+                        ui.spacing_mut().item_spacing = vec2(XS, XS);
                         let is_active =
                             *current == Theme::Custom && saved.theme.colors() == user_theme.colors();
                         if tile(ui, &saved.name, &saved.name, saved.theme.colors(), is_active)
@@ -342,7 +332,7 @@ pub fn ui(
 fn color_field(ui: &mut egui::Ui, label: &str, rgb: &mut [u8; 3]) -> bool {
     let mut changed = false;
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
+        ui.spacing_mut().item_spacing.x = S;
         ui.allocate_ui_with_layout(
             vec2(72.0, 22.0),
             egui::Layout::left_to_right(egui::Align::Center),
@@ -428,7 +418,7 @@ fn tile(
     let painter = ui.painter_at(rect);
     painter.rect(
         rect,
-        CornerRadius::same(8),
+        CornerRadius::same(RADIUS_CARD),
         visuals.extreme_bg_color,
         outline,
         StrokeKind::Inside,
@@ -445,7 +435,7 @@ fn tile(
         let cols = (win.width() / cell).ceil() as usize;
         let rows = (win.height() / cell).ceil() as usize;
         // Keep the squares inside the window's rounded corners.
-        let outline = rounded_outline(win, 6.0);
+        let outline = rounded_outline(win, RADIUS_CONTROL as f32);
         for row in 0..rows {
             for col in 0..cols {
                 let min = pos2(win.left() + col as f32 * cell, win.top() + row as f32 * cell);
@@ -470,7 +460,7 @@ fn tile(
     );
     painter.rect(
         win,
-        CornerRadius::same(6),
+        CornerRadius::same(RADIUS_CONTROL),
         bg_fill,
         Stroke::new(1.0, c32(c.border)),
         StrokeKind::Inside,
@@ -491,7 +481,7 @@ fn tile(
             let a = (c.hover_alpha * 255.0).round() as u8;
             painter.rect_filled(
                 pill,
-                CornerRadius::same(4),
+                CornerRadius::same(RADIUS_SMALL),
                 Color32::from_rgba_unmultiplied(h.0, h.1, h.2, a),
             );
             let bar = egui::Rect::from_min_max(

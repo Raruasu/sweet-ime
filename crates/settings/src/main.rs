@@ -279,7 +279,7 @@ impl eframe::App for App {
         let nav_frame = egui::Frame::new()
             .fill(theme.sidebar)
             .stroke(egui::Stroke::new(1.0, theme.border))
-            .inner_margin(egui::Margin::symmetric(12, 16));
+            .inner_margin(sweet_ui::margin(sweet_ui::metrics::M, sweet_ui::metrics::L));
         egui::Panel::left("nav")
             .resizable(false)
             .exact_size(168.0)
@@ -300,7 +300,7 @@ impl eframe::App for App {
                                     .weak(),
                             );
                         });
-                    ui.add_space(10.0);
+                    ui.add_space(sweet_ui::metrics::M);
                     ui.spacing_mut().item_spacing.y = 4.0;
                     for &p in Page::ALL {
                         #[cfg(not(target_os = "macos"))]
@@ -308,9 +308,9 @@ impl eframe::App for App {
                         #[cfg(target_os = "macos")]
                         let split_before = matches!(p, Page::Neural | Page::About);
                         if split_before {
-                            ui.add_space(6.0);
+                            ui.add_space(sweet_ui::metrics::S);
                             setting_divider(ui);
-                            ui.add_space(6.0);
+                            ui.add_space(sweet_ui::metrics::S);
                         }
                         if theme.navigation_item(ui, p.label(), self.page == p).clicked() {
                             self.select_page(p);
@@ -321,7 +321,12 @@ impl eframe::App for App {
 
         let content_frame = egui::Frame::new()
             .fill(theme.background)
-            .inner_margin(egui::Margin { left: 22, right: SCROLL_GAP as i8, top: 16, bottom: 16 });
+            .inner_margin(egui::Margin {
+                left: sweet_ui::metrics::XL as i8,
+                right: SCROLL_GAP as i8,
+                top: sweet_ui::metrics::L as i8,
+                bottom: sweet_ui::metrics::L as i8,
+            });
         egui::CentralPanel::default().frame(content_frame).show(ui, |ui| {
             // As much room between the page and the scroll bar as between the
             // scroll bar and the window edge.
@@ -480,7 +485,7 @@ impl eframe::App for App {
 }
 
 /// Gap on each side of the page's scroll bar.
-const SCROLL_GAP: f32 = 12.0;
+const SCROLL_GAP: f32 = sweet_ui::metrics::M;
 /// Pages wider than this look sparse in a maximized window.
 const MAX_PAGE_WIDTH: f32 = 920.0;
 

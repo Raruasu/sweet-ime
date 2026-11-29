@@ -136,7 +136,7 @@ impl App {
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
-                                    ui.add_space(6.0);
+                                    ui.add_space(sweet_ui::metrics::S);
                                     if ui.small_button("削除").clicked() {
                                         forget = Some(i);
                                     }

@@ -10,12 +10,53 @@ pub fn app_icon() -> egui::IconData {
         .expect("bundled icon")
 }
 
+/// Shared sizes. Every gap and padding is one of the spacing steps and every
+/// corner one of the radii, so all pages share one rhythm.
+pub mod metrics {
+    /// Spacing steps.
+    pub const XS: f32 = 4.0;
+    pub const S: f32 = 8.0;
+    pub const M: f32 = 12.0;
+    pub const L: f32 = 16.0;
+    pub const XL: f32 = 24.0;
+    /// Items inside a control or a list, such as a chosen segment or row.
+    pub const RADIUS_SMALL: u8 = 4;
+    /// Buttons, text fields, drop-downs and navigation items.
+    pub const RADIUS_CONTROL: u8 = 6;
+    /// Cards, popups and theme tiles.
+    pub const RADIUS_CARD: u8 = 8;
+    /// Badges, fully rounded at their height.
+    pub const RADIUS_PILL: u8 = 10;
+}
+use metrics::{L, M, RADIUS_CARD, RADIUS_CONTROL, RADIUS_PILL, RADIUS_SMALL, S, XS};
+
+/// Margin of `x` on the left and right and `y` on the top and bottom.
+pub fn margin(x: f32, y: f32) -> Margin {
+    Margin::symmetric(x as i8, y as i8)
+}
+
+/// Applies the shared corner radii to `visuals`.
+pub fn apply_shapes(visuals: &mut egui::Visuals) {
+    for w in [
+        &mut visuals.widgets.noninteractive,
+        &mut visuals.widgets.inactive,
+        &mut visuals.widgets.hovered,
+        &mut visuals.widgets.active,
+        &mut visuals.widgets.open,
+    ] {
+        w.corner_radius = CornerRadius::same(RADIUS_CONTROL);
+    }
+    visuals.window_corner_radius = CornerRadius::same(RADIUS_CARD);
+    visuals.menu_corner_radius = CornerRadius::same(RADIUS_CARD);
+}
+
 /// Applies fonts and spacing. Call once from the app constructor.
 pub fn setup(ctx: &egui::Context) {
     install_fonts(ctx);
     ctx.all_styles_mut(|s| {
-        s.spacing.item_spacing = Vec2::new(10.0, 10.0);
-        s.spacing.button_padding = Vec2::new(14.0, 6.0);
+        apply_shapes(&mut s.visuals);
+        s.spacing.item_spacing = Vec2::splat(S);
+        s.spacing.button_padding = Vec2::new(L, 6.0);
         // Rows start as tall as a button, so labels center beside buttons
         // added after them.
         s.spacing.interact_size.y = 32.0;
@@ -255,23 +296,22 @@ pub fn dropdown(
                 let text = s.visuals.text_color();
                 s.visuals.selection.bg_fill = chosen;
                 s.visuals.selection.stroke = Stroke::new(1.0, text);
-                s.visuals.menu_corner_radius = CornerRadius::same(8);
                 s.visuals.popup_shadow = egui::Shadow {
                     offset: [0, 4],
                     blur: 16,
                     spread: 0,
                     color: Color32::from_black_alpha(60),
                 };
-                s.spacing.menu_margin = Margin::same(6);
-                s.spacing.item_spacing.y = 2.0;
-                s.spacing.button_padding = Vec2::new(12.0, 7.0);
+                s.spacing.menu_margin = Margin::same(XS as i8);
+                s.spacing.item_spacing.y = XS;
+                s.spacing.button_padding = Vec2::new(M, 6.0);
                 for w in [
                     &mut s.visuals.widgets.inactive,
                     &mut s.visuals.widgets.hovered,
                     &mut s.visuals.widgets.active,
                     &mut s.visuals.widgets.open,
                 ] {
-                    w.corner_radius = CornerRadius::same(5);
+                    w.corner_radius = CornerRadius::same(RADIUS_SMALL);
                     w.expansion = 0.0;
                     w.bg_stroke = Stroke::NONE;
                 }
@@ -291,9 +331,10 @@ pub fn segmented<T: PartialEq + Copy>(
     value: &mut T,
     options: &[(T, &str)],
 ) -> egui::Response {
-    const PAD_X: f32 = 16.0;
-    const HEIGHT: f32 = 36.0;
-    const INSET: f32 = 3.0;
+    const PAD_X: f32 = L;
+    const HEIGHT: f32 = 34.0;
+    // The inset makes the chosen segment's corners RADIUS_SMALL.
+    const INSET: f32 = (RADIUS_CONTROL - RADIUS_SMALL) as f32;
     const GAP: f32 = 2.0;
     let font = egui::TextStyle::Button.resolve(ui.style());
     let galleys: Vec<_> = options
@@ -309,8 +350,8 @@ pub fn segmented<T: PartialEq + Copy>(
     let (rect, mut response) = ui.allocate_exact_size(total, egui::Sense::hover());
     let visuals = ui.visuals().clone();
     let track = visuals.widgets.inactive.weak_bg_fill;
-    let radius = 7.0;
-    let inner_radius = radius - INSET;
+    let radius = RADIUS_CONTROL as f32;
+    let inner_radius = RADIUS_SMALL as f32;
     let painter = ui.painter().clone();
     painter.rect(
         rect,
@@ -372,6 +413,17 @@ pub fn segmented<T: PartialEq + Copy>(
     response
 }
 
+/// A small label such as a status, in `ink` on `fill`.
+pub fn badge(ui: &mut egui::Ui, text: &str, fill: Color32, ink: Color32) {
+    Frame::new()
+        .fill(fill)
+        .corner_radius(CornerRadius::same(RADIUS_PILL))
+        .inner_margin(margin(S, 2.0))
+        .show(ui, |ui| {
+            ui.label(RichText::new(text).size(11.5).strong().color(ink));
+        });
+}
+
 /// Black or white, whichever contrasts more with `background`.
 pub fn contrasting_ink(background: Color32) -> Color32 {
     // At this relative luminance black and white have equal contrast ratios.
@@ -395,7 +447,7 @@ pub fn card(ui: &mut egui::Ui, title: &str, desc: &str, control: impl FnOnce(&mu
 
 /// A subtle section heading placed above a group of related settings.
 pub fn section_header(ui: &mut egui::Ui, text: &str) {
-    ui.add_space(6.0);
+    ui.add_space(S);
     ui.label(RichText::new(text).size(13.5).strong().weak());
 }
 
@@ -406,8 +458,8 @@ pub fn card_group(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui)) {
     Frame::new()
         .fill(v.faint_bg_color)
         .stroke(Stroke::new(1.0, v.widgets.noninteractive.bg_stroke.color))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::symmetric(18, 4))
+        .corner_radius(CornerRadius::same(RADIUS_CARD))
+        .inner_margin(margin(L, XS))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 0.0;
@@ -435,11 +487,9 @@ pub fn setting_row_custom(
     left: impl FnOnce(&mut egui::Ui),
     control: impl FnOnce(&mut egui::Ui),
 ) {
-    Frame::new()
-        .inner_margin(Margin::symmetric(0, 12))
-        .show(ui, |ui| {
-            balanced_row(ui, id_salt, 44.0, left, control);
-        });
+    Frame::new().inner_margin(margin(0.0, M)).show(ui, |ui| {
+        balanced_row(ui, id_salt, 44.0, left, control);
+    });
 }
 
 /// A subtle horizontal hairline between two [`setting_row`] items in a [`card_group`].
@@ -507,7 +557,7 @@ fn balanced_row(
                     ctrl_content_h = control_rect.height();
                 },
             );
-            ui.add_space(12.0);
+            ui.add_space(M);
             let text_width = ui.available_width().max(0.0);
             ui.allocate_ui_with_layout(
                 Vec2::new(text_width, 0.0),
@@ -553,23 +603,21 @@ fn setting_row_inner(
         egui::Rect::NOTHING,
         egui::Rect::NOTHING,
     );
-    Frame::new()
-        .inner_margin(Margin::symmetric(0, 12))
-        .show(ui, |ui| {
-            rects = balanced_row(
-                ui,
-                ("setting_row", title),
-                est,
-                |ui| {
-                    ui.spacing_mut().item_spacing.y = 3.0;
-                    ui.label(RichText::new(title).size(15.5));
-                    if !desc.is_empty() {
-                        ui.label(RichText::new(desc).small().weak());
-                    }
-                },
-                control,
-            );
-        });
+    Frame::new().inner_margin(margin(0.0, M)).show(ui, |ui| {
+        rects = balanced_row(
+            ui,
+            ("setting_row", title),
+            est,
+            |ui| {
+                ui.spacing_mut().item_spacing.y = XS;
+                ui.label(RichText::new(title).size(15.5));
+                if !desc.is_empty() {
+                    ui.label(RichText::new(desc).small().weak());
+                }
+            },
+            control,
+        );
+    });
     rects
 }
 
@@ -587,7 +635,7 @@ fn card_inner(
             ("card", title),
             est,
             |ui| {
-                ui.spacing_mut().item_spacing.y = 3.0;
+                ui.spacing_mut().item_spacing.y = XS;
                 ui.label(RichText::new(title).size(15.5));
                 if !desc.is_empty() {
                     ui.label(RichText::new(desc).small().weak());
@@ -605,8 +653,8 @@ pub fn card_frame(ui: &egui::Ui) -> Frame {
     Frame::new()
         .fill(v.faint_bg_color)
         .stroke(Stroke::new(1.0, v.widgets.noninteractive.bg_stroke.color))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::symmetric(18, 14))
+        .corner_radius(CornerRadius::same(RADIUS_CARD))
+        .inner_margin(margin(L, L))
 }
 
 /// A page title.

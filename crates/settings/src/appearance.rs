@@ -53,7 +53,7 @@ pub(super) fn apply(ui: &mut Ui, theme: Theme, user_theme: &UserTheme) -> Appear
     visuals.panel_fill = background;
     visuals.window_fill = surface;
     visuals.window_stroke = Stroke::new(1.0, border);
-    visuals.window_corner_radius = CornerRadius::same(8);
+    sweet_ui::apply_shapes(visuals);
     visuals.faint_bg_color = surface;
     visuals.extreme_bg_color = background;
     visuals.weak_text_color = Some(color(colors.sub).lerp_to_gamma(text, 0.35));
@@ -99,7 +99,7 @@ impl Appearance {
         let label = egui::RichText::new(label).color(ui.visuals().text_color());
         let mut button = egui::Button::selectable(selected, label)
             .min_size(Vec2::new(ui.available_width(), 34.0))
-            .corner_radius(CornerRadius::same(7))
+            .corner_radius(CornerRadius::same(sweet_ui::metrics::RADIUS_CONTROL))
             .frame_when_inactive(false);
         if selected {
             button = button.fill(self.selected).stroke(Stroke::NONE);
@@ -107,7 +107,7 @@ impl Appearance {
         // Leave room for the marker between the edge and the label.
         let response = ui
             .scope(|ui| {
-                ui.spacing_mut().button_padding.x = 20.0;
+                ui.spacing_mut().button_padding.x = sweet_ui::metrics::L + sweet_ui::metrics::XS;
                 ui.add(button)
             })
             .inner;

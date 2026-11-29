@@ -54,7 +54,7 @@ impl AppsPage {
             )
             .weak(),
         );
-        ui.add_space(6.0);
+        ui.add_space(sweet_ui::metrics::S);
         let mut changed = false;
 
         card_frame(ui).show(ui, |ui| {
@@ -73,7 +73,7 @@ impl AppsPage {
                 });
             });
         });
-        ui.add_space(6.0);
+        ui.add_space(sweet_ui::metrics::S);
 
         card_frame(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());

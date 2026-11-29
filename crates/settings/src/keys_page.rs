@@ -135,8 +135,8 @@ fn editor(ui: &mut egui::Ui, i: usize, b: &mut Binding) -> bool {
     let before = *b;
     egui::Frame::new()
         .fill(ui.visuals().extreme_bg_color)
-        .corner_radius(6)
-        .inner_margin(egui::Margin::symmetric(12, 10))
+        .corner_radius(sweet_ui::metrics::RADIUS_CONTROL)
+        .inner_margin(sweet_ui::margin(sweet_ui::metrics::M, sweet_ui::metrics::M))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             egui::Grid::new(("binding-editor", i)).num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {

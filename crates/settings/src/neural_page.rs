@@ -4,7 +4,8 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
 
 use sweet_engine::paths;
-use sweet_ui::eframe::egui::{self, Color32, CornerRadius, Frame, Margin, RichText};
+use sweet_ui::badge;
+use sweet_ui::eframe::egui::{self, Color32, Frame, RichText};
 use sweet_ui::{
     card_frame, card_group, section_header, setting_divider, setting_row,
     setting_row_custom, toggle,
@@ -860,15 +861,6 @@ fn start_import(src_path: &Path, data_dir: &Path, ctx: egui::Context) -> Result<
     }
 }
 
-fn badge(ui: &mut egui::Ui, text: &str, fill: Color32, ink: Color32) {
-    Frame::new()
-        .fill(fill)
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::symmetric(8, 2))
-        .show(ui, |ui| {
-            ui.label(RichText::new(text).size(11.5).strong().color(ink));
-        });
-}
 
 impl App {
     pub(super) fn poll_download(&mut self) {
@@ -927,7 +919,7 @@ impl App {
             if self.opts.neural && !inv.has_active() {
                 setting_divider(ui);
                 Frame::new()
-                    .inner_margin(Margin::symmetric(0, 10))
+                    .inner_margin(sweet_ui::margin(0.0, sweet_ui::metrics::M))
                     .show(ui, |ui| {
                         ui.label(
                             RichText::new(
@@ -970,11 +962,16 @@ impl App {
                     |ui| {
                         ui.spacing_mut().item_spacing.y = 4.0;
                         ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
+                            ui.spacing_mut().item_spacing.x = sweet_ui::metrics::S;
                             ui.label(RichText::new(kind.name()).size(15.5).strong());
                             match slot {
                                 ModelSlot::Active(_) => {
-                                    badge(ui, "使用中", sweet_ui::accent_button_fill(accent), Color32::WHITE);
+                                    badge(
+                                        ui,
+                                        "使用中",
+                                        sweet_ui::accent_button_fill(accent),
+                                        Color32::WHITE,
+                                    );
                                 }
                                 ModelSlot::Downloaded(_) => {
                                     badge(ui, "ダウンロード済み", subtle_fill, subtle_ink);
@@ -988,7 +985,12 @@ impl App {
                             }
                             if kind.alpha() {
                                 let warn = ui.visuals().warn_fg_color;
-                                badge(ui, "アルファ版", sweet_ui::accent_button_fill(warn), Color32::WHITE);
+                                badge(
+                                    ui,
+                                    "アルファ版",
+                                    sweet_ui::accent_button_fill(warn),
+                                    Color32::WHITE,
+                                );
                             }
                         });
                         ui.label(RichText::new(kind.summary()).small().weak());
@@ -1047,7 +1049,7 @@ impl App {
                     |ui| {
                         ui.spacing_mut().item_spacing.y = 4.0;
                         ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
+                            ui.spacing_mut().item_spacing.x = sweet_ui::metrics::S;
                             ui.label(
                                 RichText::new("カスタムモデル (zenz.swz)")
                                     .size(15.5)
