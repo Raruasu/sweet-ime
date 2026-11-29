@@ -68,6 +68,7 @@ FCITX_ADDON_DECLARE_FUNCTION(
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
@@ -1114,7 +1115,7 @@ public:
             if (!surface_) {
                 surface_ = wl_compositor_create_surface(compositor_);
                 if (!surface_) return PresentResult::Failed;
-                wl_surface_add_listener(surface_, &kSurfaceListener, this);
+                wl_surface_add_listener(surface_, &kSurfaceListener, &surfaceTag_);
                 imPopupSurface_ = zwp_input_method_v2_get_input_popup_surface(rawIm, surface_);
                 if (!imPopupSurface_) {
                     hide();
@@ -1133,7 +1134,7 @@ public:
             if (!surface_) {
                 surface_ = wl_compositor_create_surface(compositor_);
                 if (!surface_) return PresentResult::Failed;
-                wl_surface_add_listener(surface_, &kSurfaceListener, this);
+                wl_surface_add_listener(surface_, &kSurfaceListener, &surfaceTag_);
                 panelSurface_ = zwp_input_panel_v1_get_input_panel_surface(inputPanel_, surface_);
                 if (!panelSurface_) {
                     hide();
@@ -1149,7 +1150,7 @@ public:
             if (!surface_) {
                 surface_ = wl_compositor_create_surface(compositor_);
                 if (!surface_) return PresentResult::Failed;
-                wl_surface_add_listener(surface_, &kSurfaceListener, this);
+                wl_surface_add_listener(surface_, &kSurfaceListener, &surfaceTag_);
                 layerSurface_ = zwlr_layer_shell_v1_get_layer_surface(
                     layerShell_, surface_, nullptr, ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY, "sweet-ime");
                 if (!layerSurface_) {
@@ -1403,7 +1404,7 @@ private:
     }
 
     static void onSurfaceEnter(void *data, wl_surface *, wl_output *output) {
-        auto *self = static_cast<WaylandPopup *>(data);
+        auto *self = static_cast<SurfaceTag *>(data)->owner;
         if (self->hostingOutput_ != output) {
             self->hostingOutput_ = output;
             if (self->surface_ && self->layerSurface_ && self->configured_) {
@@ -1415,7 +1416,7 @@ private:
     }
 
     static void onSurfaceLeave(void *data, wl_surface *, wl_output *output) {
-        auto *self = static_cast<WaylandPopup *>(data);
+        auto *self = static_cast<SurfaceTag *>(data)->owner;
         if (self->hostingOutput_ == output) {
             self->hostingOutput_ = nullptr;
         }
@@ -1650,6 +1651,15 @@ private:
     zwlr_layer_surface_v1 *layerSurface_ = nullptr;
     zwp_input_popup_surface_v2 *imPopupSurface_ = nullptr;
     zwp_input_panel_v1 *inputPanel_ = nullptr;
+    // The user data of surface_. Other addons on the same connection, such as
+    // classicui, get pointer and touch events for this surface too, and read
+    // its user data as their own surface wrapper, whose window pointer they
+    // dereference without a check. Leading zeros make that pointer null
+    // wherever the wrapper keeps it, so they ignore the surface.
+    struct SurfaceTag {
+        alignas(std::max_align_t) unsigned char zeros[512] = {};
+        WaylandPopup *owner = nullptr;
+    } surfaceTag_{{}, this};
     zwp_input_panel_surface_v1 *panelSurface_ = nullptr;
     zwp_input_method_v2 *imPopupOwner_ = nullptr;
     std::array<ShmSlot, 4> slots_{};
