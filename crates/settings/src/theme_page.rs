@@ -140,7 +140,7 @@ pub fn ui(
                 ui.spacing_mut().slider_width = 180.0;
 
                 ui.horizontal_wrapped(|ui| {
-                    sweet_ui::dropdown("user_theme_preset", "既存テーマからコピー")
+                    sweet_ui::dropdown(ui, "user_theme_preset", "既存テーマからコピー")
                         .show_ui(ui, |ui| {
                             for preset in Theme::BUILTINS {
                                 if ui.selectable_label(false, preset.label()).clicked() {

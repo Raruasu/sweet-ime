@@ -269,6 +269,8 @@ impl eframe::App for App {
         self.poll_download();
 
         let theme = appearance::apply(ui, self.opts.theme, &self.user_theme);
+        // Animate the app's own controls only when the candidate window fades.
+        ui.style_mut().animation_time = if self.opts.window_fade { 0.18 } else { 0.0 };
         let nav_frame = egui::Frame::new()
             .fill(theme.sidebar)
             .stroke(egui::Stroke::new(1.0, theme.border))

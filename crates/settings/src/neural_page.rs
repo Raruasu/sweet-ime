@@ -6,7 +6,7 @@ use std::sync::mpsc::{Receiver, channel};
 use sweet_engine::paths;
 use sweet_ui::eframe::egui::{self, Color32, CornerRadius, Frame, Margin, RichText};
 use sweet_ui::{
-    card_frame, card_group, contrasting_ink, section_header, setting_divider, setting_row,
+    card_frame, card_group, section_header, setting_divider, setting_row,
     setting_row_custom, toggle,
 };
 
@@ -974,7 +974,7 @@ impl App {
                             ui.label(RichText::new(kind.name()).size(15.5).strong());
                             match slot {
                                 ModelSlot::Active(_) => {
-                                    badge(ui, "使用中", accent, contrasting_ink(accent));
+                                    badge(ui, "使用中", sweet_ui::accent_button_fill(accent), Color32::WHITE);
                                 }
                                 ModelSlot::Downloaded(_) => {
                                     badge(ui, "ダウンロード済み", subtle_fill, subtle_ink);
@@ -988,7 +988,7 @@ impl App {
                             }
                             if kind.alpha() {
                                 let warn = ui.visuals().warn_fg_color;
-                                badge(ui, "アルファ版", warn, contrasting_ink(warn));
+                                badge(ui, "アルファ版", sweet_ui::accent_button_fill(warn), Color32::WHITE);
                             }
                         });
                         ui.label(RichText::new(kind.summary()).small().weak());
@@ -1053,7 +1053,7 @@ impl App {
                                     .size(15.5)
                                     .strong(),
                             );
-                            badge(ui, "使用中", accent, contrasting_ink(accent));
+                            badge(ui, "使用中", sweet_ui::accent_button_fill(accent), Color32::WHITE);
                         });
                         ui.label(
                             RichText::new(format!("ディスク使用量: {}", human_size(sz)))

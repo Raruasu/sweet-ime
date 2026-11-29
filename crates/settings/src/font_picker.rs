@@ -56,7 +56,7 @@ impl FontPicker {
                 egui::vec2(combo_max_width, ui.spacing().interact_size.y),
                 egui::Layout::right_to_left(egui::Align::Center),
                 |ui| {
-                    sweet_ui::dropdown("candidate-font", current)
+                    sweet_ui::dropdown(ui, "candidate-font", current)
                         .truncate()
                         .height(300.0)
                         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)

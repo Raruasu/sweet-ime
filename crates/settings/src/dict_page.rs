@@ -88,7 +88,7 @@ impl DictPage {
                     ui.add(egui::TextEdit::singleline(&mut self.surface).desired_width(260.0));
                     ui.end_row();
                     ui.label("品詞");
-                    sweet_ui::dropdown("dict_pos", self.pos.as_str())
+                    sweet_ui::dropdown(ui, "dict_pos", self.pos.as_str())
                         .width(160.0)
                         .show_ui(ui, |ui| {
                             for (label, _) in POS {

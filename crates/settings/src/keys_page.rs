@@ -149,7 +149,7 @@ fn editor(ui: &mut egui::Ui, i: usize, b: &mut Binding) -> bool {
                         }
                         ui.label("+");
                     }
-                    sweet_ui::dropdown(("key", i), key_label(b.chord.vk))
+                    sweet_ui::dropdown(ui, ("key", i), key_label(b.chord.vk))
                         .width(140.0)
                         .height(360.0)
                         .show_ui(ui, |ui| {
@@ -164,7 +164,7 @@ fn editor(ui: &mut egui::Ui, i: usize, b: &mut Binding) -> bool {
                 });
                 ui.end_row();
                 ui.label("動作");
-                sweet_ui::dropdown(("action", i), action_label(b.action))
+                sweet_ui::dropdown(ui, ("action", i), action_label(b.action))
                     .width(220.0)
                     .height(360.0)
                     .show_ui(ui, |ui| {
@@ -174,7 +174,7 @@ fn editor(ui: &mut egui::Ui, i: usize, b: &mut Binding) -> bool {
                     });
                 ui.end_row();
                 ui.label("条件");
-                sweet_ui::dropdown(("when", i), when_label(b.when))
+                sweet_ui::dropdown(ui, ("when", i), when_label(b.when))
                     .width(220.0)
                     .show_ui(ui, |ui| {
                         for (_, label, w) in WHENS {

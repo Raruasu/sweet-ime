@@ -171,7 +171,9 @@ pub fn toggle(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
         *on = !*on;
         response.mark_changed();
     }
-    let t = ui.ctx().animate_bool_responsive(response.id, *on);
+    let t = ui
+        .ctx()
+        .animate_bool_with_time(response.id, *on, ui.style().animation_time);
     let accent = ui.visuals().selection.bg_fill;
     let off_stroke = ui.visuals().widgets.inactive.fg_stroke.color;
     let radius = rect.height() / 2.0;
@@ -197,55 +199,82 @@ pub fn toggle(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
     response
 }
 
-/// A drop-down list in the app's style: a rounded list with roomy rows, the
-/// chosen row filled like [`accent_button`]. Configure it further like any
-/// [`egui::ComboBox`] and fill it with `selectable_label` or
+/// The fill of a chosen item on `surface`: a tint of the accent color that
+/// keeps the normal text color readable.
+fn chosen_fill(visuals: &egui::Visuals, surface: Color32) -> Color32 {
+    let tint = if visuals.dark_mode { 0.38 } else { 0.28 };
+    surface.lerp_to_gamma(visuals.selection.bg_fill, tint)
+}
+
+/// The fill of a hovered item on `surface`.
+fn hover_fill(visuals: &egui::Visuals, surface: Color32) -> Color32 {
+    surface.lerp_to_gamma(visuals.text_color(), 0.08)
+}
+
+/// A drop-down list in the app's style: a rounded list with roomy rows and
+/// the chosen row tinted with the accent color. Configure it further like
+/// any [`egui::ComboBox`] and fill it with `selectable_label` or
 /// `selectable_value`.
 pub fn dropdown(
+    ui: &egui::Ui,
     id_salt: impl std::hash::Hash + std::fmt::Debug,
     selected_text: impl Into<egui::WidgetText>,
 ) -> egui::ComboBox<'static> {
+    // The popup lives in its own layer with the context's style, so carry the
+    // page's colors over to it.
+    let base: egui::Style = (**ui.style()).clone();
     egui::ComboBox::from_id_salt(id_salt)
         .selected_text(selected_text.into())
-        .popup_style(egui::style::StyleModifier::from(|s: &mut egui::Style| {
-            let accent = s.visuals.selection.bg_fill;
-            s.visuals.selection.bg_fill = accent_button_fill(accent);
-            s.visuals.selection.stroke.color = Color32::WHITE;
-            s.visuals.menu_corner_radius = CornerRadius::same(8);
-            s.visuals.popup_shadow = egui::Shadow {
-                offset: [0, 4],
-                blur: 16,
-                spread: 0,
-                color: Color32::from_black_alpha(60),
-            };
-            s.spacing.menu_margin = Margin::same(6);
-            s.spacing.item_spacing.y = 2.0;
-            s.spacing.button_padding = Vec2::new(12.0, 7.0);
-            for w in [
-                &mut s.visuals.widgets.inactive,
-                &mut s.visuals.widgets.hovered,
-                &mut s.visuals.widgets.active,
-                &mut s.visuals.widgets.open,
-            ] {
-                w.corner_radius = CornerRadius::same(5);
-                w.expansion = 0.0;
-                w.bg_stroke = Stroke::NONE;
-            }
-        }))
+        .popup_style(egui::style::StyleModifier::from(
+            move |s: &mut egui::Style| {
+                *s = base.clone();
+                let surface = s.visuals.window_fill;
+                let chosen = chosen_fill(&s.visuals, surface);
+                let hover = hover_fill(&s.visuals, surface);
+                let text = s.visuals.text_color();
+                s.visuals.selection.bg_fill = chosen;
+                s.visuals.selection.stroke = Stroke::new(1.0, text);
+                s.visuals.menu_corner_radius = CornerRadius::same(8);
+                s.visuals.popup_shadow = egui::Shadow {
+                    offset: [0, 4],
+                    blur: 16,
+                    spread: 0,
+                    color: Color32::from_black_alpha(60),
+                };
+                s.spacing.menu_margin = Margin::same(6);
+                s.spacing.item_spacing.y = 2.0;
+                s.spacing.button_padding = Vec2::new(12.0, 7.0);
+                for w in [
+                    &mut s.visuals.widgets.inactive,
+                    &mut s.visuals.widgets.hovered,
+                    &mut s.visuals.widgets.active,
+                    &mut s.visuals.widgets.open,
+                ] {
+                    w.corner_radius = CornerRadius::same(5);
+                    w.expansion = 0.0;
+                    w.bg_stroke = Stroke::NONE;
+                }
+                s.visuals.widgets.hovered.weak_bg_fill = hover;
+                s.visuals.widgets.hovered.bg_fill = hover;
+            },
+        ))
 }
 
-/// A Windows 11 style segmented control for one of a few `options`: the
-/// chosen segment is filled with the accent color. The response is marked
-/// changed when the user picks another option.
+/// A Windows 11 style segmented control for one of a few `options`. The
+/// chosen segment is tinted with the accent color and marked with a short
+/// accent bar; it slides to a newly chosen segment over the style's
+/// animation time. The response is marked changed when the user picks
+/// another option.
 pub fn segmented<T: PartialEq + Copy>(
     ui: &mut egui::Ui,
     value: &mut T,
     options: &[(T, &str)],
 ) -> egui::Response {
-    const PAD_X: f32 = 12.0;
-    const HEIGHT: f32 = 28.0;
-    const INSET: f32 = 2.0;
-    let font = egui::TextStyle::Body.resolve(ui.style());
+    const PAD_X: f32 = 14.0;
+    const HEIGHT: f32 = 32.0;
+    const INSET: f32 = 3.0;
+    const GAP: f32 = 2.0;
+    let font = egui::TextStyle::Button.resolve(ui.style());
     let galleys: Vec<_> = options
         .iter()
         .map(|(_, label)| {
@@ -254,46 +283,68 @@ pub fn segmented<T: PartialEq + Copy>(
         })
         .collect();
     let widths: Vec<f32> = galleys.iter().map(|g| g.size().x + 2.0 * PAD_X).collect();
-    let total = Vec2::new(widths.iter().sum::<f32>() + 2.0 * INSET, HEIGHT);
+    let gaps = GAP * options.len().saturating_sub(1) as f32;
+    let total = Vec2::new(widths.iter().sum::<f32>() + gaps + 2.0 * INSET, HEIGHT);
     let (rect, mut response) = ui.allocate_exact_size(total, egui::Sense::hover());
     let visuals = ui.visuals().clone();
-    let radius = 6.0;
+    let track = visuals.widgets.inactive.weak_bg_fill;
+    let radius = 7.0;
+    let inner_radius = radius - INSET;
     let painter = ui.painter().clone();
     painter.rect(
         rect,
         radius,
-        visuals.widgets.inactive.weak_bg_fill,
+        track,
         visuals.widgets.inactive.bg_stroke,
         egui::StrokeKind::Inside,
     );
-    let fill = accent_button_fill(visuals.selection.bg_fill);
+
+    let mut segments = Vec::with_capacity(options.len());
     let mut x = rect.left() + INSET;
-    for (i, ((option, _), galley)) in options.iter().zip(galleys).enumerate() {
-        let segment = egui::Rect::from_min_size(
+    for width in &widths {
+        segments.push(egui::Rect::from_min_size(
             egui::pos2(x, rect.top() + INSET),
-            Vec2::new(widths[i], HEIGHT - 2.0 * INSET),
-        );
-        x += widths[i];
-        let r = ui.interact(segment, response.id.with(i), egui::Sense::click());
+            Vec2::new(*width, HEIGHT - 2.0 * INSET),
+        ));
+        x += width + GAP;
+    }
+    let mut hovered = None;
+    for (i, ((option, _), segment)) in options.iter().zip(&segments).enumerate() {
+        let r = ui.interact(*segment, response.id.with(i), egui::Sense::click());
         if r.clicked() && *value != *option {
             *value = *option;
             response.mark_changed();
         }
-        let selected = *value == *option;
-        let ink = if selected {
-            painter.rect_filled(segment, radius - INSET, fill);
-            Color32::WHITE
+        if r.hovered() {
+            hovered = Some(i);
+        }
+    }
+    let chosen = options.iter().position(|(option, _)| *option == *value);
+
+    if let Some(i) = hovered.filter(|i| Some(*i) != chosen) {
+        painter.rect_filled(segments[i], inner_radius, hover_fill(&visuals, track));
+    }
+    if let Some(i) = chosen {
+        let time = ui.style().animation_time;
+        let ctx = ui.ctx();
+        let left = ctx.animate_value_with_time(response.id.with("left"), segments[i].left(), time);
+        let right =
+            ctx.animate_value_with_time(response.id.with("right"), segments[i].right(), time);
+        let thumb = egui::Rect::from_x_y_ranges(left..=right, segments[i].y_range());
+        painter.rect_filled(thumb, inner_radius, chosen_fill(&visuals, track));
+        let bar = egui::Rect::from_center_size(
+            egui::pos2(thumb.center().x, thumb.bottom() - 2.5),
+            Vec2::new(16.0, 3.0),
+        );
+        painter.rect_filled(bar, 1.5, visuals.selection.bg_fill);
+    }
+    for (i, (galley, segment)) in galleys.into_iter().zip(&segments).enumerate() {
+        let ink = if Some(i) == chosen {
+            visuals.strong_text_color()
         } else {
-            if r.hovered() {
-                painter.rect_filled(
-                    segment,
-                    radius - INSET,
-                    visuals.widgets.hovered.weak_bg_fill,
-                );
-            }
             visuals.text_color()
         };
-        let pos = segment.center() - galley.size() / 2.0;
+        let pos = segment.center() - galley.size() / 2.0 - Vec2::new(0.0, 1.0);
         painter.galley(pos, galley, ink);
     }
     response
@@ -547,7 +598,8 @@ pub fn accent_button(ui: &egui::Ui, text: &str) -> egui::Button<'static> {
     egui::Button::new(RichText::new(text.to_owned()).color(Color32::WHITE)).fill(fill)
 }
 
-fn accent_button_fill(accent: Color32) -> Color32 {
+/// `accent`, darkened until white text on it is readable.
+pub fn accent_button_fill(accent: Color32) -> Color32 {
     // White text needs at least 4.5:1 contrast. Find the lightest shade
     // along the accent-to-black ramp that meets it after sRGB rounding.
     const MAX_LUMINANCE: f32 = 1.05 / 4.5 - 0.05;
