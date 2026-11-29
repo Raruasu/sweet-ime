@@ -144,6 +144,8 @@ public final class SweetIme extends InputMethodService implements KeyboardView.L
 
     private void cancelLive() {
         if (liveJob != null && refiner != null) refiner.removeCallbacks(liveJob);
+        // A newer reading replaces the running job: stop the model early.
+        if (liveJob != null && liveJob.started.get() && !liveJob.finished) Native.cancelRefine();
         liveJob = null;
         pendingEnter = null;
         main.removeCallbacks(enterTimeout);

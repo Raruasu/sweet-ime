@@ -6,7 +6,8 @@
 //! updates the composing text and the candidate bar.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use sweet_engine::{
     Converter, Dictionary, Key, ListKind, Session, SpanAttr, alpha_feedback, paths,
@@ -140,7 +141,28 @@ pub fn pack_zenz(hf_dir: &Path, out: &Path) -> Result<(), String> {
 /// a background thread for live conversion.
 pub fn refine(reading: &str, left_context: &str) -> Option<String> {
     let conv = converter()?;
-    conv.refine_live(reading, left_context)
+    let flag = Arc::new(AtomicBool::new(false));
+    *REFINING.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::clone(&flag));
+    let surface =
+        sweet_engine::cancel::with_flag(&flag, || conv.refine_live(reading, left_context));
+    let mut refining = REFINING.lock().unwrap_or_else(|e| e.into_inner());
+    if refining
+        .as_ref()
+        .is_some_and(|current| Arc::ptr_eq(current, &flag))
+    {
+        *refining = None;
+    }
+    surface.filter(|_| !flag.load(Ordering::Relaxed))
+}
+
+/// The cancellation flag of the running [`refine`].
+static REFINING: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
+
+/// Stops the running [`refine`] between model layers; it then returns `None`.
+pub fn cancel_refine() {
+    if let Some(flag) = REFINING.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        flag.store(true, Ordering::Relaxed);
+    }
 }
 
 /// Points the per-user files at `files_dir` (the app's private storage)

@@ -166,7 +166,10 @@ impl Zenz {
         max_tokens: usize,
         draft_ids: &[u32],
     ) -> String {
-        let out = kernels::pool().install(|| self.generate_tokens(ids, max_tokens, draft_ids));
+        let cancel = sweet_engine::cancel::current();
+        let out = kernels::pool().install(|| {
+            model::in_pool_with(cancel, || self.generate_tokens(ids, max_tokens, draft_ids))
+        });
         self.tokenizer.decode(&out)
     }
 
@@ -201,8 +204,9 @@ impl Zenz {
         let mut out = Vec::new();
         // Position in `draft_ids` that the output is expected to continue with.
         let mut at = 0;
+        let cancelled = sweet_engine::cancel::is_cancelled;
         while out.len() < max_tokens {
-            if next == eos {
+            if next == eos || cancelled() {
                 break;
             }
             if max_tokens - out.len() == 1 {
@@ -250,7 +254,8 @@ impl Zenz {
                 break;
             }
         }
-        if prompt_cache_len > 0 && cache.len >= prompt_cache_len {
+        // A cancelled pass leaves the cache incomplete.
+        if prompt_cache_len > 0 && cache.len >= prompt_cache_len && !cancelled() {
             cache.truncate(prompt_cache_len);
             *self.prefix_cache.lock().unwrap_or_else(|e| e.into_inner()) = Some(PrefixCache {
                 tokens: ids[..prompt_cache_len].to_vec(),
@@ -381,7 +386,7 @@ impl Zenz {
                     .collect()
             },
         );
-        if cache.len > 0 {
+        if cache.len > 0 && !sweet_engine::cancel::is_cancelled() {
             let cached_len = cache.len.min(ids.len());
             *self.prefix_cache.lock().unwrap_or_else(|e| e.into_inner()) = Some(PrefixCache {
                 tokens: ids[..cached_len].to_vec(),
@@ -536,6 +541,9 @@ impl sweet_engine::Reranker for ZenzReranker {
         let prompt = Zenz::prompt(reading, left_context);
         let surfaces: Vec<String> = eligible.iter().map(|&i| cands[i].surface()).collect();
         let scores = self.zenz.score_candidates(&prompt, &surfaces, true);
+        if sweet_engine::cancel::is_cancelled() {
+            return None;
+        }
         // Repeated readings can make the model copy the first spelling even
         // where another word is plausible. Keep the original as an option, and
         // reduce lattice cost weight so the lattice's repetition bias does not
@@ -605,6 +613,9 @@ impl sweet_engine::Reranker for ZenzReranker {
             .decode_with_draft_tokens(&prompt_ids, max_tokens, &draft_ids)
             .trim()
             .to_string();
+        if sweet_engine::cancel::is_cancelled() {
+            return None;
+        }
         if generated.is_empty()
             || generated == best_surface
             || generated.chars().any(|c| c.is_control() || matches!(c, '\u{EE00}'..='\u{EE02}'))
@@ -625,6 +636,9 @@ impl sweet_engine::Reranker for ZenzReranker {
         }
         let generated_ids = self.zenz.tokenizer.encode(&normalize(&generated));
         let scores = self.zenz.score_tokens(prompt_ids, &[draft_ids, generated_ids], true);
+        if sweet_engine::cancel::is_cancelled() {
+            return None;
+        }
         let [best_score, generated_score] = scores.as_slice() else {
             return None;
         };
@@ -680,6 +694,30 @@ mod tests {
         let want = fresh.score_candidates(&p2, &c2, true);
         for (i, (g, w)) in got.iter().zip(&want).enumerate() {
             assert!((g - w).abs() < 1e-3, "cand {i}: cached={g} vs fresh={w}");
+        }
+    }
+
+    #[test]
+    fn cancelled_scoring_does_not_fill_the_prefix_cache() {
+        use std::sync::Arc;
+        use std::sync::atomic::AtomicBool;
+
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../data/zenz-v3.1-xsmall.swz"
+        );
+        let Ok(zenz) = Zenz::load(path) else { return };
+        let Ok(fresh) = Zenz::load(path) else { return };
+        let prompt = Zenz::prompt("きょうははしをわたる", "先ほどから");
+        let candidates = ["今日は橋を渡る", "今日は箸を渡る"].map(str::to_owned);
+        let cancelled = Arc::new(AtomicBool::new(true));
+        sweet_engine::cancel::with_flag(&cancelled, || {
+            let _ = zenz.score_candidates(&prompt, &candidates, true);
+        });
+        let got = zenz.score_candidates(&prompt, &candidates, true);
+        let want = fresh.score_candidates(&prompt, &candidates, true);
+        for (i, (g, w)) in got.iter().zip(&want).enumerate() {
+            assert!((g - w).abs() < 1e-3, "cand {i}: after cancel={g} vs fresh={w}");
         }
     }
 

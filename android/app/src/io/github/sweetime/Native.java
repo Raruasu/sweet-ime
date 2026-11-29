@@ -64,6 +64,9 @@ final class Native {
     /** The best conversion with the model; slow, for a background thread. */
     static native String refine(String reading, String leftContext);
 
+    /** Stops a running {@link #refine}, which then returns null. */
+    static native void cancelRefine();
+
     /** Shows a refined live conversion; null when nothing changed. */
     static native String applyLive(long ctx, String reading, String surface);
 

@@ -89,6 +89,10 @@ pub fn eval(conv: &Converter, path: &str) -> Result<()> {
     let (mut total, mut no_context, mut with_context) =
         (Scores::default(), Scores::default(), Scores::default());
     let verbose = std::env::var_os("SWEET_VERBOSE").is_some();
+    // Also converts every prefix of each reading, as live conversion does
+    // while the reading is typed, and reports the latency per keystroke.
+    let typing = std::env::var_os("SWEET_TYPING").is_some();
+    let mut keystrokes = Vec::new();
     let mut dump = crate::dump_file()?;
     for item in items {
         ensure!(
@@ -97,6 +101,13 @@ pub fn eval(conv: &Converter, path: &str) -> Result<()> {
             item.index
         );
         let input = reading(&item.input);
+        if typing {
+            for (end, _) in input.char_indices().skip(1) {
+                let start = Instant::now();
+                conv.convert_best(&input[..end], &[], &item.context_text);
+                keystrokes.push(start.elapsed());
+            }
+        }
         let start = Instant::now();
         let output = conv
             .convert_best(&input, &[], &item.context_text)
@@ -134,6 +145,18 @@ pub fn eval(conv: &Converter, path: &str) -> Result<()> {
             &mut with_context
         };
         subset.add(correct, min_cer, elapsed);
+    }
+    if !keystrokes.is_empty() {
+        keystrokes.sort_unstable();
+        let n = keystrokes.len();
+        let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+        let mean = keystrokes.iter().copied().map(ms).sum::<f64>() / n as f64;
+        println!(
+            "typing: {n} prefixes  mean {mean:.2} ms  p50 {:.2} ms  p95 {:.2} ms  max {:.2} ms",
+            ms(keystrokes[n / 2]),
+            ms(keystrokes[(95 * n).div_ceil(100) - 1]),
+            ms(keystrokes[n - 1])
+        );
     }
     total.print("all");
     no_context.print("without context");

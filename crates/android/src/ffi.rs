@@ -9,7 +9,8 @@ use jni::{JNIEnv, JavaVM};
 use sweet_engine::{UserDictionary, alpha_feedback, user_dict::DEFAULT_POS};
 
 use super::{
-    Context, FIELD, converter, feedback_debug, init, pack_zenz, refine, refresh_converter,
+    Context, FIELD, cancel_refine, converter, feedback_debug, init, pack_zenz, refine,
+    refresh_converter,
 };
 
 fn guard<T>(default: T, f: impl FnOnce() -> T) -> T {
@@ -262,6 +263,11 @@ pub extern "system" fn Java_io_github_sweetime_Native_refine(
     let left = to_string(&mut env, &left);
     let s = guard(None, || refine(&reading, &left));
     to_java(&mut env, s)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_sweetime_Native_cancelRefine(_: JNIEnv, _: JClass) {
+    guard((), cancel_refine);
 }
 
 /// # Safety

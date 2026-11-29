@@ -311,8 +311,11 @@ impl Model {
         f: impl FnOnce(&[f32]) -> T + Send,
     ) -> T {
         // Keep the layer work on the same workers as the matrix products.
+        let cancel = sweet_engine::cancel::current();
         crate::kernels::pool().install(|| {
-            self.forward_impl(tokens, Some(parents), cache, save_kv_prefix, logits_from, f)
+            in_pool_with(cancel, || {
+                self.forward_impl(tokens, Some(parents), cache, save_kv_prefix, logits_from, f)
+            })
         })
     }
 
@@ -330,6 +333,7 @@ impl Model {
         if t == 0 {
             return consume(&[]);
         }
+        let mut cancelled = false;
         let past = cache.len;
         let hd = e / nh;
         let scale = 1.0 / (hd as f32).sqrt();
@@ -395,6 +399,12 @@ impl Model {
                 }
             }
             for (li, (lr, ql)) in self.layers.iter().zip(&self.q8_layers).enumerate() {
+                // Obsolete work stops between layers. The caller discards
+                // the logits and the cache.
+                if sweet_engine::cancel::is_cancelled() {
+                    cancelled = true;
+                    break;
+                }
                 let l = self.view(d, lr);
                 layer_norm(x, l.ln1_w, l.ln1_b, eps, h);
                 matmul_q8_bias(h, &ql.attn_w, Some(l.attn_b), qkv, t, false);
@@ -460,9 +470,11 @@ impl Model {
                 gelu_new(ff);
                 matmul_q8_bias(ff, &ql.fc2_w, Some(l.fc2_b), x, active, true);
             }
-            let src = &x[(t - rows) * e..];
-            layer_norm(src, &d[self.lnf_w.clone()], &d[self.lnf_b.clone()], eps, hf);
-            matmul_q8_bias(hf, &self.wte_t_q8, None, logits, rows, false);
+            if !cancelled {
+                let src = &x[(t - rows) * e..];
+                layer_norm(src, &d[self.lnf_w.clone()], &d[self.lnf_b.clone()], eps, hf);
+                matmul_q8_bias(hf, &self.wte_t_q8, None, logits, rows, false);
+            }
             consume(logits)
         };
         // Keep steady-state memory bounded after unusually large batches.
@@ -471,10 +483,21 @@ impl Model {
             *cell.borrow_mut() = scratch;
         });
         let save_n = save_kv_prefix.min(t);
-        if save_n > 0 {
+        if save_n > 0 && !cancelled {
             cache.len = past + save_n;
         }
         out_val
+    }
+}
+
+/// Runs `f` on a pool worker with the caller's cancellation flag.
+pub(crate) fn in_pool_with<T>(
+    cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    f: impl FnOnce() -> T,
+) -> T {
+    match cancel {
+        Some(flag) => sweet_engine::cancel::with_flag(&flag, f),
+        None => f(),
     }
 }
 

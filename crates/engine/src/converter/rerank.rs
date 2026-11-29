@@ -537,7 +537,10 @@ impl RerankState {
         }
         let mut done = Done(self, &key, None);
         let choice = r.choose(text, left_context, res);
-        done.2 = Some(choice);
+        // A cancelled run may have stopped early, so it is not remembered.
+        if !crate::cancel::is_cancelled() {
+            done.2 = Some(choice);
+        }
         choice
     }
 
@@ -610,7 +613,9 @@ impl RerankState {
         }
         let mut done = Done(self, &key, None);
         let generated = r.generate_spelled(text, left_context, best, spelled_cost);
-        done.2 = Some(generated.clone());
+        if !crate::cancel::is_cancelled() {
+            done.2 = Some(generated.clone());
+        }
         generated
     }
 }

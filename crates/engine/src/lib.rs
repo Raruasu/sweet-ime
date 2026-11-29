@@ -3,6 +3,7 @@
 #[cfg(any(windows, target_os = "android", target_os = "linux"))]
 pub mod alpha_feedback;
 pub mod app_modes;
+pub mod cancel;
 pub mod converter;
 pub mod dict;
 pub mod english;
