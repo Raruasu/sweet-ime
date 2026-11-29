@@ -3017,7 +3017,7 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
 name = "sweet-android"
-version = "1.0.0-rc.3"
+version = "1.0.0-rc.4"
 dependencies = [
  "jni 0.21.1",
  "sweet-engine",
@@ -3026,7 +3026,7 @@ dependencies = [
 
 [[package]]
 name = "sweet-cli"
-version = "1.0.0-rc.3"
+version = "1.0.0-rc.4"
 dependencies = [
  "anyhow",
  "regex",
@@ -3038,7 +3038,7 @@ dependencies = [
 
 [[package]]
 name = "sweet-dictc"
-version = "1.0.0-rc.3"
+version = "1.0.0-rc.4"
 dependencies = [
  "anyhow",
  "sweet-engine",
@@ -3046,7 +3046,7 @@ dependencies = [
 
 [[package]]
 name = "sweet-engine"
-version = "1.0.0-rc.3"
+version = "1.0.0-rc.4"
 dependencies = [
  "chacha20poly1305",
  "fst",
@@ -3060,7 +3060,7 @@ dependencies = [
 
 [[package]]
 name = "sweet-fcitx5"
-version = "1.0.0-rc.3"
+version = "1.0.0-rc.4"
 dependencies = [
  "sweet-engine",
  "sweet-zenz",
@@ -3068,7 +3068,7 @@ dependencies = [
 
 [[package]]
 name = "sweet-installer"
-version = "1.0.0-rc.3"
+version = "1.0.0-rc.4"
 dependencies = [
  "embed-resource",
  "miniz_oxide 0.9.1",
@@ -3078,7 +3078,7 @@ dependencies = [
 
 [[package]]
 name = "sweet-macos"
-version = "1.0.0-rc.3"
+version = "1.0.0-rc.4"
 dependencies = [
  "serde_json",
  "sweet-engine",
@@ -3087,7 +3087,7 @@ dependencies = [
 
 [[package]]
 name = "sweet-settings"
-version = "1.0.0-rc.3"
+version = "1.0.0-rc.4"
 dependencies = [
  "embed-resource",
  "raw-window-handle",
@@ -3100,7 +3100,7 @@ dependencies = [
 
 [[package]]
 name = "sweet-tsf"
-version = "1.0.0-rc.3"
+version = "1.0.0-rc.4"
 dependencies = [
  "sweet-engine",
  "sweet-zenz",
@@ -3111,7 +3111,7 @@ dependencies = [
 
 [[package]]
 name = "sweet-tsf-shim"
-version = "1.0.0-rc.3"
+version = "1.0.0-rc.4"
 dependencies = [
  "embed-resource",
  "windows",
@@ -3120,7 +3120,7 @@ dependencies = [
 
 [[package]]
 name = "sweet-ui"
-version = "1.0.0-rc.3"
+version = "1.0.0-rc.4"
 dependencies = [
  "eframe",
  "winit",
@@ -3128,7 +3128,7 @@ dependencies = [
 
 [[package]]
 name = "sweet-zenz"
-version = "1.0.0-rc.3"
+version = "1.0.0-rc.4"
 dependencies = [
  "memmap2",
  "rayon",
