@@ -112,6 +112,10 @@ constexpr double SHADOW_PAD = 6.0;
 constexpr double CORNER_RADIUS = 8.0;
 constexpr double HIGHLIGHT_RADIUS = 5.0;
 constexpr double MIN_PANEL_W = 148.0;
+// A panel with only aux up, such as the input mode after a switch, is a small
+// badge around the text, like the mode indicator on Windows.
+constexpr double INDICATOR_PAD_V = 4.0;
+constexpr double INDICATOR_PAD_H = 8.0;
 
 struct RectF {
     double x = 0.0;
@@ -586,7 +590,11 @@ public:
             pango_layout_get_pixel_size(layout, &w, &h);
             cairo_set_source_rgba(cr, theme_.text[0] / 255.0, theme_.text[1] / 255.0,
                                   theme_.text[2] / 255.0, fade);
-            cairo_move_to(cr, cardX + contentPad + padH, headerY);
+            if (indicatorOnly()) {
+                cairo_move_to(cr, cardX + (cardW - w) * 0.5, cardY + (cardH - h) * 0.5);
+            } else {
+                cairo_move_to(cr, cardX + contentPad + padH, headerY);
+            }
             pango_cairo_show_layout(cr, layout);
             headerY += h + 6.0;
         }
@@ -681,6 +689,11 @@ private:
         };
     }
 
+    bool indicatorOnly() const {
+        return snap_.items.empty() && snap_.preedit.empty() && snap_.aux_down.empty() &&
+               !snap_.aux_up.empty();
+    }
+
     void measure() {
         itemRects_.clear();
         cairo_surface_t *tmp = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1, 1);
@@ -763,7 +776,14 @@ private:
 
         double cardW = 0.0;
         double cardH = 0.0;
-        if (prefs_.vertical) {
+        if (indicatorOnly()) {
+            pango_layout_set_font_description(layout, fontDesc);
+            pango_layout_set_text(layout, snap_.aux_up.c_str(), -1);
+            int w = 0, h = 0;
+            pango_layout_get_pixel_size(layout, &w, &h);
+            cardH = h + 2.0 * INDICATOR_PAD_V;
+            cardW = std::max(cardH, w + 2.0 * INDICATOR_PAD_H);
+        } else if (prefs_.vertical) {
             const double innerW = std::max({MIN_PANEL_W, headW, footW, maxItemW});
             double y = SHADOW_PAD + contentPad + headH;
             for (const auto &sz : itemSizes) {
