@@ -22,6 +22,54 @@ fn type_str(s: &mut Session, c: &Converter, text: &str) {
 }
 
 #[test]
+fn rejects_truncated_dictionary_sections_and_skips_invalid_pos_entries() {
+    use sweet_engine::dict::{self, SourceEntry};
+
+    let path = std::env::temp_dir().join(format!(
+        "sweet-ime-invalid-dict-{}.dict",
+        std::process::id()
+    ));
+    let mut bytes = Vec::new();
+    let entry = SourceEntry {
+        reading: "ほん".into(),
+        lid: 1,
+        rid: 1,
+        cost: 0,
+        surface: "本".into(),
+    };
+    dict::build(&mut bytes, vec![entry], &["名詞,一般,*,*,*,*,*".into()], &[0]).unwrap();
+    std::fs::write(&path, &bytes[..bytes.len() - 1]).unwrap();
+    assert!(matches!(Dictionary::open(&path), Err(error) if error.kind() == std::io::ErrorKind::InvalidData));
+    std::fs::write(&path, &bytes).unwrap();
+    let dictionary = Dictionary::open(&path).unwrap();
+    assert!(dictionary.lookup("ほん").is_empty());
+    assert!(!Converter::new(dictionary).convert("ほん", &[], 1).is_empty());
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn learned_words_survive_a_dictionary_with_fewer_pos_ids() {
+    use sweet_engine::dict;
+    use sweet_engine::learning::UserHistory;
+
+    let path = std::env::temp_dir().join(format!(
+        "sweet-ime-smaller-dict-{}.dict",
+        std::process::id()
+    ));
+    let mut data = Vec::new();
+    dict::build(&mut data, Vec::new(), &["名詞,一般,*,*,*,*,*".into()], &[0]).unwrap();
+    std::fs::write(&path, data).unwrap();
+    let mut history = UserHistory::new();
+    history.learn("ほん", "本", 100, 101);
+    let converter = Converter::new(Dictionary::open(&path).unwrap()).with_history(history);
+    let conversions = converter.convert("ほん", &[], 1);
+    assert_eq!(conversions[0].surface(), "本");
+    assert_eq!(conversions[0].learned_words(), 1);
+    drop(converter);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn symbol_readings_offer_symbols_when_typing_and_converting() {
     let Some(c) = converter() else { return };
     for (reading, symbols) in [

@@ -50,10 +50,15 @@ impl ReportsSection {
         let Some(path) = &self.path else { return };
         let report = Report { reading: self.reading.trim().to_string(), text: self.wanted.trim().to_string() };
         *status = Some(match reports::add(path, report) {
-            Ok(_) => {
+            Ok(added) => {
                 self.reading.clear();
                 self.wanted.clear();
-                ("報告に追加しました。".to_string(), true)
+                let message = if added {
+                    "報告に追加しました。"
+                } else {
+                    "同じ報告がすでにあります。"
+                };
+                (message.to_string(), true)
             }
             Err(e) if e.kind() == std::io::ErrorKind::InvalidInput => {
                 ("読みと期待する変換を入力してください。".to_string(), false)
@@ -142,9 +147,13 @@ impl ReportsSection {
                     });
                 }
             });
-            if let Some(i) = remove {
-                self.reports.remove(i);
-                self.save(status, "報告を 1 件消しました。");
+            if let (Some(i), Some(path)) = (remove, &self.path) {
+                *status = Some(match reports::remove(path, &self.reports[i]) {
+                    Ok(true) => ("報告を 1 件消しました。".into(), true),
+                    Ok(false) => ("報告はすでに変更または削除されています。".into(), false),
+                    Err(e) => (format!("削除できませんでした: {e}"), false),
+                });
+                self.reload();
             }
         });
     }

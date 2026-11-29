@@ -35,7 +35,7 @@ impl App {
                     "最近の学習を消す",
                     "うっかり覚えさせた変換を、時間を区切って取り消します。",
                     |ui| {
-                        if ui.button("今日 (24 時間)").clicked() {
+                        if ui.button("直近 24 時間").clicked() {
                             forget_within = Some((24 * 3600, "24 時間"));
                         }
                         if ui.button("直近 1 時間").clicked() {
@@ -59,7 +59,10 @@ impl App {
                 .map(|h| h.forget_recent(std::time::Duration::from_secs(secs)));
             self.reload_history();
             self.status = match r {
-                Some(Ok(n)) => Some((format!("直近 {label}に覚えた {n} 件を消しました。"), true)),
+                Some(Ok(n)) => Some((
+                    format!("直近 {label}に使った学習データを {n} 件消しました。"),
+                    true,
+                )),
                 Some(Err(e)) => Some((format!("消去できませんでした: {e}"), false)),
                 None => None,
             };
@@ -121,10 +124,12 @@ impl App {
                 })
                 .collect();
             if rows.is_empty() {
-                ui.label(
-                    RichText::new("まだありません。変換で 2 番目以降の候補を選ぶと覚えます。")
-                        .weak(),
-                );
+                let message = if self.learned.is_empty() {
+                    "まだありません。変換で 2 番目以降の候補を選ぶと覚えます。"
+                } else {
+                    "読みや単語に一致する学習履歴はありません。"
+                };
+                ui.label(RichText::new(message).weak());
             }
             let mut forget = None;
             let row_h = 30.0;

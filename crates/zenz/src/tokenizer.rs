@@ -139,8 +139,22 @@ impl Tokenizer {
     }
 
     pub fn from_strings(vocab_json: &str, merges_text: &str) -> io::Result<Self> {
+        Self::from_strings_with_limit(vocab_json, merges_text, usize::MAX)
+    }
+
+    pub(crate) fn from_strings_with_limit(
+        vocab_json: &str,
+        merges_text: &str,
+        limit: usize,
+    ) -> io::Result<Self> {
         let vocab: HashMap<String, u32> =
             serde_json::from_str(vocab_json).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        let decoder_len = vocab.values().max().map_or(Some(0), |&id| (id as usize).checked_add(1));
+        let bos = *vocab.get("<s>").unwrap_or(&1);
+        let eos = *vocab.get("</s>").unwrap_or(&2);
+        let decoder_len = decoder_len
+            .filter(|&len| len <= limit && (bos as usize) < limit && (eos as usize) < limit)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "token ID out of range"))?;
         let mut merges = PairMap::default();
         let mut merged_buf = String::new();
         for (r, line) in merges_text.lines().filter(|l| !l.starts_with("#version")).enumerate() {
@@ -155,7 +169,7 @@ impl Tokenizer {
                 }
             }
         }
-        let mut decoder = vec![String::new(); vocab.values().max().map_or(0, |m| *m as usize + 1)];
+        let mut decoder = vec![String::new(); decoder_len];
         for (k, v) in &vocab {
             decoder[*v as usize] = k.clone();
         }
@@ -169,8 +183,6 @@ impl Tokenizer {
             }
         }
         let char_to_byte = byte_to_char.iter().enumerate().map(|(b, c)| (*c, b as u8)).collect();
-        let bos = *vocab.get("<s>").unwrap_or(&1);
-        let eos = *vocab.get("</s>").unwrap_or(&2);
         Ok(Self {
             decoder,
             merges,
@@ -236,6 +248,16 @@ impl Tokenizer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_token_ids_outside_the_model_vocabulary() {
+        let vocab = r#"{"a": 3}"#;
+        assert!(matches!(
+            Tokenizer::from_strings_with_limit(vocab, "", 3),
+            Err(error) if error.kind() == io::ErrorKind::InvalidData
+        ));
+        assert!(Tokenizer::from_strings_with_limit(vocab, "", 4).is_ok());
+    }
 
     #[test]
     fn pretokenize() {

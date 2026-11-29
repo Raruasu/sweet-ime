@@ -3,7 +3,7 @@
 //! File layout (all integers little-endian, sections 8-byte aligned):
 //!
 //! ```text
-//! header (64 bytes)
+//! header (80 bytes)
 //!   magic      [u8; 8]  = b"SWDICT01"
 //!   dim        u32      number of POS ids (connection matrix is dim x dim)
 //!   unk_id     u16      POS id used for unknown words
@@ -117,6 +117,7 @@ pub struct Dictionary {
     ent_off: usize,
     ent_count: usize,
     str_off: usize,
+    str_end: usize,
     conn_off: usize,
     class_off: usize,
     /// id.def feature strings, when the file has them.
@@ -149,39 +150,70 @@ impl Dictionary {
         }
         let dim = rd_u32(b, 8) as usize;
         let unk_id = rd_u16(b, 12);
-        let fst_off = rd_u64(b, 16) as usize;
-        let fst_len = rd_u64(b, 24) as usize;
-        let ent_off = rd_u64(b, 32) as usize;
-        let ent_count = rd_u64(b, 40) as usize;
-        let str_off = rd_u64(b, 48) as usize;
-        let str_len = rd_u64(b, 56) as usize;
-        let conn_off = rd_u64(b, 64) as usize;
-        let class_off = conn_off + dim * dim * 2;
-        let end = class_off + dim;
-        if fst_off + fst_len > b.len()
-            || ent_off + ent_count * ENTRY_LEN > b.len()
-            || str_off + str_len > b.len()
-            || end > b.len()
+        if dim > usize::from(u16::MAX) + 1 || usize::from(unk_id) >= dim {
+            return Err(invalid("invalid dictionary POS count or unknown POS id"));
+        }
+        let read_size = |at| {
+            usize::try_from(rd_u64(b, at)).map_err(|_| invalid("dictionary section too large"))
+        };
+        let section_end = |start: usize, count: usize, width: usize| {
+            count.checked_mul(width)
+                .and_then(|len| start.checked_add(len))
+                .filter(|&end| end <= b.len())
+                .ok_or_else(|| invalid("truncated dictionary"))
+        };
+        let fst_off = read_size(16)?;
+        let fst_len = read_size(24)?;
+        let fst_end = section_end(fst_off, fst_len, 1)?;
+        let ent_off = read_size(32)?;
+        let ent_count = read_size(40)?;
+        let ent_end = section_end(ent_off, ent_count, ENTRY_LEN)?;
+        let str_off = read_size(48)?;
+        let str_end = section_end(str_off, read_size(56)?, 1)?;
+        let conn_off = read_size(64)?;
+        let class_off = section_end(conn_off, dim, dim * 2)?;
+        let class_end = section_end(class_off, dim, 1)?;
+        let feat_off = read_size(72)?;
+        if fst_off < HEADER_LEN || ent_off < fst_end || str_off < ent_end
+            || conn_off < str_end || (feat_off != 0 && feat_off < class_end)
         {
-            return Err(invalid("truncated dictionary"));
+            return Err(invalid("overlapping dictionary sections"));
+        }
+        let fst_bytes = &b[fst_off..fst_end];
+        if fst_bytes.len() < 36 {
+            return Err(invalid("truncated dictionary index"));
+        }
+        let version = rd_u64(fst_bytes, 0);
+        let footer = if version >= 3 { 20 } else { 16 };
+        let root = rd_u64(fst_bytes, fst_len - footer + 8);
+        let valid_root = if root == 0 {
+            fst_len == 16 + footer
+        } else {
+            root == (fst_len - footer - 1) as u64
+        };
+        if !valid_root
+            || usize::try_from(rd_u64(fst_bytes, fst_len - footer)).is_err()
+        {
+            return Err(invalid("invalid dictionary index footer"));
         }
         let fst = fst::Map::new(Bytes(map.clone(), fst_off, fst_len))
             .map_err(|e| invalid(&e.to_string()))?;
-        let feat_off = rd_u64(b, 72) as usize;
+        if version >= 3 {
+            fst.as_fst().verify().map_err(|e| invalid(&e.to_string()))?;
+        }
         let mut features = Vec::new();
         if feat_off != 0 {
             let mut o = feat_off;
             for _ in 0..dim {
-                if o + 2 > b.len() {
-                    return Err(invalid("truncated POS features"));
-                }
+                let start = section_end(o, 2, 1)?;
                 let n = rd_u16(b, o) as usize;
-                let s = b.get(o + 2..o + 2 + n).ok_or_else(|| invalid("truncated POS features"))?;
+                let end = section_end(start, n, 1)?;
+                let s = &b[start..end];
                 features.push(std::str::from_utf8(s).map_err(|_| invalid("bad POS feature"))?.into());
-                o += 2 + n;
+                o = end;
             }
         }
-        Ok(Self { map, fst, dim, unk_id, ent_off, ent_count, str_off, conn_off, class_off, features })
+        Ok(Self { map, fst, dim, unk_id, ent_off, ent_count, str_off, str_end, conn_off, class_off, features })
     }
 
     /// The POS id whose id.def feature is exactly `feature`, if the
@@ -239,21 +271,31 @@ impl Dictionary {
         PosClass::from_u8(self.map[self.class_off + id as usize])
     }
 
-    fn entries(&self, packed: u64) -> impl Iterator<Item = Entry<'_>> {
-        let first = (packed >> 24) as usize;
+    fn entry_range(&self, packed: u64) -> Option<std::ops::Range<usize>> {
+        let first = usize::try_from(packed >> 24).ok()?;
         let count = (packed & 0xff_ffff) as usize;
+        let end = first.checked_add(count)?;
+        (end <= self.ent_count).then_some(first..end)
+    }
+
+    fn entries(&self, packed: u64) -> impl Iterator<Item = Entry<'_>> {
         let b: &[u8] = &self.map;
-        (first..first + count).map(move |i| {
+        self.entry_range(packed).into_iter().flatten().filter_map(move |i| {
             let o = self.ent_off + i * ENTRY_LEN;
-            let slen = rd_u16(b, o + 6) as usize;
-            let soff = self.str_off + rd_u32(b, o + 8) as usize;
-            Entry {
-                lid: rd_u16(b, o),
-                rid: rd_u16(b, o + 2),
-                cost: rd_u16(b, o + 4) as i16,
-                // Surfaces are validated UTF-8 at build time.
-                surface: std::str::from_utf8(&b[soff..soff + slen]).unwrap_or(""),
+            let lid = rd_u16(b, o);
+            let rid = rd_u16(b, o + 2);
+            if usize::from(lid) >= self.dim || usize::from(rid) >= self.dim {
+                return None;
             }
+            let slen = rd_u16(b, o + 6) as usize;
+            let soff = rd_u32(b, o + 8) as usize;
+            let surface = b[self.str_off..self.str_end].get(soff..soff.checked_add(slen)?)?;
+            Some(Entry {
+                lid,
+                rid,
+                cost: rd_u16(b, o + 4) as i16,
+                surface: std::str::from_utf8(surface).ok()?,
+            })
         })
     }
 
@@ -291,14 +333,16 @@ impl Dictionary {
             let t = node.transition(ti);
             out = out.cat(t.out);
             node = fst.node(t.addr);
-            if node.is_final() {
+            if node.is_final() && text.is_char_boundary(i + 1) {
                 let packed = out.cat(node.final_output()).value();
-                let first = (packed >> 24) as usize;
-                let count = (packed & 0xff_ffff) as usize;
                 let len = i + 1;
-                for idx in first..first + count {
+                for idx in self.entry_range(packed).into_iter().flatten() {
                     let o = self.ent_off + idx * ENTRY_LEN;
-                    f(len, rd_u16(b, o), rd_u16(b, o + 2), rd_u16(b, o + 4) as i16);
+                    let lid = rd_u16(b, o);
+                    let rid = rd_u16(b, o + 2);
+                    if usize::from(lid) < self.dim && usize::from(rid) < self.dim {
+                        f(len, lid, rid, rd_u16(b, o + 4) as i16);
+                    }
                 }
             }
         }
@@ -315,7 +359,7 @@ impl Dictionary {
             let t = node.transition(ti);
             out = out.cat(t.out);
             node = fst.node(t.addr);
-            if node.is_final() {
+            if node.is_final() && text.is_char_boundary(i + 1) {
                 let packed = out.cat(node.final_output()).value();
                 for e in self.entries(packed) {
                     f(i + 1, e);

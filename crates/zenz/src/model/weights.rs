@@ -27,14 +27,66 @@ const LAYER_TENSORS: [&str; 12] = [
 
 const SWZ_MAGIC: &[u8; 8] = b"SWZENZ01";
 
+fn section(data: &[u8], start: usize, len: usize) -> io::Result<&[u8]> {
+    start
+        .checked_add(len)
+        .and_then(|end| data.get(start..end))
+        .ok_or_else(|| invalid("truncated model section"))
+}
+
+fn model_size(value: u64) -> io::Result<usize> {
+    usize::try_from(value).map_err(|_| invalid("model size out of range"))
+}
+
+fn product(a: usize, b: usize) -> io::Result<usize> {
+    a.checked_mul(b)
+        .ok_or_else(|| invalid("model dimensions overflow"))
+}
+
+fn layer_sizes(cfg: &Config) -> io::Result<[usize; 12]> {
+    let e = cfg.n_embd;
+    if e == 0
+        || cfg.n_head == 0
+        || !e.is_multiple_of(cfg.n_head)
+        || cfg.n_positions == 0
+        || cfg.vocab_size == 0
+    {
+        return Err(invalid("invalid model dimensions"));
+    }
+    let attn = product(3, e)?;
+    let ff = product(4, e)?;
+    let ff_weights = product(e, ff)?;
+    Ok([
+        e,
+        e,
+        product(e, attn)?,
+        attn,
+        product(e, e)?,
+        e,
+        e,
+        e,
+        ff_weights,
+        ff,
+        ff_weights,
+        e,
+    ])
+}
+
+fn tensor_range(value: &serde_json::Value) -> Option<R> {
+    let [start, end] = value.as_array()?.as_slice() else {
+        return None;
+    };
+    Some(usize::try_from(start.as_u64()?).ok()?..usize::try_from(end.as_u64()?).ok()?)
+}
+
 fn load_tensors(path: &Path) -> io::Result<HashMap<String, (Vec<usize>, Vec<f32>)>> {
     let data = std::fs::read(path)?;
     if data.len() < 8 {
         return Err(invalid("safetensors too small"));
     }
-    let n = u64::from_le_bytes(data[..8].try_into().unwrap()) as usize;
+    let n = model_size(u64::from_le_bytes(data[..8].try_into().unwrap()))?;
     let header: serde_json::Value =
-        serde_json::from_slice(&data[8..8 + n]).map_err(|e| invalid(e.to_string()))?;
+        serde_json::from_slice(section(&data, 8, n)?).map_err(|e| invalid(e.to_string()))?;
     let body = &data[8 + n..];
     let mut out = HashMap::new();
     for (name, info) in header.as_object().ok_or_else(|| invalid("bad header"))? {
@@ -48,15 +100,9 @@ fn load_tensors(path: &Path) -> io::Result<HashMap<String, (Vec<usize>, Vec<f32>
             .iter()
             .map(|v| v.as_u64().unwrap_or(0) as usize)
             .collect();
-        let off = info["data_offsets"]
-            .as_array()
-            .ok_or_else(|| invalid("bad offsets"))?;
-        let (s, e) = (
-            off[0].as_u64().unwrap() as usize,
-            off[1].as_u64().unwrap() as usize,
-        );
+        let range = tensor_range(&info["data_offsets"]).ok_or_else(|| invalid("bad offsets"))?;
         let raw = body
-            .get(s..e)
+            .get(range)
             .ok_or_else(|| invalid("tensor out of range"))?;
         let vals: Vec<f32> = match dtype {
             "F32" => raw
@@ -129,8 +175,8 @@ impl Model {
         let get = |k: &str| {
             cfg_json[k]
                 .as_u64()
-                .map(|v| v as usize)
                 .ok_or_else(|| invalid(format!("config {k}")))
+                .and_then(model_size)
         };
         let cfg = Config {
             n_embd: get("n_embd")?,
@@ -140,44 +186,46 @@ impl Model {
             vocab_size: get("vocab_size")?,
             eps: cfg_json["layer_norm_epsilon"].as_f64().unwrap_or(1e-5) as f32,
         };
+        let layer_sizes = layer_sizes(&cfg)?;
+        let (v, e) = (cfg.vocab_size, cfg.n_embd);
+        let embed = product(v, e)?;
         let mut t = load_tensors(&dir.join("model.safetensors"))?;
         let mut data: Vec<f32> = Vec::new();
-        let mut take = |name: &str| -> io::Result<R> {
+        let mut take = |name: &str, size: usize| -> io::Result<R> {
             let v = t
                 .remove(&format!("transformer.{name}"))
                 .or_else(|| t.remove(name))
                 .map(|(_, v)| v)
                 .ok_or_else(|| invalid(format!("missing tensor {name}")))?;
+            if v.len() != size {
+                return Err(invalid(format!("invalid tensor {name} size")));
+            }
             let start = data.len();
             data.extend_from_slice(&v);
             // keep every tensor 16-float (64-byte) aligned
             data.resize(data.len().div_ceil(16) * 16, 0.0);
             Ok(start..start + v.len())
         };
-        let wte = take("wte.weight")?;
-        let wpe = take("wpe.weight")?;
+        let wte = take("wte.weight", embed)?;
+        let wpe = take("wpe.weight", product(cfg.n_positions, e)?)?;
         let mut layers = Vec::new();
         for i in 0..cfg.n_layer {
             let mut r: Vec<R> = Vec::new();
-            for n in LAYER_TENSORS {
-                r.push(take(&format!("h.{i}.{n}"))?);
+            for (n, size) in LAYER_TENSORS.into_iter().zip(layer_sizes) {
+                r.push(take(&format!("h.{i}.{n}"), size)?);
             }
             layers.push(layer_from(&r));
         }
-        let lnf_w = take("ln_f.weight")?;
-        let lnf_b = take("ln_f.bias")?;
-        let (v, e) = (cfg.vocab_size, cfg.n_embd);
-        if wte.len() != v * e {
-            return Err(invalid("wte shape mismatch"));
-        }
+        let lnf_w = take("ln_f.weight", e)?;
+        let lnf_b = take("ln_f.bias", e)?;
         let start = data.len();
-        data.resize(start + v * e, 0.0);
+        data.resize(start + embed, 0.0);
         for r in 0..v {
             for c in 0..e {
                 data[start + c * v + r] = data[wte.start + r * e + c];
             }
         }
-        let wte_t = start..start + v * e;
+        let wte_t = start..start + embed;
         Ok(Self::build_q8(
             cfg,
             Store::Owned(data),
@@ -249,26 +297,26 @@ impl Model {
         if map.len() < 16 || &map[..8] != SWZ_MAGIC {
             return Err(invalid("not a .swz model"));
         }
-        let hl = u64::from_le_bytes(map[8..16].try_into().unwrap()) as usize;
+        let align = |offset: usize| {
+            offset
+                .div_ceil(64)
+                .checked_mul(64)
+                .ok_or_else(|| invalid("model offset out of range"))
+        };
+        let hl = model_size(u64::from_le_bytes(map[8..16].try_into().unwrap()))?;
         let hdr: serde_json::Value =
-            serde_json::from_slice(map.get(16..16 + hl).ok_or_else(|| invalid("truncated"))?)
-                .map_err(|e| invalid(e.to_string()))?;
-        let mut off = (16 + hl).div_ceil(64) * 64;
-        let n = u64::from_le_bytes(
-            map.get(off..off + 8)
-                .ok_or_else(|| invalid("truncated"))?
-                .try_into()
-                .unwrap(),
-        ) as usize;
-        off = (off + 8).div_ceil(64) * 64;
-        if off + n * 4 > map.len() {
-            return Err(invalid("truncated weights"));
-        }
+            serde_json::from_slice(section(&map, 16, hl)?).map_err(|e| invalid(e.to_string()))?;
+        let length_offset = align(16 + hl)?;
+        let n = model_size(u64::from_le_bytes(
+            section(&map, length_offset, 8)?.try_into().unwrap(),
+        ))?;
+        let off = align(length_offset + 8)?;
+        section(&map, off, product(n, 4)?)?;
         let g = |k: &str| {
             hdr[k]
                 .as_u64()
-                .map(|v| v as usize)
                 .ok_or_else(|| invalid(format!("header {k}")))
+                .and_then(model_size)
         };
         let cfg = Config {
             n_embd: g("n_embd")?,
@@ -278,24 +326,28 @@ impl Model {
             vocab_size: g("vocab_size")?,
             eps: hdr["eps"].as_f64().unwrap_or(1e-5) as f32,
         };
-        let r = |name: &str| -> io::Result<R> {
-            let a = hdr["tensors"][name]
-                .as_array()
+        let e = cfg.n_embd;
+        let layer_sizes = layer_sizes(&cfg)?;
+        let r = |name: &str, size: usize| -> io::Result<R> {
+            let range = tensor_range(&hdr["tensors"][name])
                 .ok_or_else(|| invalid(format!("tensor {name}")))?;
-            let (s, e) = (
-                a[0].as_u64().unwrap_or(0) as usize,
-                a[1].as_u64().unwrap_or(0) as usize,
-            );
-            if s > e || e > n {
-                return Err(invalid(format!("tensor {name} out of range")));
+            if range.end > n || range.len() != size {
+                return Err(invalid(format!("invalid tensor {name} range or size")));
             }
-            Ok(s..e)
+            Ok(range)
         };
+        let embed = product(e, cfg.vocab_size)?;
+        let wte = r("wte", embed)?;
+        let wte_t = r("wte_t", embed)?;
+        let wpe = r("wpe", product(e, cfg.n_positions)?)?;
+        let lnf_w = r("lnf_w", e)?;
+        let lnf_b = r("lnf_b", e)?;
         let mut layers = Vec::new();
         for i in 0..cfg.n_layer {
             let rs: Vec<R> = LAYER_TENSORS
                 .iter()
-                .map(|t| r(&format!("h.{i}.{t}")))
+                .zip(layer_sizes)
+                .map(|(t, size)| r(&format!("h.{i}.{t}"), size))
                 .collect::<io::Result<_>>()?;
             layers.push(layer_from(&rs));
         }
@@ -307,30 +359,50 @@ impl Model {
             offset: off,
             len: n,
         };
-        let wte_t = r("wte_t")?;
         let q8 = cache.zip(key).map(|(dir, key)| {
             q8cache::load_or_build(dir, path, key, &Self::q8_shapes(&cfg), || {
                 Self::quantize(&cfg, store.data(), &wte_t, &layers)
             })
         });
-        let model = Self::build_q8(
-            cfg,
-            store,
-            r("wte")?,
-            wte_t,
-            r("wpe")?,
-            layers,
-            r("lnf_w")?,
-            r("lnf_b")?,
-            q8,
-        );
+        let model = Self::build_q8(cfg, store, wte, wte_t, wpe, layers, lnf_w, lnf_b, q8);
         Ok((model, vocab, merges))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::f16_to_f32;
+    use super::{Model, SWZ_MAGIC, f16_to_f32};
+
+    #[test]
+    fn rejects_truncated_packed_models_and_incomplete_tensor_ranges() {
+        let path = std::env::temp_dir().join(format!(
+            "sweet-zenz-incomplete-model-{}.swz",
+            std::process::id()
+        ));
+        let header = serde_json::json!({
+            "n_embd": 1, "n_head": 1, "n_layer": 0,
+            "n_positions": 1, "vocab_size": 1,
+            "tensors": { "wte": [0] }
+        });
+        let header = serde_json::to_vec(&header).unwrap();
+        let mut bytes = SWZ_MAGIC.to_vec();
+        bytes.extend_from_slice(&(header.len() as u64).to_le_bytes());
+        std::fs::write(&path, &bytes).unwrap();
+        assert!(
+            matches!(Model::load_packed(&path, None), Err(e) if e.kind() == std::io::ErrorKind::InvalidData)
+        );
+
+        bytes.extend(&header);
+        bytes.resize(bytes.len().next_multiple_of(64), 0);
+        bytes.extend_from_slice(&1u64.to_le_bytes());
+        bytes.resize(bytes.len().next_multiple_of(64), 0);
+        bytes.extend_from_slice(&0f32.to_le_bytes());
+        std::fs::write(&path, &bytes).unwrap();
+        assert!(
+            matches!(Model::load_packed(&path, None), Err(e) if e.kind() == std::io::ErrorKind::InvalidData)
+        );
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn decodes_f16_subnormal_and_minimum_normal() {

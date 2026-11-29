@@ -97,8 +97,22 @@ impl UserHistory {
 
     fn reload_main(&mut self) {
         let Some(path) = self.path.clone() else { return };
-        let mtime = Self::file_mtime(&path);
-        if mtime.is_none() || mtime == self.mtime {
+        let mtime = match std::fs::metadata(&path).and_then(|metadata| metadata.modified()) {
+            Ok(mtime) => Some(mtime),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                if self.mtime.take().is_some() || self.unreadable {
+                    self.entries.clear();
+                    self.max_reading_len = 0;
+                    self.unreadable = false;
+                }
+                return;
+            }
+            Err(_) => {
+                self.unreadable = true;
+                return;
+            }
+        };
+        if !self.unreadable && mtime == self.mtime {
             return;
         }
         let text = match crate::user_file::read(&path) {
@@ -137,9 +151,11 @@ impl UserHistory {
             }
         }
         self.evict();
-        self.legacy_mtime = mtime;
         if self.save().is_ok() {
-            let _ = std::fs::remove_file(&legacy);
+            self.legacy_mtime = mtime;
+            if Self::file_mtime(&legacy) == mtime {
+                let _ = std::fs::remove_file(&legacy);
+            }
         }
     }
 
@@ -251,11 +267,23 @@ impl UserHistory {
 
     /// Forgets everything.
     pub fn clear(&mut self) -> io::Result<()> {
+        // Explicit clearing can replace an unreadable file.
+        if let Some(path) = &self.path {
+            crate::user_file::write(path, "")?;
+            self.mtime = Self::file_mtime(path);
+        }
         self.entries.clear();
         self.max_reading_len = 0;
-        // Clearing replaces the whole file, so an unreadable one may go.
         self.unreadable = false;
-        self.save()
+        if let Some(legacy) = &self.legacy {
+            match std::fs::remove_file(legacy) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+        }
+        self.legacy_mtime = None;
+        Ok(())
     }
 
     /// Learned surfaces for exactly `reading`, most recent first.
@@ -358,6 +386,69 @@ mod tests {
         assert_eq!(std::fs::read(&legacy).unwrap(), sealed);
         assert_eq!(UserHistory::with_file(&path).lookup("ほん")[0].count, 2);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn retries_legacy_migration_after_a_failed_save() {
+        let dir = std::env::temp_dir().join(format!(
+            "sweet-ime-legacy-retry-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("history.tsv");
+        let legacy = dir.join("history.dat");
+        let mut history = UserHistory::with_file(&path);
+        history.legacy = Some(legacy.clone());
+        std::fs::write(&legacy, "ほん\t本\t3\t3\t1\t1\n").unwrap();
+
+        // Block the final rename without affecting the source file.
+        std::fs::create_dir(&path).unwrap();
+        history.merge_legacy();
+        assert!(legacy.exists());
+        std::fs::remove_dir(&path).unwrap();
+
+        history.reload_if_changed();
+        assert!(!legacy.exists());
+        assert_eq!(UserHistory::with_file(&path).lookup("ほん").len(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn reload_drops_entries_when_the_history_file_is_deleted() {
+        let dir = std::env::temp_dir().join(format!(
+            "sweet-ime-history-deleted-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("history.tsv");
+        let mut history = UserHistory::with_file(&path);
+        history.learn("ほん", "本", 3, 3);
+        std::fs::remove_file(&path).unwrap();
+
+        history.learn("はな", "花", 3, 3);
+        assert!(UserHistory::with_file(&path).lookup("ほん").is_empty());
+        assert_eq!(history.len(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn clear_removes_unreadable_legacy_history() {
+        let dir = std::env::temp_dir().join(format!(
+            "sweet-ime-clear-legacy-history-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("history.tsv");
+        let legacy = dir.join("history.dat");
+        std::fs::write(&legacy, b"SWEETIME\0ENC\x01\xffsealed").unwrap();
+        let mut history = UserHistory::with_file(&path).with_legacy_file(&legacy);
+        history.learn("ほん", "本", 3, 3);
+        assert!(legacy.exists());
+
+        history.clear().unwrap();
+        assert!(!legacy.exists());
+        assert!(UserHistory::with_file(&path).with_legacy_file(&legacy).is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

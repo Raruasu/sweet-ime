@@ -2,7 +2,7 @@
 
 use eframe::egui::{self, RichText};
 use sweet_engine::text_file::decode_text;
-use sweet_engine::user_dict::{DEFAULT_POS, POS};
+use sweet_engine::user_dict::{DEFAULT_POS, POS, UserWord};
 use sweet_engine::{UserDictionary, paths};
 use sweet_ui::{card_frame, eframe};
 
@@ -12,8 +12,8 @@ pub struct DictPage {
     surface: String,
     pos: String,
     comment: String,
-    /// Index of the word being edited, if any.
-    editing: Option<usize>,
+    /// Snapshot of the selected word before editing.
+    editing: Option<UserWord>,
     filter: String,
     /// Path typed for import or export.
     file: String,
@@ -112,9 +112,9 @@ impl DictPage {
                             "登録"
                         };
                         if ui.add(sweet_ui::primary_button(ui, label)).clicked() {
-                            let r = match self.editing {
-                                Some(i) => dict.replace(
-                                    i,
+                            let r = match &self.editing {
+                                Some(original) => dict.replace_word(
+                                    original,
                                     &self.reading,
                                     &self.surface,
                                     &self.pos,
@@ -162,7 +162,12 @@ impl DictPage {
                 })
                 .collect();
             if rows.is_empty() {
-                ui.label(RichText::new("まだありません。").weak());
+                let message = if dict.is_empty() {
+                    "まだありません。"
+                } else {
+                    "読みや単語、コメントに一致する登録はありません。"
+                };
+                ui.label(RichText::new(message).weak());
             }
             let (mut remove, mut edit) = (None, None);
             let row_h = 30.0;
@@ -198,11 +203,11 @@ impl DictPage {
                 });
             if let Some(i) = edit {
                 let w = dict.words()[i].clone();
-                self.reading = w.reading;
-                self.surface = w.surface;
-                self.pos = w.pos;
-                self.comment = w.comment;
-                self.editing = Some(i);
+                self.reading.clone_from(&w.reading);
+                self.surface.clone_from(&w.surface);
+                self.pos.clone_from(&w.pos);
+                self.comment.clone_from(&w.comment);
+                self.editing = Some(w);
             }
             if let Some(i) = remove {
                 let surface = dict.words()[i].surface.clone();

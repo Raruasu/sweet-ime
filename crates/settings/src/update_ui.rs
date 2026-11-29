@@ -33,7 +33,10 @@ fn manual_update() -> Option<String> {
 fn actions(ui: &mut egui::Ui, u: &mut Updater, r: &Release) {
     let manual = manual_update();
     ui.horizontal(|ui| {
-        if manual.is_none() && ui.add(sweet_ui::primary_button(ui, "更新する")).clicked() {
+        if manual.is_none()
+            && r.installer.is_some()
+            && ui.add(sweet_ui::primary_button(ui, "更新する")).clicked()
+        {
             u.install(ui.ctx());
         }
         if !r.page.is_empty() {
@@ -42,6 +45,12 @@ fn actions(ui: &mut egui::Ui, u: &mut Updater, r: &Release) {
     });
     if let Some(manual) = manual {
         ui.label(RichText::new(manual).small().weak());
+    } else if r.installer.is_none() {
+        ui.label(
+            RichText::new("このリリースには、この環境用のインストーラーがありません。")
+                .small()
+                .weak(),
+        );
     }
 }
 
@@ -114,12 +123,12 @@ pub fn section(ui: &mut egui::Ui, u: &mut Updater, auto: &mut bool) -> bool {
         "ベータ版を選ぶと、正式版より前に公開するベータ版も知らせます。アルファ版を選ぶと、さらに早い試験版も知らせます。早い版ほど不具合が残っていることがあります。",
         |ui| {
             let options = crate::update::Channel::ALL.map(|c| (c, c.label()));
-            if sweet_ui::segmented(ui, &mut u.channel, &options).changed() {
-                let mut m = crate::update::Remembered::load();
-                m.channel = Some(u.channel);
-                m.save();
-                u.check(ui.ctx());
-            }
+            let mut channel = u.channel;
+            ui.add_enabled_ui(!matches!(u.state, State::Downloading(_)), |ui| {
+                if sweet_ui::segmented(ui, &mut channel, &options).changed() {
+                    u.select_channel(channel, ui.ctx());
+                }
+            });
         },
     );
     card_frame(ui).show(ui, |ui| {

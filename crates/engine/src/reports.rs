@@ -87,6 +87,17 @@ pub fn add(path: &Path, report: Report) -> io::Result<bool> {
     Ok(true)
 }
 
+/// Removes a report if it still matches the version the user selected.
+pub fn remove(path: &Path, report: &Report) -> io::Result<bool> {
+    let mut reports = load(path)?;
+    let Some(index) = reports.iter().position(|current| current == report) else {
+        return Ok(false);
+    };
+    reports.remove(index);
+    save(path, &reports)?;
+    Ok(true)
+}
+
 /// The file text for `reports`.
 pub fn to_text(reports: &[Report]) -> String {
     let mut out = HEADER.to_string();
@@ -147,6 +158,27 @@ mod tests {
         save(&path, &[]).unwrap();
         assert!(!path.exists());
         let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn removing_a_report_keeps_changes_since_the_list_was_loaded() {
+        let dir = std::env::temp_dir().join(format!(
+            "sweet-ime-report-removal-{}",
+            std::process::id()
+        ));
+        let path = dir.join("reports.tsv");
+        let selected = report("ほん", "本");
+        add(&path, selected.clone()).unwrap();
+        let new = report("はな", "花");
+        add(&path, new.clone()).unwrap();
+
+        let changed = report("ほん", "書籍");
+        add(&path, changed.clone()).unwrap();
+        assert!(!remove(&path, &selected).unwrap());
+        assert!(remove(&path, &new).unwrap());
+        assert_eq!(load(&path).unwrap(), [changed]);
+        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_dir(&dir).unwrap();
     }
 
     #[test]

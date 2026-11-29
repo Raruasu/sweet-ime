@@ -62,19 +62,18 @@ impl Zenz {
 
     fn load_with_cache(path: impl AsRef<Path>, cache: Option<&Path>) -> io::Result<Self> {
         let path = path.as_ref();
-        if path.is_file() {
-            let (model, vocab, merges) = Model::load_packed(path, cache)?;
-            return Ok(Self {
-                tokenizer: Tokenizer::from_strings(&vocab, &merges)?,
-                model,
-                add_bos: false,
-                prefix_cache: Mutex::new(None),
-            });
-        }
-        let dir = path;
+        let (model, vocab, merges) = if path.is_file() {
+            Model::load_packed(path, cache)?
+        } else {
+            (
+                Model::load(path)?,
+                std::fs::read_to_string(path.join("vocab.json"))?,
+                std::fs::read_to_string(path.join("merges.txt"))?,
+            )
+        };
         Ok(Self {
-            tokenizer: Tokenizer::load(dir)?,
-            model: Model::load(dir)?,
+            tokenizer: Tokenizer::from_strings_with_limit(&vocab, &merges, model.cfg.vocab_size)?,
+            model,
             add_bos: false,
             prefix_cache: Mutex::new(None),
         })

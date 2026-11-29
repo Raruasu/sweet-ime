@@ -309,12 +309,6 @@ impl Composer {
                 self.pending = rest.clone();
                 continue;
             }
-            if flush && is_prefix {
-                // e.g. "ky" at end: emit literally
-                let p = std::mem::take(&mut self.pending);
-                self.kana.push_str(&p);
-                return;
-            }
             // No row matches the whole input: take the longest row that
             // matches its start ("n" in "n1"), or else emit one character.
             let longest = self
@@ -554,6 +548,13 @@ mod tests {
         assert_eq!(t.to_hiragana("kaq"), "カん");
         assert_eq!(t.to_hiragana("ki;te"), "きって");
         assert_eq!(t.to_hiragana("zza"), "ざざ");
+    }
+
+    #[test]
+    fn flush_uses_a_shorter_rule_when_the_longer_rule_is_incomplete() {
+        let table = Table::new(&[Rule::new("a", "あ", ""), Rule::new("abc", "え", "")]);
+        assert_eq!(table.to_hiragana("ab"), "あb");
+        assert_eq!(table.to_hiragana("abc"), "え");
     }
 
     #[test]

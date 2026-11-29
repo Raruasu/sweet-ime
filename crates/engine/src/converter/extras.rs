@@ -822,6 +822,14 @@ impl Converter {
         if h.is_empty() {
             return Vec::new();
         }
+        let pos_count = self.dict.pos_count();
+        let current_pos = |id: u16| {
+            if usize::from(id) < pos_count {
+                id
+            } else {
+                self.noun_pos
+            }
+        };
         let mut out = Vec::new();
         for (pos, _) in text.char_indices() {
             // A learned word does not split a longer non-noun dictionary word
@@ -855,8 +863,8 @@ impl Converter {
                 out.push(Extra {
                     start: pos,
                     end: pos + l,
-                    lid: e.lid,
-                    rid: e.rid,
+                    lid: current_pos(e.lid),
+                    rid: current_pos(e.rid),
                     cost: (base as f32 - bonus).max(0.0) as i32,
                     surface: e.surface.clone(),
                     origin: Origin::Learned,

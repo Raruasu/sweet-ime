@@ -132,18 +132,31 @@ fn align(n: usize) -> usize {
 }
 
 fn store(path: &Path, key: u64, mats: &[Q8Matrix]) -> io::Result<()> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
+
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let tmp = path.with_extension(format!("tmp{}", std::process::id()));
-    let result = write(&tmp, key, mats).and_then(|()| std::fs::rename(&tmp, path));
+    let (tmp, file) = loop {
+        let mut name = path.as_os_str().to_os_string();
+        let sequence = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
+        name.push(format!(".tmp{}-{sequence}", std::process::id()));
+        let tmp = PathBuf::from(name);
+        match File::create_new(&tmp) {
+            Ok(file) => break (tmp, file),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    };
+    let result = write(file, key, mats).and_then(|()| std::fs::rename(&tmp, path));
     if result.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
     result
 }
 
-fn write(path: &Path, key: u64, mats: &[Q8Matrix]) -> io::Result<()> {
+fn write(file: File, key: u64, mats: &[Q8Matrix]) -> io::Result<()> {
     let mut offsets = Vec::with_capacity(mats.len());
     let mut end = align(HEADER + mats.len() * ENTRY);
     for m in mats {
@@ -153,7 +166,7 @@ fn write(path: &Path, key: u64, mats: &[Q8Matrix]) -> io::Result<()> {
         offsets.push((q, scales));
     }
     let mut w = Counted {
-        w: BufWriter::new(File::create(path)?),
+        w: BufWriter::new(file),
         pos: 0,
     };
     w.put(MAGIC)?;

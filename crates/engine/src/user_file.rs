@@ -12,8 +12,10 @@
 //! [`io::ErrorKind::PermissionDenied`], and the callers keep it untouched
 //! instead of saving over it.
 
-use std::io;
+use std::fs::OpenOptions;
+use std::io::{self, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 const MAGIC: &[u8; 12] = b"SWEETIME\0ENC";
 const FORMAT: u8 = 1;
@@ -57,11 +59,26 @@ pub fn decode(bytes: &[u8]) -> io::Result<String> {
 /// Writes `text` to `path` through a temporary file, so readers never see
 /// half a file.
 pub fn write(path: &Path, text: &str) -> io::Result<()> {
+    static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
+
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let tmp = path.with_extension(format!("tmp{}", std::process::id()));
-    if let Err(e) = std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, path)) {
+    let (tmp, mut file) = loop {
+        let mut name = path.as_os_str().to_os_string();
+        let sequence = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
+        name.push(format!(".tmp{}-{sequence}", std::process::id()));
+        let tmp = std::path::PathBuf::from(name);
+        match OpenOptions::new().write(true).create_new(true).open(&tmp) {
+            Ok(file) => break (tmp, file),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    };
+    let written = file.write_all(text.as_bytes());
+    // Close the temporary file before replacing the destination on Windows.
+    drop(file);
+    if let Err(e) = written.and_then(|()| std::fs::rename(&tmp, path)) {
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
     }
@@ -189,7 +206,11 @@ mod dpapi {
         // SAFETY: DPAPI returned `cbData` bytes at `pbData`, allocated with
         // LocalAlloc, which we free after copying them.
         unsafe {
-            let bytes = std::slice::from_raw_parts(out.pbData, out.cbData as usize).to_vec();
+            let bytes = if out.cbData == 0 {
+                Vec::new()
+            } else {
+                std::slice::from_raw_parts(out.pbData, out.cbData as usize).to_vec()
+            };
             LocalFree(out.pbData.cast());
             bytes
         }

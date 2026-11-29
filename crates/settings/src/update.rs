@@ -739,6 +739,19 @@ impl Updater {
         if self.busy() {
             return;
         }
+        self.start_check(ctx);
+    }
+
+    pub fn select_channel(&mut self, channel: Channel, ctx: &egui::Context) {
+        self.channel = channel;
+        let mut remembered = Remembered::load();
+        remembered.channel = Some(channel);
+        remembered.save();
+        // Replacing the receiver discards any result from the old channel.
+        self.start_check(ctx);
+    }
+
+    fn start_check(&mut self, ctx: &egui::Context) {
         let (tx, rx) = channel();
         let ctx = ctx.clone();
         let channel = self.channel;
@@ -794,7 +807,15 @@ impl Updater {
             // Keep the progress bar moving.
             ctx.request_repaint_after(Duration::from_millis(200));
         }
-        let Ok(ev) = rx.try_recv() else { return };
+        let ev = match rx.try_recv() {
+            Ok(ev) => ev,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.rx = None;
+                self.state = State::Failed("アップデート処理が中断されました".into());
+                return;
+            }
+        };
         self.rx = None;
         self.state = match ev {
             Event::Checked(Ok(r)) => {
@@ -821,6 +842,24 @@ impl Updater {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn disconnected_update_worker_leaves_the_busy_state() {
+        let (tx, rx) = channel();
+        let mut updater = Updater {
+            state: State::Checking,
+            channel: Channel::Stable,
+            rx: Some(rx),
+            download_path: None,
+        };
+        let ctx = egui::Context::default();
+        updater.poll(&ctx);
+        assert!(updater.busy());
+        drop(tx);
+        updater.poll(&ctx);
+        assert!(matches!(updater.state, State::Failed(_)));
+        assert!(!updater.busy());
+    }
 
     #[test]
     fn compares_versions() {

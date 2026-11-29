@@ -112,8 +112,10 @@ impl Q8Matrix {
         let q_len = n_blocks.checked_mul(k_pad)?.checked_mul(16)?;
         let s_len = n_blocks.checked_mul(16 * 4)?;
         let fits = |off: usize, len: usize| off.checked_add(len).is_some_and(|end| end <= map.len());
-        let aligned = (map.as_ptr() as usize + scales) % std::mem::align_of::<f32>() == 0;
-        (fits(q, q_len) && fits(scales, s_len) && aligned).then(|| Self {
+        (fits(q, q_len)
+            && fits(scales, s_len)
+            && (map.as_ptr() as usize + scales).is_multiple_of(std::mem::align_of::<f32>()))
+        .then(|| Self {
             k,
             n,
             n_blocks,
@@ -899,16 +901,15 @@ unsafe fn matmul_avx2(
                 let bp_k = if first_k { bp } else { std::ptr::null() };
                 j = j0;
                 while j < jend {
-                    let mut wp = w.as_ptr().add(k0 * n + j);
                     let mut pp = wpack.0.as_mut_ptr();
                     let pf_stride = n * 4;
                     for kk in 0..kb {
+                        let wp = w.as_ptr().add((k0 + kk) * n + j);
                         if kk + 4 < kb {
                             _mm_prefetch(wp.add(pf_stride) as *const i8, _MM_HINT_T0);
                         }
                         _mm256_store_ps(pp, _mm256_loadu_ps(wp));
                         _mm256_store_ps(pp.add(8), _mm256_loadu_ps(wp.add(8)));
-                        wp = wp.add(n);
                         pp = pp.add(16);
                     }
                     let mut i = 0;
@@ -1078,9 +1079,9 @@ unsafe fn micro<const R: usize, const ACCUM: bool>(
         let mut acc0 = [b0; R];
         let mut acc1 = [b1; R];
         let xp = x.as_ptr().add(i * k);
-        let mut wp = w.as_ptr().add(j);
         let pf_stride = n * 4;
         for kk in 0..k {
+            let wp = w.as_ptr().add(kk * n + j);
             if kk + 4 < k {
                 _mm_prefetch(wp.add(pf_stride) as *const i8, _MM_HINT_T0);
             }
@@ -1091,7 +1092,6 @@ unsafe fn micro<const R: usize, const ACCUM: bool>(
                 acc0[r] = _mm256_fmadd_ps(a, w0, acc0[r]);
                 acc1[r] = _mm256_fmadd_ps(a, w1, acc1[r]);
             }
-            wp = wp.add(n);
         }
         for r in 0..R {
             let yp = y.add((i + r) * n + j);
@@ -1172,8 +1172,8 @@ unsafe fn micro_neon<const R: usize, const ACCUM: bool>(
         };
         let mut acc = [init; R];
         let xp = x.as_ptr().add(i * k);
-        let mut wp = w.as_ptr().add(j);
         for kk in 0..k {
+            let wp = w.as_ptr().add(kk * n + j);
             let wv = [vld1q_f32(wp), vld1q_f32(wp.add(4)), vld1q_f32(wp.add(8)), vld1q_f32(wp.add(12))];
             for r in 0..R {
                 let a = vdupq_n_f32(*xp.add(r * k + kk));
@@ -1181,7 +1181,6 @@ unsafe fn micro_neon<const R: usize, const ACCUM: bool>(
                     acc[r][c] = vfmaq_f32(acc[r][c], a, wv[c]);
                 }
             }
-            wp = wp.add(n);
         }
         for r in 0..R {
             let yp = y.add((i + r) * n + j);
