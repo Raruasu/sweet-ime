@@ -53,6 +53,9 @@ pub fn apply_shapes(visuals: &mut egui::Visuals) {
 /// Applies fonts and spacing. Call once from the app constructor.
 pub fn setup(ctx: &egui::Context) {
     install_fonts(ctx);
+    // Room for the extra pass that setting rows request when they first
+    // measure their height, also on the first frame.
+    ctx.options_mut(|o| o.max_passes = std::num::NonZeroUsize::new(3).unwrap());
     ctx.all_styles_mut(|s| {
         apply_shapes(&mut s.visuals);
         s.spacing.item_spacing = Vec2::splat(S);
@@ -586,6 +589,10 @@ fn balanced_row(
         || (ctrl_content_h - cached_ctrl_h).abs() > 0.5
     {
         ui.data_mut(|d| d.insert_temp(row_id, (actual_row_h, left_content_h, ctrl_content_h)));
+        // Lay the frame out again with the measured heights before showing
+        // it, so a newly opened page does not jump. egui may decline a
+        // second pass; the repaint then corrects the next frame.
+        ui.ctx().request_discard("setting row height changed");
         ui.ctx().request_repaint();
     }
     (text_rect, control_rect, outer.response.rect)
