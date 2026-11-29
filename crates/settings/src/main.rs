@@ -321,12 +321,18 @@ impl eframe::App for App {
 
         let content_frame = egui::Frame::new()
             .fill(theme.background)
-            .inner_margin(egui::Margin::symmetric(22, 16));
+            .inner_margin(egui::Margin { left: 22, right: SCROLL_GAP as i8, top: 16, bottom: 16 });
         egui::CentralPanel::default().frame(content_frame).show(ui, |ui| {
+            // As much room between the page and the scroll bar as between the
+            // scroll bar and the window edge.
+            let bar_inner_margin = ui.spacing().scroll.bar_inner_margin;
+            ui.spacing_mut().scroll.bar_inner_margin = SCROLL_GAP;
             egui::ScrollArea::vertical()
                 .id_salt("page_scroll")
                 .auto_shrink(false)
                 .show(ui, |ui| {
+                ui.spacing_mut().scroll.bar_inner_margin = bar_inner_margin;
+                centered_column(ui, MAX_PAGE_WIDTH, |ui| {
                 sweet_ui::title(ui, self.page.label());
                 ui.add_space(4.0);
                 if self.page != Page::About {
@@ -467,9 +473,29 @@ impl eframe::App for App {
                     let color = if *ok { ui.visuals().weak_text_color() } else { ui.visuals().error_fg_color };
                     ui.label(RichText::new(msg).small().color(color));
                 }
+                });
             });
         });
     }
+}
+
+/// Gap on each side of the page's scroll bar.
+const SCROLL_GAP: f32 = 12.0;
+/// Pages wider than this look sparse in a maximized window.
+const MAX_PAGE_WIDTH: f32 = 920.0;
+
+/// Lays out `add_contents` in a column at most `max_width` wide, centered.
+fn centered_column(ui: &mut egui::Ui, max_width: f32, add_contents: impl FnOnce(&mut egui::Ui)) {
+    let available = ui.available_rect_before_wrap();
+    let width = available.width().min(max_width);
+    let rect = egui::Rect::from_min_size(
+        egui::pos2(available.center().x - width / 2.0, available.top()),
+        egui::vec2(width, available.height()),
+    );
+    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+        ui.set_width(width);
+        add_contents(ui);
+    });
 }
 
 impl App {

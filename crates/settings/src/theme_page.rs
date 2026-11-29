@@ -70,15 +70,13 @@ pub fn ui(
     card_frame(ui).show(ui, |ui| {
         let card_w = ui.available_width();
         ui.set_width(card_w);
-        ui.allocate_ui_with_layout(
-            vec2(card_w, ui.spacing().interact_size.y),
-            egui::Layout::right_to_left(egui::Align::Center),
-            |ui| {
-                let selected = *current == Theme::Custom;
-                if selected {
-                    let accent = ui.visuals().selection.bg_fill;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("ユーザーテーマ").size(15.5));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if *current == Theme::Custom {
+                    let fill = sweet_ui::accent_button_fill(ui.visuals().selection.bg_fill);
                     egui::Frame::new()
-                        .fill(accent)
+                        .fill(fill)
                         .corner_radius(CornerRadius::same(10))
                         .inner_margin(egui::Margin::symmetric(8, 2))
                         .show(ui, |ui| {
@@ -86,7 +84,7 @@ pub fn ui(
                                 RichText::new("使用中")
                                     .size(11.5)
                                     .strong()
-                                    .color(sweet_ui::contrasting_ink(accent)),
+                                    .color(Color32::WHITE),
                             );
                         });
                 } else if ui
@@ -96,18 +94,8 @@ pub fn ui(
                     *current = Theme::Custom;
                     change.theme_selected = true;
                 }
-                ui.add_space(12.0);
-                let title_w = ui.available_width().max(0.0);
-                ui.allocate_ui_with_layout(
-                    vec2(title_w, 0.0),
-                    egui::Layout::top_down(egui::Align::LEFT),
-                    |ui| {
-                        ui.set_max_width(title_w);
-                        ui.label(RichText::new("ユーザーテーマ").size(15.5));
-                    },
-                );
-            },
-        );
+            });
+        });
         ui.label(
             RichText::new(
                 "既存テーマとは別に、色や背景の透過度を自由に設定して保存できます。",
