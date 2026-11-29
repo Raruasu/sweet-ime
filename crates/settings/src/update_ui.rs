@@ -108,6 +108,19 @@ pub fn section(ui: &mut egui::Ui, u: &mut Updater, auto: &mut bool) -> bool {
     const DESC: &str = "設定アプリを開いたときと、fcitx5 が起動したとき(1 日 1 回まで)に GitHub で新しいバージョンを確認し、デスクトップに通知します。";
     let mut changed = false;
     card(ui, "アップデートを自動で確認", DESC, |ui| changed = toggle(ui, auto).changed());
+    card(
+        ui,
+        "ベータ版も受け取る",
+        "正式版より前に公開するベータ版(プレリリース)も、アップデートとして知らせます。ベータ版には不具合が残っていることがあります。",
+        |ui| {
+            if toggle(ui, &mut u.beta).changed() {
+                let mut m = crate::update::Remembered::load();
+                m.beta = Some(u.beta);
+                m.save();
+                u.check(ui.ctx());
+            }
+        },
+    );
     card_frame(ui).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
@@ -169,7 +182,7 @@ pub fn check_at_sign_in() -> eframe::Result<()> {
     if !m.due() {
         return Ok(());
     }
-    let Ok(r) = update::fetch_latest() else { return Ok(()) };
+    let Ok(r) = update::fetch_latest(m.beta()) else { return Ok(()) };
     m.checked();
     if !update::is_newer(&r.version, &current()) || r.version == m.skip {
         return Ok(());
@@ -368,7 +381,7 @@ pub fn debug_section(ui: &mut egui::Ui, d: &mut NotifyDebug) {
             }
             if ui.add_enabled(idle, egui::Button::new("更新の予行演習")).clicked() {
                 d.run(ui.ctx(), "最新版をダウンロードしています…", || {
-                    let release = match update::fetch_latest() {
+                    let release = match update::fetch_latest(Remembered::load().beta()) {
                         Ok(release) => release,
                         Err(e) => return format!("✗ {e}"),
                     };

@@ -747,6 +747,12 @@ public final class SettingsActivity extends Activity {
                     Updater.schedule(this);
                     if (on) askNotifications();
                 }));
+        c.addView(toggle("ベータ版も受け取る",
+                "正式版より前に公開するベータ版(プレリリース)も、アップデートとして知らせます。ベータ版には不具合が残っていることがあります。",
+                Updater.beta(this), on -> {
+                    Prefs.keyboard(this).edit().putBoolean(Updater.BETA, on).apply();
+                    checkUpdate(true);
+                }));
     }
 
     private boolean newer() {
@@ -796,7 +802,7 @@ public final class SettingsActivity extends Activity {
             Updater.Release found = null;
             String error = null;
             try {
-                found = Updater.fetchLatest();
+                found = Updater.fetchLatest(Updater.beta(this));
                 Updater.checked(this);
             } catch (Exception e) {
                 error = Updater.describe(e);

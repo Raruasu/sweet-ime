@@ -4,6 +4,7 @@
 //! Requests go through `curl`, which ships with Windows 10 and later and is
 //! on the PATH of the Linux package.
 
+use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -62,13 +63,54 @@ fn parse_version(v: &str) -> Vec<u64> {
     core.split('.').map(|p| p.parse().unwrap_or(0)).collect()
 }
 
+/// Orders versions by Semantic Versioning precedence: `1.0.0-beta.2` <
+/// `1.0.0-beta.10` < `1.0.0`. Build metadata after `+` is ignored.
+fn compare_versions(a: &str, b: &str) -> Ordering {
+    fn split(v: &str) -> (Vec<u64>, Option<&str>) {
+        let v = v.trim().trim_start_matches('v');
+        let v = v.split('+').next().unwrap_or("");
+        match v.split_once('-') {
+            Some((core, pre)) => (parse_version(core), Some(pre)),
+            None => (parse_version(v), None),
+        }
+    }
+    let ((mut x, pa), (mut y, pb)) = (split(a), split(b));
+    let n = x.len().max(y.len());
+    x.resize(n, 0);
+    y.resize(n, 0);
+    x.cmp(&y).then_with(|| match (pa, pb) {
+        (None, None) => Ordering::Equal,
+        (None, Some(_)) => Ordering::Greater,
+        (Some(_), None) => Ordering::Less,
+        (Some(p), Some(q)) => compare_prerelease(p, q),
+    })
+}
+
+/// Dot-separated identifiers: numbers compare numerically and sort before
+/// words, and a longer list wins when one is a prefix of the other.
+fn compare_prerelease(a: &str, b: &str) -> Ordering {
+    let (mut ia, mut ib) = (a.split('.'), b.split('.'));
+    loop {
+        let order = match (ia.next(), ib.next()) {
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(x), Some(y)) => match (x.parse::<u64>(), y.parse::<u64>()) {
+                (Ok(m), Ok(n)) => m.cmp(&n),
+                (Ok(_), Err(_)) => Ordering::Less,
+                (Err(_), Ok(_)) => Ordering::Greater,
+                (Err(_), Err(_)) => x.cmp(y),
+            },
+        };
+        if order != Ordering::Equal {
+            return order;
+        }
+    }
+}
+
 /// Whether `latest` is a newer version than `current`.
 pub fn is_newer(latest: &str, current: &str) -> bool {
-    let (mut a, mut b) = (parse_version(latest), parse_version(current));
-    let n = a.len().max(b.len());
-    a.resize(n, 0);
-    b.resize(n, 0);
-    a > b || (a == b && !is_prerelease(latest) && is_prerelease(current))
+    compare_versions(latest, current) == Ordering::Greater
 }
 
 fn is_prerelease(version: &str) -> bool {
@@ -103,6 +145,31 @@ fn run(c: &mut std::process::Command) -> Result<Vec<u8>, String> {
 /// Parses the `releases/latest` API response.
 fn parse_release(json: &[u8]) -> Result<Release, String> {
     let v: serde_json::Value = serde_json::from_slice(json).map_err(|e| format!("応答を読めません: {e}"))?;
+    release_from(&v)
+}
+
+/// The newest published release in a `releases` API response, preferring one
+/// with the installer of this platform. Pre-releases count.
+fn newest_release(json: &[u8]) -> Result<Release, String> {
+    let v: serde_json::Value = serde_json::from_slice(json).map_err(|e| format!("応答を読めません: {e}"))?;
+    let releases: Vec<Release> = v
+        .as_array()
+        .ok_or("応答にリリースの一覧がありません")?
+        .iter()
+        .filter(|r| !r["draft"].as_bool().unwrap_or(false))
+        .filter_map(|r| release_from(r).ok())
+        .collect();
+    let newest = |with_installer: bool| {
+        releases
+            .iter()
+            .filter(|r| !with_installer || r.installer.is_some())
+            .max_by(|a, b| compare_versions(&a.version, &b.version))
+            .cloned()
+    };
+    newest(true).or_else(|| newest(false)).ok_or_else(|| "リリースがありません".into())
+}
+
+fn release_from(v: &serde_json::Value) -> Result<Release, String> {
     let tag = v["tag_name"].as_str().ok_or("応答にバージョンがありません")?;
     let name = installer();
     let expected_url = format!("https://github.com/{REPO}/releases/download/{tag}/{name}");
@@ -125,10 +192,18 @@ fn parse_release(json: &[u8]) -> Result<Release, String> {
     })
 }
 
-/// Fetches the latest (non-pre-release) release.
-pub fn fetch_latest() -> Result<Release, String> {
-    let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
-    let body = run(curl().args([
+/// Fetches the latest release: the latest one that is not a pre-release, or
+/// with `beta` the newest of all.
+pub fn fetch_latest(beta: bool) -> Result<Release, String> {
+    if beta {
+        newest_release(&get(&format!("https://api.github.com/repos/{REPO}/releases?per_page=30"))?)
+    } else {
+        parse_release(&get(&format!("https://api.github.com/repos/{REPO}/releases/latest"))?)
+    }
+}
+
+fn get(url: &str) -> Result<Vec<u8>, String> {
+    run(curl().args([
         "-q",
         "-fsSL",
         "--proto",
@@ -141,9 +216,8 @@ pub fn fetch_latest() -> Result<Release, String> {
         "Accept: application/vnd.github+json",
         "-H",
         "User-Agent: sweet-ime-updater",
-        &url,
-    ]))?;
-    parse_release(&body)
+        url,
+    ]))
 }
 
 fn sha256_file(path: &Path) -> std::io::Result<String> {
@@ -513,6 +587,8 @@ fn state_file() -> Option<PathBuf> {
 pub struct Remembered {
     pub last_check: u64,
     pub skip: String,
+    /// Whether to offer pre-releases, when the user chose.
+    pub beta: Option<bool>,
 }
 
 fn now() -> u64 {
@@ -527,6 +603,7 @@ impl Remembered {
             match line.split_once('=').map(|(k, v)| (k.trim(), v.trim())) {
                 Some(("last_check", v)) => r.last_check = v.parse().unwrap_or(0),
                 Some(("skip", v)) => r.skip = v.to_string(),
+                Some(("beta", v)) => r.beta = v.parse().ok(),
                 _ => {}
             }
         }
@@ -538,7 +615,11 @@ impl Remembered {
             if let Some(d) = p.parent() {
                 let _ = std::fs::create_dir_all(d);
             }
-            let _ = std::fs::write(p, format!("last_check = {}\nskip = {}\n", self.last_check, self.skip));
+            let mut text = format!("last_check = {}\nskip = {}\n", self.last_check, self.skip);
+            if let Some(beta) = self.beta {
+                text.push_str(&format!("beta = {beta}\n"));
+            }
+            let _ = std::fs::write(p, text);
         }
     }
 
@@ -546,6 +627,12 @@ impl Remembered {
     #[cfg(not(target_os = "macos"))]
     pub fn due(&self) -> bool {
         now().saturating_sub(self.last_check) >= Duration::from_secs(20 * 3600).as_secs()
+    }
+
+    /// Whether to offer pre-releases: by default only to a pre-release build,
+    /// so a beta updates to the next beta and a release stays on releases.
+    pub fn beta(&self) -> bool {
+        self.beta.unwrap_or_else(is_prerelease_build)
     }
 
     pub fn checked(&mut self) {
@@ -580,19 +667,21 @@ enum Event {
 
 pub struct Updater {
     pub state: State,
+    /// Whether checks include pre-releases (see [`Remembered::beta`]).
+    pub beta: bool,
     rx: Option<Receiver<Event>>,
     download_path: Option<(PathBuf, u64)>,
 }
 
 impl Updater {
     pub fn new() -> Self {
-        Self { state: State::Idle, rx: None, download_path: None }
+        Self { state: State::Idle, beta: Remembered::load().beta(), rx: None, download_path: None }
     }
 
     /// Starts with a known release (from a check done before the window opened).
     #[cfg(not(target_os = "macos"))]
     pub fn with_release(r: Release) -> Self {
-        Self { state: State::Available(r), rx: None, download_path: None }
+        Self { state: State::Available(r), beta: Remembered::load().beta(), rx: None, download_path: None }
     }
 
     pub fn busy(&self) -> bool {
@@ -605,8 +694,9 @@ impl Updater {
         }
         let (tx, rx) = channel();
         let ctx = ctx.clone();
+        let beta = self.beta;
         std::thread::spawn(move || {
-            let _ = tx.send(Event::Checked(fetch_latest()));
+            let _ = tx.send(Event::Checked(fetch_latest(beta)));
             ctx.request_repaint();
         });
         self.rx = Some(rx);
@@ -696,6 +786,39 @@ mod tests {
         assert!(!is_newer("0.1.2-rc1", "0.1.2"));
         assert!(is_newer("0.5.0", "0.5.0-alpha.1"));
         assert!(!is_newer("0.5.0+build-info", "0.5.0"));
+        assert!(is_newer("1.0.0-beta.5", "1.0.0-beta.4"));
+        assert!(is_newer("1.0.0-beta.10", "1.0.0-beta.9"));
+        assert!(!is_newer("1.0.0-beta.4", "1.0.0-beta.5"));
+        assert!(is_newer("1.0.0-beta.1", "1.0.0-alpha.3"));
+        assert!(is_newer("1.0.0-beta.1", "1.0.0-beta"));
+        assert!(is_newer("1.0.0-rc.1", "1.0.0-beta.11"));
+        assert!(is_newer("1.0.1-beta.1", "1.0.0"));
+        assert!(!is_newer("1.0.0-beta.6", "1.0.0"));
+    }
+
+    #[test]
+    fn picks_the_newest_release_with_an_installer() {
+        let release = |tag: &str, draft: bool, with_installer: bool| {
+            let assets = if with_installer {
+                let name = installer();
+                format!(
+                    r#"[{{"name": "{name}", "size": 1, "browser_download_url": "https://github.com/{REPO}/releases/download/{tag}/{name}"}}]"#
+                )
+            } else {
+                "[]".to_string()
+            };
+            format!(r#"{{"tag_name": "{tag}", "draft": {draft}, "assets": {assets}}}"#)
+        };
+        let json = format!(
+            "[{}, {}, {}, {}]",
+            release("v1.0.0-beta.10", true, true),
+            release("v1.0.0-beta.9", false, false),
+            release("v1.0.0-beta.8", false, true),
+            release("v0.9.0", false, true),
+        );
+        assert_eq!(newest_release(json.as_bytes()).unwrap().version, "1.0.0-beta.8");
+        let json = format!("[{}]", release("v1.0.0-beta.9", false, false));
+        assert_eq!(newest_release(json.as_bytes()).unwrap().version, "1.0.0-beta.9");
     }
 
     #[test]
@@ -722,18 +845,28 @@ mod tests {
     #[test]
     #[ignore]
     fn fetches_latest_release() {
-        let r = fetch_latest().unwrap();
+        let r = fetch_latest(false).unwrap();
         assert!(!parse_version(&r.version).is_empty());
         let a = r.installer.expect("installer asset");
         assert!(a.size > 1_000_000);
         assert_eq!(a.sha256.as_ref().map(String::len), Some(64));
     }
 
+    /// Talks to GitHub: `cargo test -p sweet-settings -- --ignored`.
+    #[test]
+    #[ignore]
+    fn fetches_newest_release_with_betas() {
+        let newest = fetch_latest(true).unwrap();
+        let latest = fetch_latest(false).unwrap();
+        assert!(!is_newer(&latest.version, &newest.version));
+        assert!(newest.installer.is_some());
+    }
+
     /// Downloads the current installer (about 30 MB) and checks its hash.
     #[test]
     #[ignore]
     fn downloads_and_verifies_installer() {
-        let a = fetch_latest().unwrap().installer.unwrap();
+        let a = fetch_latest(false).unwrap().installer.unwrap();
         let dest = std::env::temp_dir().join(format!("sweet-update-test-{}", installer()));
         download(&a, &dest).unwrap();
         let _ = std::fs::remove_file(&dest);
