@@ -212,3 +212,5 @@ OK:	てすといいい		Conversion Expected	テストいいい
 OK:	せんもんいにそうだん		Conversion Expected	専門医に相談
 OK:	よみやすいじをかいてください		Conversion Expected	読みやすい字を書いてください
 OK:	おんどをさげる		Conversion Expected	温度を下げる
+OK:	しんせいをだす		Conversion Expected	申請を出す
+OK:	やくしょにしんせいをだした		Conversion Expected	役所に申請を出した
