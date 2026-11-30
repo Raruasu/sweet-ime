@@ -4,6 +4,8 @@
 
 バグ報告、変換例の提供、ドキュメントの改善、コードの変更を歓迎します。
 
+このプロジェクトに参加するすべての人は、[行動規範](CODE_OF_CONDUCT.ja.md)に従ってください。
+
 ## Issue を作る
 
 [Issue 一覧](https://github.com/frost-1256/sweet-ime/issues)で同じ報告がないか確認し、[内容に合うテンプレート](https://github.com/frost-1256/sweet-ime/issues/new/choose)を選んでください。
