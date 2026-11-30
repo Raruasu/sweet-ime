@@ -273,11 +273,16 @@ impl TextService_Impl {
             crate::debug_log!("mode badge: state busy");
             return;
         };
-        if st.indicator.is_none() {
-            st.indicator = ModeIndicator::new().inspect_err(|e| crate::debug_log!("mode badge: window {e}")).ok();
+        // Create the badge for this owner, as immersive hosts only show
+        // windows owned from creation.
+        if st.indicator.as_ref().is_none_or(|i| i.owner() != owner) {
+            st.indicator = None;
+            st.indicator = ModeIndicator::new(owner)
+                .inspect_err(|e| crate::debug_log!("mode badge: window {e}"))
+                .ok();
         }
         if let Some(i) = &st.indicator {
-            i.show(text, caret, owner);
+            i.show(text, caret);
         }
     }
 
@@ -579,7 +584,18 @@ fn make_window(
     owner: Option<HWND>,
     bitmap_popup: bool,
 ) -> Option<CandidateWindow> {
-    let w = CandidateWindow::new(owner, bitmap_popup).ok()?;
+    let w = CandidateWindow::new(owner, bitmap_popup)
+        .inspect_err(|e| {
+            crate::debug_log!(
+                "candidate window: create failed (bitmap {bitmap_popup}, owner {}): {e}",
+                crate::window_text(owner)
+            )
+        })
+        .ok()?;
+    crate::debug_log!(
+        "candidate window: created (bitmap {bitmap_popup}, owner {})",
+        crate::window_text(owner)
+    );
     w.warm_up();
     let t = this.clone();
     w.set_on_click(move |i| t.on_candidate_click(i));

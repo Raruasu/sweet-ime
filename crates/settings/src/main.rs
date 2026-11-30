@@ -173,6 +173,10 @@ impl App {
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         sweet_ui::setup(&cc.egui_ctx);
         paths::unprotect_user_files();
+        #[cfg(windows)]
+        if let Err(error) = paths::sync_app_container_settings() {
+            eprintln!("AppContainer settings: {error}");
+        }
         let history = paths::user_history();
         let opts = paths::load_options();
         let user_theme = paths::load_user_theme();
@@ -711,13 +715,36 @@ impl App {
     }
 }
 
+/// Creates the diagnostic log folder and lets app containers (UWP apps such
+/// as Sticky Notes) write to it. They cannot reach the rest of the data
+/// folder, and the files they create there inherit this permission.
+#[cfg(windows)]
+fn prepare_debug_dir(dir: &std::path::Path) -> std::io::Result<()> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    std::fs::create_dir_all(dir)?;
+    // S-1-15-2-1 is ALL APPLICATION PACKAGES; M grants modify.
+    let status = std::process::Command::new("icacls")
+        .arg(dir)
+        .args(["/grant", "*S-1-15-2-1:(OI)(CI)M", "/Q"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .status()?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(std::io::Error::other(format!("icacls failed: {status}")))
+    }
+}
+
 /// The switch for the text service's diagnostic log, which records where
 /// the candidate window is placed in each app (never the typed text).
 #[cfg(windows)]
 fn diagnostic_log_card(ui: &mut egui::Ui) {
-    let (Some(flag), Some(log)) = (paths::tsf_debug_flag(), paths::tsf_debug_log()) else {
+    let Some(dir) = paths::tsf_debug_dir() else {
         return;
     };
+    let flag = dir.join(paths::TSF_DEBUG_FLAG);
+    let log = dir.join(paths::TSF_DEBUG_LOG);
     let mut on = flag.exists();
     card(
         ui,
@@ -726,9 +753,7 @@ fn diagnostic_log_card(ui: &mut egui::Ui) {
         |ui| {
             if toggle(ui, &mut on).changed() {
                 let result = if on {
-                    flag.parent()
-                        .map_or(Ok(()), std::fs::create_dir_all)
-                        .and_then(|_| std::fs::write(&flag, b""))
+                    prepare_debug_dir(&dir).and_then(|_| std::fs::write(&flag, b""))
                 } else {
                     std::fs::remove_file(&flag)
                 };
@@ -741,24 +766,27 @@ fn diagnostic_log_card(ui: &mut egui::Ui) {
     if log.exists() {
         ui.horizontal(|ui| {
             ui.label(RichText::new(log.to_string_lossy()).small().weak());
-            if ui.button("フォルダーを開く").clicked()
-                && let Some(dir) = log.parent()
-            {
-                open_folder(dir);
+            if ui.button("フォルダーを開く").clicked() {
+                open_folder(&dir);
             }
         });
     }
 }
 
 impl App {
-fn about_page(&mut self, ui: &mut egui::Ui) {
-    card(ui, "Sweet IME", concat!("バージョン ", env!("CARGO_PKG_VERSION")), |_| {});
-    if update_ui::section(ui, &mut self.updater, &mut self.opts.update_check) {
-        self.save();
-    }
-    #[cfg(not(any(windows, target_os = "macos")))]
-    update_ui::debug_section(ui, &mut self.notify_debug);
-    card_frame(ui).show(ui, |ui| {
+    fn about_page(&mut self, ui: &mut egui::Ui) {
+        card(
+            ui,
+            "Sweet IME",
+            concat!("バージョン ", env!("CARGO_PKG_VERSION")),
+            |_| {},
+        );
+        if update_ui::section(ui, &mut self.updater, &mut self.opts.update_check) {
+            self.save();
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
+        update_ui::debug_section(ui, &mut self.notify_debug);
+        card_frame(ui).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.label(RichText::new("ライセンス").size(15.5));
         // Set like the notes on other cards.
@@ -782,15 +810,15 @@ fn about_page(&mut self, ui: &mut egui::Ui) {
             }
         }
     });
-    #[cfg(windows)]
-    diagnostic_log_card(ui);
-    if let Some(dir) = paths::config_dir() {
-        card(ui, "設定フォルダー", &dir.to_string_lossy(), |ui| {
-            if ui.button("開く").clicked() {
-                let _ = std::fs::create_dir_all(&dir);
-                open_folder(&dir);
-            }
-        });
+        #[cfg(windows)]
+        diagnostic_log_card(ui);
+        if let Some(dir) = paths::config_dir() {
+            card(ui, "設定フォルダー", &dir.to_string_lossy(), |ui| {
+                if ui.button("開く").clicked() {
+                    let _ = std::fs::create_dir_all(&dir);
+                    open_folder(&dir);
+                }
+            });
+        }
     }
-}
 }

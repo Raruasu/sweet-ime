@@ -13,7 +13,6 @@ use windows::Win32::Graphics::Direct2D::Common::D2D1_BORDER_MODE_HARD;
 use windows::Win32::Graphics::Direct2D::{
     CLSID_D2D1GaussianBlur, D2D1_GAUSSIANBLUR_OPTIMIZATION_BALANCED,
 };
-use windows::Win32::Graphics::Dwm::{DWMWA_USE_HOSTBACKDROPBRUSH, DwmSetWindowAttribute};
 use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop;
 use windows::Win32::System::WinRT::Graphics::Direct2D::{
     GRAPHICS_EFFECT_PROPERTY_MAPPING, IGraphicsEffectD2D1Interop, IGraphicsEffectD2D1Interop_Impl,
@@ -126,18 +125,12 @@ pub(super) struct BlurComposition {
 }
 
 pub(super) fn custom_blur(hwnd: HWND, deviation: f32) -> Result<BlurComposition> {
-    let enabled = 1i32;
-    unsafe {
-        DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_USE_HOSTBACKDROPBRUSH,
-            (&raw const enabled).cast(),
-            4,
-        )?;
-    }
-    let compositor = Compositor::new()?;
+    // CreateBackdropBrush does not require DWMWA_USE_HOSTBACKDROPBRUSH.
+    let compositor = Compositor::new()
+        .inspect_err(|error| crate::debug_log!("acrylic: create compositor: {error}"))?;
     let desktop: ICompositorDesktopInterop = compositor.cast()?;
-    let target = unsafe { desktop.CreateDesktopWindowTarget(hwnd, false)? };
+    let target = unsafe { desktop.CreateDesktopWindowTarget(hwnd, false) }
+        .inspect_err(|error| crate::debug_log!("acrylic: create desktop window target: {error}"))?;
     let parameter = HSTRING::from("Backdrop");
     let effect: IGraphicsEffect = GaussianBlur {
         name: RefCell::new(HSTRING::new()),

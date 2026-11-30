@@ -488,9 +488,12 @@ fn main() -> Result<()> {
     let dll = std::env::args().nth(1).unwrap_or_else(|| {
         concat!(env!("CARGO_MANIFEST_DIR"), "\\..\\..\\target\\release\\sweet_tsf_core.dll").to_string()
     });
-    // Keep learning history out of the real profile.
+    // Keep learning history and the AppContainer settings copy out of the real profile.
     let appdata = std::env::temp_dir().join(format!("sweet-ime-harness-{}", std::process::id()));
-    unsafe { std::env::set_var("APPDATA", &appdata) };
+    unsafe {
+        std::env::set_var("APPDATA", &appdata);
+        std::env::set_var("LOCALAPPDATA", &appdata);
+    }
     // Optional appearance for screenshots.
     let mut options = sweet_engine::Options::default();
     if let Ok(theme) = std::env::var("SWEET_HARNESS_THEME") {

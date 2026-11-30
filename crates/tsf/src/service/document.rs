@@ -455,25 +455,42 @@ fn range_bounds(
             return None;
         }
         // Ignore bogus coordinates from hosts that have not laid out the text.
-        if let Some(w) = owner {
-            let mut wr = RECT::default();
-            if windows::Win32::UI::WindowsAndMessaging::GetWindowRect(w, &mut wr).is_ok()
-                && (rc.left < wr.left - 8
-                    || rc.left > wr.right + 8
-                    || rc.bottom < wr.top - 8
-                    || rc.top > wr.bottom + 8)
-            {
-                crate::debug_log!(
-                    "caret: GetTextExt rect {} is outside the view window {} {}",
-                    crate::rect_text(rc),
-                    crate::rect_text(wr),
-                    crate::window_text(Some(w))
-                );
-                return None;
-            }
+        if let Some((w, wr)) = owner.and_then(view_bounds)
+            && (rc.left < wr.left - 8
+                || rc.left > wr.right + 8
+                || rc.bottom < wr.top - 8
+                || rc.top > wr.bottom + 8)
+        {
+            crate::debug_log!(
+                "caret: GetTextExt rect {} is outside the view window {} {}",
+                crate::rect_text(rc),
+                crate::rect_text(wr),
+                crate::window_text(Some(w))
+            );
+            return None;
         }
         Some(rc)
     }
+}
+
+/// The screen rectangle that text in the view window `w` should fall in,
+/// and the window it belongs to. UWP apps such as Sticky Notes report an
+/// empty input-site window, so the top-level window is used instead; with
+/// no usable rectangle, nothing is checked.
+fn view_bounds(w: HWND) -> Option<(HWND, RECT)> {
+    use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, GetWindowRect};
+    let usable = |w: HWND| {
+        let mut wr = RECT::default();
+        unsafe { GetWindowRect(w, &mut wr) }
+            .is_ok()
+            .then_some(wr)
+            .filter(|wr| wr.right > wr.left && wr.bottom > wr.top)
+            .map(|wr| (w, wr))
+    };
+    usable(w).or_else(|| {
+        let root = unsafe { GetAncestor(w, GA_ROOT) };
+        (!root.is_invalid() && root != w).then_some(root).and_then(usable)
+    })
 }
 
 /// The Win32 caret of this thread (apps without TSF text ranges).

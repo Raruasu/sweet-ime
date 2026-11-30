@@ -12,7 +12,8 @@ use std::time::Instant;
 use sweet_engine::theme::{AcrylicBlur, Rgb};
 use sweet_engine::{CandidateList, ListKind};
 use windows::Win32::Foundation::{
-    COLORREF, E_FAIL, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM,
+    COLORREF, E_FAIL, ERROR_SUCCESS, GetLastError, HWND, LPARAM, LRESULT, POINT, RECT, SIZE,
+    SetLastError, WPARAM,
 };
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_IGNORE, D2D1_ALPHA_MODE_PREMULTIPLIED,
@@ -586,7 +587,10 @@ fn create_backdrop(owner: Option<HWND>, dark: bool, blur: AcrylicBlur) -> Result
             None,
             Some(crate::dll_instance()),
             None,
-        )?;
+        )
+        .inspect_err(|error| {
+            crate::debug_log!("acrylic: create backdrop window for {}: {error}", crate::window_text(owner));
+        })?;
         let margins = MARGINS {
             cxLeftWidth: -1,
             cxRightWidth: -1,
@@ -612,7 +616,8 @@ fn create_backdrop(owner: Option<HWND>, dark: bool, blur: AcrylicBlur) -> Result
             appearance: (dark, blur),
             composition: None,
         };
-        DwmExtendFrameIntoClientArea(hwnd, &margins)?;
+        DwmExtendFrameIntoClientArea(hwnd, &margins)
+            .inspect_err(|error| crate::debug_log!("acrylic: extend window frame: {error}"))?;
         let deviation = match blur {
             AcrylicBlur::Fine => 4.0,
             AcrylicBlur::Standard => 24.0,
@@ -661,22 +666,57 @@ impl CandidateWindow {
     /// window would end up behind the host's UI.
     pub fn new(owner: Option<HWND>, bitmap_popup: bool) -> Result<Self> {
         register_class();
-        let owner = owner.map(root_owner);
+        // UWP apps such as Sticky Notes run in an app container, where the
+        // top-level window of the text may belong to another process and
+        // cannot own our window (access denied). Fall back to the text's own
+        // window, then to no owner.
+        let mut owners = vec![];
+        if let Some(owner) = owner {
+            owners.push(Some(root_owner(owner)));
+            owners.push(Some(owner));
+        }
+        owners.push(None);
+        owners.dedup();
+        let mut created = None;
+        let mut error = None;
+        for candidate in owners {
+            match unsafe {
+                CreateWindowExW(
+                    WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
+                    CLASS_NAME,
+                    PCWSTR::null(),
+                    WS_POPUP,
+                    0,
+                    0,
+                    1,
+                    1,
+                    candidate,
+                    None,
+                    Some(crate::dll_instance()),
+                    None,
+                )
+            } {
+                Ok(hwnd) => {
+                    crate::debug_log!(
+                        "candidate window: CreateWindowExW with owner {}",
+                        crate::window_text(candidate)
+                    );
+                    created = Some((hwnd, candidate));
+                    break;
+                }
+                Err(e) => {
+                    crate::debug_log!(
+                        "candidate window: CreateWindowExW with owner {} failed: {e}",
+                        crate::window_text(candidate)
+                    );
+                    error = Some(e);
+                }
+            }
+        }
+        let Some((hwnd, owner)) = created else {
+            return Err(error.unwrap_or_else(windows_core::Error::from_thread));
+        };
         unsafe {
-            let hwnd = CreateWindowExW(
-                WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
-                CLASS_NAME,
-                PCWSTR::null(),
-                WS_POPUP,
-                0,
-                0,
-                1,
-                1,
-                owner,
-                None,
-                Some(crate::dll_instance()),
-                None,
-            )?;
             let pref = DWMWCP_ROUND;
             let _ = DwmSetWindowAttribute(
                 hwnd,
@@ -751,18 +791,30 @@ impl CandidateWindow {
     /// Changes the owner window (e.g. focus moved to another window of the
     /// same thread).
     pub fn set_owner(&self, owner: HWND) {
-        let owner = root_owner(owner);
-        if self.owner.get() != owner.0 as isize {
-            self.owner.set(owner.0 as isize);
-            with_state(self.hwnd, |st| st.placement = None);
+        let root = root_owner(owner);
+        let current = self.owner.get();
+        if current == root.0 as isize || current == owner.0 as isize {
+            return;
+        }
+        for candidate in [root, owner] {
             unsafe {
-                SetWindowLongPtrW(self.hwnd, GWLP_HWNDPARENT, owner.0 as _);
-                if let Some(backdrop) =
-                    with_state(self.hwnd, |st| st.backdrop.as_ref().map(|b| b.hwnd)).flatten()
-                {
-                    SetWindowLongPtrW(backdrop, GWLP_HWNDPARENT, owner.0 as _);
+                SetLastError(ERROR_SUCCESS);
+                let previous = SetWindowLongPtrW(self.hwnd, GWLP_HWNDPARENT, candidate.0 as _);
+                if previous == 0 && GetLastError() != ERROR_SUCCESS {
+                    if candidate == owner {
+                        return;
+                    }
+                    continue;
                 }
             }
+            self.owner.set(candidate.0 as isize);
+            with_state(self.hwnd, |st| st.placement = None);
+            if let Some(backdrop) =
+                with_state(self.hwnd, |st| st.backdrop.as_ref().map(|b| b.hwnd)).flatten()
+            {
+                unsafe { SetWindowLongPtrW(backdrop, GWLP_HWNDPARENT, candidate.0 as _) };
+            }
+            return;
         }
     }
 
@@ -953,6 +1005,7 @@ impl CandidateWindow {
             (rect, was_visible, fade, st.bitmap_popup, st.pal)
         });
         let Some(((x, y, w, h), was_visible, fade, bitmap_popup, pal)) = geom else {
+            crate::debug_log!("candidate window: no state for {:#x}", hwnd.0 as usize);
             return;
         };
         if !was_visible

@@ -149,14 +149,7 @@ pub(crate) type SettingsStamp = [Option<std::time::SystemTime>; 6];
 /// Modification times of the settings files; a change means the settings
 /// app saved something and the service should reload.
 pub(crate) fn settings_stamp() -> SettingsStamp {
-    [
-        sweet_engine::paths::modified(sweet_engine::paths::config_file()),
-        sweet_engine::paths::modified(sweet_engine::paths::keymap_file()),
-        sweet_engine::paths::modified(sweet_engine::paths::apps_file()),
-        sweet_engine::paths::modified(sweet_engine::paths::candidate_font_file()),
-        sweet_engine::paths::modified(sweet_engine::paths::user_theme_file()),
-        sweet_engine::paths::modified(sweet_engine::paths::romaji_table_file()),
-    ]
+    sweet_engine::paths::windows_settings_stamp()
 }
 
 /// This application's mode from the per-application settings (the text
@@ -283,10 +276,21 @@ extern "system" fn SweetCoreBusy() -> BOOL {
     BOOL(BUSY.with(|b| b.get()) as i32)
 }
 
-/// Whether to write debug logs: `SWEET_IME_DEBUG` is set, or the file
-/// `%LOCALAPPDATA%\SweetIME\tsf-debug` exists. The settings app creates and
-/// removes the file with its diagnostic log switch, so running apps look for
-/// it again every few seconds.
+/// The diagnostic log folder that holds the switch file, if the log is on.
+/// Apps in an app container see their own folder as `%LOCALAPPDATA%`, so
+/// the folder under the user profile is tried as well.
+fn debug_log_dir() -> Option<std::path::PathBuf> {
+    use sweet_engine::paths;
+    [paths::tsf_debug_dir(), paths::tsf_debug_dir_from_profile()]
+        .into_iter()
+        .flatten()
+        .find(|dir| dir.join(paths::TSF_DEBUG_FLAG).exists())
+}
+
+/// Whether to write debug logs: `SWEET_IME_DEBUG` is set, or the switch file
+/// `%LOCALAPPDATA%\SweetIME\logs\tsf-debug` exists. The settings app creates
+/// and removes the file with its diagnostic log switch, so running apps look
+/// for it again every few seconds.
 pub(crate) fn debug_enabled() -> bool {
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::time::{Duration, Instant};
@@ -300,8 +304,7 @@ pub(crate) fn debug_enabled() -> bool {
     let now = START.get_or_init(Instant::now).elapsed().as_millis() as u64;
     if now >= NEXT_CHECK_MS.load(Ordering::Relaxed) {
         NEXT_CHECK_MS.store(now + CHECK_EVERY.as_millis() as u64, Ordering::Relaxed);
-        let on = sweet_engine::paths::tsf_debug_flag().is_some_and(|f| f.exists());
-        FLAG.store(on, Ordering::Relaxed);
+        FLAG.store(debug_log_dir().is_some(), Ordering::Relaxed);
     }
     FLAG.load(Ordering::Relaxed)
 }
@@ -325,8 +328,10 @@ pub(crate) fn debug_write(message: std::fmt::Arguments) {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0.0, |d| d.as_secs_f64());
-    let line = format!("[sweet-ime] {secs:.3} {process} {message}
-");
+    let line = format!(
+        "[sweet-ime] {secs:.3} {process} {message}
+"
+    );
     eprint!("{line}");
     let w: Vec<u16> = line.encode_utf16().chain(Some(0)).collect();
     unsafe {
@@ -334,7 +339,7 @@ pub(crate) fn debug_write(message: std::fmt::Arguments) {
             w.as_ptr(),
         ))
     };
-    let Some(path) = sweet_engine::paths::tsf_debug_log() else {
+    let Some(path) = debug_log_dir().map(|d| d.join(sweet_engine::paths::TSF_DEBUG_LOG)) else {
         return;
     };
     let _guard = FILE.lock().unwrap_or_else(|e| e.into_inner());
@@ -342,10 +347,11 @@ pub(crate) fn debug_write(message: std::fmt::Arguments) {
     if std::fs::metadata(&path).is_ok_and(|m| m.len() > DEBUG_LOG_MAX_BYTES) {
         let _ = std::fs::remove_file(&path);
     }
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+    {
         let _ = f.write_all(line.as_bytes());
     }
 }

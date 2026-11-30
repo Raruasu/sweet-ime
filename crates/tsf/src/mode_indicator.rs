@@ -19,8 +19,8 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_HWNDPARENT, HWND_TOPMOST, KillTimer, MA_NOACTIVATE,
-    RegisterClassExW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SetTimer, SetWindowLongPtrW, SetWindowPos,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_TOPMOST, KillTimer, MA_NOACTIVATE,
+    RegisterClassExW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SetTimer, SetWindowPos,
     ShowWindow, ULW_ALPHA, UpdateLayeredWindow, WM_MOUSEACTIVATE, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED,
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
@@ -44,6 +44,8 @@ thread_local! {
 
 pub struct ModeIndicator {
     hwnd: HWND,
+    /// The window the badge was created for, if any.
+    owner: Option<HWND>,
 }
 
 fn register_class() {
@@ -70,11 +72,18 @@ fn blend(alpha: u8) -> BLENDFUNCTION {
 }
 
 impl ModeIndicator {
-    pub fn new() -> Result<Self> {
+    /// Creates the badge owned by `owner`. In immersive hosts such as
+    /// Sticky Notes, only a window owned from the start shows above the
+    /// app; if the owner is refused, the badge is created without one.
+    pub fn new(owner: Option<HWND>) -> Result<Self> {
         register_class();
-        let hwnd = unsafe {
+        let create = |owner: Option<HWND>| unsafe {
             CreateWindowExW(
-                WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT,
+                WS_EX_TOPMOST
+                    | WS_EX_TOOLWINDOW
+                    | WS_EX_NOACTIVATE
+                    | WS_EX_LAYERED
+                    | WS_EX_TRANSPARENT,
                 CLASS_NAME,
                 PCWSTR::null(),
                 WS_POPUP,
@@ -82,23 +91,36 @@ impl ModeIndicator {
                 0,
                 1,
                 1,
-                None,
+                owner,
                 None,
                 Some(crate::dll_instance()),
                 None,
-            )?
+            )
         };
-        Ok(Self { hwnd })
+        let hwnd = match create(owner) {
+            Ok(hwnd) => hwnd,
+            Err(e) if owner.is_some() => {
+                crate::debug_log!(
+                    "mode badge: CreateWindowExW with owner {} failed: {e}",
+                    crate::window_text(owner)
+                );
+                create(None)?
+            }
+            Err(e) => return Err(e),
+        };
+        Ok(Self { hwnd, owner })
+    }
+
+    /// The window the badge was created for.
+    pub fn owner(&self) -> Option<HWND> {
+        self.owner
     }
 
     /// Shows `text` in the badge below `caret` (screen coordinates) for a
     /// moment.
-    pub fn show(&self, text: &str, caret: RECT, owner: Option<HWND>) {
+    pub fn show(&self, text: &str, caret: RECT) {
         let hwnd = self.hwnd;
         unsafe {
-            if let Some(o) = owner {
-                SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, o.0 as _);
-            }
             // Move first so the DPI is the one of the caret's monitor.
             let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), caret.left, caret.bottom, 1, 1, SWP_NOACTIVATE);
             let dpi = GetDpiForWindow(hwnd);
@@ -120,9 +142,11 @@ impl ModeIndicator {
             if y + size > work.bottom {
                 y = caret.top - gap - size;
             }
-            if draw(hwnd, POINT { x, y }, (width, size), scale, text).is_err() {
+            if let Err(e) = draw(hwnd, POINT { x, y }, (width, size), scale, text) {
+                crate::debug_log!("mode badge: draw failed: {e}");
                 return;
             }
+            crate::debug_log!("mode badge: shown at ({x}, {y}) {width}x{size}");
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             let _ = KillTimer(Some(hwnd), TIMER_FADE);
             SetTimer(Some(hwnd), TIMER_HOLD, HOLD_MS, None);

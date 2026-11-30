@@ -40,17 +40,141 @@ pub fn data_dir() -> Option<PathBuf> {
     return xdg_dir("XDG_DATA_HOME", ".local/share");
 }
 
-/// Flag file that turns on the Windows text service's diagnostic log while
-/// it exists. The settings app creates and removes it.
-pub fn tsf_debug_flag() -> Option<PathBuf> {
-    data_dir().map(|d| d.join("tsf-debug"))
+#[cfg(windows)]
+fn in_app_container() -> bool {
+    use std::sync::OnceLock;
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::Security::TOKEN_QUERY;
+    use windows_sys::Win32::Security::{GetTokenInformation, TokenIsAppContainer};
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    static APP_CONTAINER: OnceLock<bool> = OnceLock::new();
+    *APP_CONTAINER.get_or_init(|| {
+        let mut value = 0u32;
+        let mut size = 0;
+        unsafe {
+            let mut token = std::ptr::null_mut();
+            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+                return false;
+            }
+            let ok = GetTokenInformation(
+                token,
+                TokenIsAppContainer,
+                (&mut value as *mut u32).cast(),
+                std::mem::size_of_val(&value) as u32,
+                &mut size,
+            ) != 0;
+            CloseHandle(token);
+            ok && value != 0
+        }
+    })
 }
 
-/// The Windows text service's diagnostic log, written while
-/// [`tsf_debug_flag`] exists.
-pub fn tsf_debug_log() -> Option<PathBuf> {
-    data_dir().map(|d| d.join("tsf-debug.log"))
+fn settings_read_path(name: &str) -> Option<PathBuf> {
+    #[cfg(windows)]
+    if in_app_container() {
+        return Some(
+            PathBuf::from(std::env::var_os("USERPROFILE")?)
+                .join(r"AppData\Local\SweetIME\app-container-settings")
+                .join(name),
+        );
+    }
+    config_dir().map(|dir| dir.join(name))
 }
+
+#[cfg(windows)]
+const SHARED_SETTINGS: [&str; 6] = [
+    "config.txt",
+    "keymap.txt",
+    "apps.txt",
+    "candidate-font.txt",
+    "user_theme.txt",
+    "romaji.tsv",
+];
+
+#[cfg(windows)]
+pub fn windows_settings_stamp() -> [Option<std::time::SystemTime>; 6] {
+    SHARED_SETTINGS.map(|name| modified(settings_read_path(name)))
+}
+
+/// Publishes only the settings read by the Windows text service.
+#[cfg(windows)]
+pub fn sync_app_container_settings() -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind};
+    use std::os::windows::process::CommandExt;
+    use std::sync::Mutex;
+
+    static PREPARED: Mutex<bool> = Mutex::new(false);
+    let mut prepared = PREPARED.lock().unwrap();
+    let source = config_dir().ok_or_else(|| Error::other("no settings directory"))?;
+    let shared = data_dir()
+        .ok_or_else(|| Error::other("no local data directory"))?
+        .join("app-container-settings");
+    if !*prepared || !shared.is_dir() {
+        std::fs::create_dir_all(&shared)?;
+        let status = std::process::Command::new("icacls.exe")
+            .arg(&shared)
+            .args(["/grant:r", "*S-1-15-2-1:(OI)(CI)RX", "/Q"])
+            .creation_flags(0x0800_0000)
+            .status()?;
+        if !status.success() {
+            return Err(Error::other(format!("settings permissions: {status}")));
+        }
+        *prepared = true;
+    }
+
+    for name in SHARED_SETTINGS {
+        let dest = shared.join(name);
+        match std::fs::read(source.join(name)) {
+            Ok(bytes) => {
+                if std::fs::read(&dest).is_ok_and(|existing| existing == bytes) {
+                    continue;
+                }
+                let temp = shared.join(format!("{name}.{}.tmp", std::process::id()));
+                let result =
+                    std::fs::write(&temp, bytes).and_then(|()| std::fs::rename(&temp, &dest));
+                if result.is_err() {
+                    let _ = std::fs::remove_file(&temp);
+                }
+                result?;
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => match std::fs::remove_file(dest) {
+                Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
+                _ => {}
+            },
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+fn settings_saved() -> std::io::Result<()> {
+    #[cfg(windows)]
+    sync_app_container_settings()?;
+    Ok(())
+}
+
+/// Folder of the Windows text service's diagnostic log. The settings app
+/// lets app containers (UWP apps such as Sticky Notes) write to it, since
+/// they cannot reach the rest of the data folder.
+pub fn tsf_debug_dir() -> Option<PathBuf> {
+    data_dir().map(|d| d.join("logs"))
+}
+
+/// The same folder seen from inside an app container, where
+/// `%LOCALAPPDATA%` names the app's own container folder instead.
+#[cfg(windows)]
+pub fn tsf_debug_dir_from_profile() -> Option<PathBuf> {
+    let profile = PathBuf::from(std::env::var_os("USERPROFILE")?);
+    Some(profile.join(r"AppData\Local\SweetIME\logs"))
+}
+
+/// Flag file in [`tsf_debug_dir`] that turns on the diagnostic log while it
+/// exists. The settings app creates and removes it.
+pub const TSF_DEBUG_FLAG: &str = "tsf-debug";
+
+/// The diagnostic log in [`tsf_debug_dir`].
+pub const TSF_DEBUG_LOG: &str = "tsf-debug.log";
 
 /// Settings file (`key = value` lines, see `Options`).
 pub fn config_file() -> Option<PathBuf> {
@@ -63,7 +187,7 @@ pub fn user_theme_file() -> Option<PathBuf> {
 }
 
 pub fn load_user_theme() -> crate::UserTheme {
-    user_theme_file()
+    settings_read_path("user_theme.txt")
         .and_then(|p| std::fs::read_to_string(p).ok())
         .map(|t| crate::UserTheme::parse(&t))
         .unwrap_or_default()
@@ -74,7 +198,8 @@ pub fn save_user_theme(theme: &crate::UserTheme) -> std::io::Result<()> {
     if let Some(d) = p.parent() {
         std::fs::create_dir_all(d)?;
     }
-    std::fs::write(p, theme.to_text())
+    std::fs::write(p, theme.to_text())?;
+    settings_saved()
 }
 
 /// Named user-theme presets (`user_themes.txt`).
@@ -121,7 +246,7 @@ pub fn candidate_font_file() -> Option<PathBuf> {
 
 #[cfg(windows)]
 pub fn load_candidate_font() -> String {
-    candidate_font_file()
+    settings_read_path("candidate-font.txt")
         .and_then(|p| std::fs::read_to_string(p).ok())
         .and_then(|text| text.lines().next().map(str::trim).map(str::to_owned))
         .unwrap_or_default()
@@ -134,7 +259,8 @@ pub fn save_candidate_font(family: &str) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    std::fs::write(path, family)
+    std::fs::write(path, family)?;
+    settings_saved()
 }
 
 /// Learning history.
@@ -227,7 +353,7 @@ pub fn zenz_file() -> Option<PathBuf> {
 
 /// Reads the settings file; defaults when missing or unreadable.
 pub fn load_options() -> crate::Options {
-    config_file()
+    settings_read_path("config.txt")
         .and_then(|p| std::fs::read_to_string(p).ok())
         .map(|t| crate::Options::parse(&t))
         .unwrap_or_default()
@@ -239,7 +365,8 @@ pub fn save_options(o: &crate::Options) -> std::io::Result<()> {
     if let Some(d) = p.parent() {
         std::fs::create_dir_all(d)?;
     }
-    std::fs::write(p, o.to_text())
+    std::fs::write(p, o.to_text())?;
+    settings_saved()
 }
 
 /// Per-application modes (see [`crate::app_modes`]).
@@ -249,7 +376,7 @@ pub fn apps_file() -> Option<PathBuf> {
 
 /// Reads the per-application modes; none when the file is missing.
 pub fn load_app_modes() -> crate::app_modes::AppModes {
-    apps_file()
+    settings_read_path("apps.txt")
         .and_then(|p| std::fs::read_to_string(p).ok())
         .map(|t| crate::app_modes::AppModes::parse(&t))
         .unwrap_or_default()
@@ -261,7 +388,8 @@ pub fn save_app_modes(m: &crate::app_modes::AppModes) -> std::io::Result<()> {
     if let Some(d) = p.parent() {
         std::fs::create_dir_all(d)?;
     }
-    std::fs::write(p, m.to_text())
+    std::fs::write(p, m.to_text())?;
+    settings_saved()
 }
 
 /// Key bindings (see [`crate::keymap`]).
@@ -271,7 +399,7 @@ pub fn keymap_file() -> Option<PathBuf> {
 
 /// Reads the key bindings; the built-in layout when the file is missing.
 pub fn load_keymap() -> crate::Keymap {
-    keymap_file()
+    settings_read_path("keymap.txt")
         .and_then(|p| std::fs::read_to_string(p).ok())
         .map(|t| crate::Keymap::parse(&t))
         .unwrap_or_default()
@@ -283,7 +411,8 @@ pub fn save_keymap(k: &crate::Keymap) -> std::io::Result<()> {
     if let Some(d) = p.parent() {
         std::fs::create_dir_all(d)?;
     }
-    std::fs::write(p, k.to_text())
+    std::fs::write(p, k.to_text())?;
+    settings_saved()
 }
 
 /// The user's romaji table (see [`crate::romaji::parse_rules`]).
@@ -323,7 +452,7 @@ pub fn read_romaji_table(
 /// Reads the user's romaji table; `Ok(None)` when there is none or it has no
 /// rows (the built-in table applies).
 pub fn load_romaji_rules() -> std::io::Result<Option<Vec<crate::romaji::Rule>>> {
-    let Some(path) = romaji_table_file() else {
+    let Some(path) = settings_read_path("romaji.tsv") else {
         return Ok(None);
     };
     Ok(read_romaji_table(&path)?
@@ -361,14 +490,15 @@ pub fn save_romaji_rules(rules: &[crate::romaji::Rule]) -> std::io::Result<()> {
     if result.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
-    result
+    result?;
+    settings_saved()
 }
 
 /// Removes the user's romaji table (back to the built-in table).
 pub fn reset_romaji_rules() -> std::io::Result<()> {
     match romaji_table_file().map(std::fs::remove_file) {
         Some(Err(e)) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
-        _ => Ok(()),
+        _ => settings_saved(),
     }
 }
 
@@ -376,6 +506,6 @@ pub fn reset_romaji_rules() -> std::io::Result<()> {
 pub fn reset_keymap() -> std::io::Result<()> {
     match keymap_file().map(std::fs::remove_file) {
         Some(Err(e)) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
-        _ => Ok(()),
+        _ => settings_saved(),
     }
 }
