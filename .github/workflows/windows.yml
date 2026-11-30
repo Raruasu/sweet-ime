@@ -486,6 +486,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@v7
         with:
@@ -531,6 +533,18 @@ jobs:
         with:
           name: SweetIME-Linux-aarch64
           path: out
+
+      # Record where and how each package was built, so users can check a
+      # download with `gh attestation verify <file> --repo frost-1256/sweet-ime`.
+      - name: Attest the build provenance of the release packages
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: |
+            out/SweetIME-Setup.exe
+            out/SweetIME-Android.apk
+            out/SweetIME-macOS.zip
+            out/SweetIME-Linux-x86_64.tar.gz
+            out/SweetIME-Linux-aarch64.tar.gz
 
       - name: Attach the release packages
         env:
