@@ -1005,7 +1005,7 @@ impl CandidateWindow {
                 };
                 let _ = SetLayeredWindowAttributes(self.hwnd, COLORREF(0), alpha, LWA_ALPHA);
             }
-            let _ = SetWindowPos(
+            let placed = SetWindowPos(
                 self.hwnd,
                 Some(HWND_TOPMOST),
                 x,
@@ -1013,6 +1013,11 @@ impl CandidateWindow {
                 w,
                 h,
                 SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+            crate::debug_log!(
+                "candidate window: show at ({x}, {y}) {w}x{h}, anchor {}, was visible {was_visible}, bitmap {bitmap_popup}, per-pixel alpha {per_pixel_alpha}, result {placed:?}, visible {}",
+                crate::rect_text(anchor),
+                windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(self.hwnd).as_bool()
             );
             position_backdrop(self.hwnd, (x, y, w, h));
             SetTimer(Some(self.hwnd), TIMER_ID, 8, None);

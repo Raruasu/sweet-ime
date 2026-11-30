@@ -359,8 +359,21 @@ pub(super) fn refresh_candidates(
                     });
                 bounds.map(|rc| (rc, owner))
             })
-            .or_else(gui_caret)
+            .or_else(|| {
+                let caret = gui_caret();
+                crate::debug_log!(
+                    "caret: no TSF text rect; Win32 caret {:?}",
+                    caret.map(|(rc, w)| (crate::rect_text(rc), crate::window_text(w)))
+                );
+                caret
+            })
     };
+    crate::debug_log!(
+        "caret: anchor {:?}, retry {retry}, tries {}, focus {}",
+        anchor.map(|(rc, w)| (crate::rect_text(rc), crate::window_text(w))),
+        st.relayout_tries,
+        crate::window_text(Some(unsafe { GetFocus() }).filter(|h| !h.is_invalid()))
+    );
     let Some((rc, owner)) = anchor else {
         // The host has not laid out the composition yet, and may not say
         // when it has: keep a showing list where it is and look again
@@ -428,9 +441,17 @@ fn range_bounds(
     unsafe {
         let mut rc = RECT::default();
         let mut clipped = BOOL(0);
-        view.GetTextExt(ec, range, &mut rc, &mut clipped).ok()?;
+        if let Err(e) = view.GetTextExt(ec, range, &mut rc, &mut clipped) {
+            crate::debug_log!("caret: GetTextExt failed: {e}");
+            return None;
+        }
         // A clipped range (partly scrolled out of view) still places the list.
         if rc.bottom <= rc.top || rc.right < rc.left {
+            crate::debug_log!(
+                "caret: GetTextExt gave an empty rect {} (clipped {})",
+                crate::rect_text(rc),
+                clipped.as_bool()
+            );
             return None;
         }
         // Ignore bogus coordinates from hosts that have not laid out the text.
@@ -442,6 +463,12 @@ fn range_bounds(
                     || rc.bottom < wr.top - 8
                     || rc.top > wr.bottom + 8)
             {
+                crate::debug_log!(
+                    "caret: GetTextExt rect {} is outside the view window {} {}",
+                    crate::rect_text(rc),
+                    crate::rect_text(wr),
+                    crate::window_text(Some(w))
+                );
                 return None;
             }
         }

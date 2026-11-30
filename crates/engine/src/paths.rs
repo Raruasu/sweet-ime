@@ -40,6 +40,18 @@ pub fn data_dir() -> Option<PathBuf> {
     return xdg_dir("XDG_DATA_HOME", ".local/share");
 }
 
+/// Flag file that turns on the Windows text service's diagnostic log while
+/// it exists. The settings app creates and removes it.
+pub fn tsf_debug_flag() -> Option<PathBuf> {
+    data_dir().map(|d| d.join("tsf-debug"))
+}
+
+/// The Windows text service's diagnostic log, written while
+/// [`tsf_debug_flag`] exists.
+pub fn tsf_debug_log() -> Option<PathBuf> {
+    data_dir().map(|d| d.join("tsf-debug.log"))
+}
+
 /// Settings file (`key = value` lines, see `Options`).
 pub fn config_file() -> Option<PathBuf> {
     config_dir().map(|d| d.join("config.txt"))

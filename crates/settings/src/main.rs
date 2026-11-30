@@ -711,6 +711,45 @@ impl App {
     }
 }
 
+/// The switch for the text service's diagnostic log, which records where
+/// the candidate window is placed in each app (never the typed text).
+#[cfg(windows)]
+fn diagnostic_log_card(ui: &mut egui::Ui) {
+    let (Some(flag), Some(log)) = (paths::tsf_debug_flag(), paths::tsf_debug_log()) else {
+        return;
+    };
+    let mut on = flag.exists();
+    card(
+        ui,
+        "診断ログ",
+        "候補欄が出ないなどの不具合を調べるために、候補欄の位置を決めた経過を記録します。入力した文字やキーは記録しません。",
+        |ui| {
+            if toggle(ui, &mut on).changed() {
+                let result = if on {
+                    flag.parent()
+                        .map_or(Ok(()), std::fs::create_dir_all)
+                        .and_then(|_| std::fs::write(&flag, b""))
+                } else {
+                    std::fs::remove_file(&flag)
+                };
+                if let Err(e) = result {
+                    eprintln!("diagnostic log switch: {e}");
+                }
+            }
+        },
+    );
+    if log.exists() {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(log.to_string_lossy()).small().weak());
+            if ui.button("フォルダーを開く").clicked()
+                && let Some(dir) = log.parent()
+            {
+                open_folder(dir);
+            }
+        });
+    }
+}
+
 impl App {
 fn about_page(&mut self, ui: &mut egui::Ui) {
     card(ui, "Sweet IME", concat!("バージョン ", env!("CARGO_PKG_VERSION")), |_| {});
@@ -743,6 +782,8 @@ fn about_page(&mut self, ui: &mut egui::Ui) {
             }
         }
     });
+    #[cfg(windows)]
+    diagnostic_log_card(ui);
     if let Some(dir) = paths::config_dir() {
         card(ui, "設定フォルダー", &dir.to_string_lossy(), |ui| {
             if ui.button("開く").clicked() {

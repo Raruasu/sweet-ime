@@ -283,25 +283,121 @@ extern "system" fn SweetCoreBusy() -> BOOL {
     BOOL(BUSY.with(|b| b.get()) as i32)
 }
 
+/// Whether to write debug logs: `SWEET_IME_DEBUG` is set, or the file
+/// `%LOCALAPPDATA%\SweetIME\tsf-debug` exists. The settings app creates and
+/// removes the file with its diagnostic log switch, so running apps look for
+/// it again every few seconds.
 pub(crate) fn debug_enabled() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("SWEET_IME_DEBUG").is_some())
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::time::{Duration, Instant};
+    static START: OnceLock<Instant> = OnceLock::new();
+    static NEXT_CHECK_MS: AtomicU64 = AtomicU64::new(0);
+    static FLAG: AtomicBool = AtomicBool::new(false);
+    const CHECK_EVERY: Duration = Duration::from_secs(2);
+    if key_debug_enabled() {
+        return true;
+    }
+    let now = START.get_or_init(Instant::now).elapsed().as_millis() as u64;
+    if now >= NEXT_CHECK_MS.load(Ordering::Relaxed) {
+        NEXT_CHECK_MS.store(now + CHECK_EVERY.as_millis() as u64, Ordering::Relaxed);
+        let on = sweet_engine::paths::tsf_debug_flag().is_some_and(|f| f.exists());
+        FLAG.store(on, Ordering::Relaxed);
+    }
+    FLAG.load(Ordering::Relaxed)
 }
 
-/// Debug log to stderr and the debugger when `SWEET_IME_DEBUG` is set.
+const DEBUG_LOG_MAX_BYTES: u64 = 2 * 1024 * 1024;
+
+/// Writes one debug line to stderr, the debugger, and
+/// `%LOCALAPPDATA%\SweetIME\tsf-debug.log`. Lines name the process, so the
+/// log of several apps can be told apart. Callers never pass typed text.
+pub(crate) fn debug_write(message: std::fmt::Arguments) {
+    use std::io::Write;
+    static PROCESS: OnceLock<String> = OnceLock::new();
+    static FILE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let process = PROCESS.get_or_init(|| {
+        let name = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .unwrap_or_default();
+        format!("{name}:{}", std::process::id())
+    });
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64());
+    let line = format!("[sweet-ime] {secs:.3} {process} {message}
+");
+    eprint!("{line}");
+    let w: Vec<u16> = line.encode_utf16().chain(Some(0)).collect();
+    unsafe {
+        windows::Win32::System::Diagnostics::Debug::OutputDebugStringW(windows_core::PCWSTR(
+            w.as_ptr(),
+        ))
+    };
+    let Some(path) = sweet_engine::paths::tsf_debug_log() else {
+        return;
+    };
+    let _guard = FILE.lock().unwrap_or_else(|e| e.into_inner());
+    // Start over instead of growing without bound.
+    if std::fs::metadata(&path).is_ok_and(|m| m.len() > DEBUG_LOG_MAX_BYTES) {
+        let _ = std::fs::remove_file(&path);
+    }
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        let _ = f.write_all(line.as_bytes());
+    }
+}
+
+/// Debug log when [`debug_enabled`] is true. See [`debug_write`].
 macro_rules! debug_log {
     ($($t:tt)*) => {
         if $crate::debug_enabled() {
-            let s = format!("[sweet-ime] {}
-", format!($($t)*));
-            eprint!("{s}");
-            let w: Vec<u16> = s.encode_utf16().chain(Some(0)).collect();
-            #[allow(unused_unsafe)]
-            unsafe { windows::Win32::System::Diagnostics::Debug::OutputDebugStringW(windows_core::PCWSTR(w.as_ptr())) };
+            $crate::debug_write(format_args!($($t)*));
         }
     };
 }
 pub(crate) use debug_log;
+
+/// A rectangle as `(left, top)-(right, bottom)` for debug logs.
+pub(crate) fn rect_text(rc: windows::Win32::Foundation::RECT) -> String {
+    format!("({}, {})-({}, {})", rc.left, rc.top, rc.right, rc.bottom)
+}
+
+/// A window's class name, process and thread for debug logs.
+pub(crate) fn window_text(hwnd: Option<windows::Win32::Foundation::HWND>) -> String {
+    use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetWindowThreadProcessId};
+    let Some(hwnd) = hwnd else {
+        return "none".into();
+    };
+    let mut class = [0u16; 128];
+    let len = unsafe { GetClassNameW(hwnd, &mut class) }.max(0) as usize;
+    let mut pid = 0;
+    let tid = unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    format!(
+        "{:#x} class {:?} pid {pid} tid {tid}",
+        hwnd.0 as usize,
+        String::from_utf16_lossy(&class[..len])
+    )
+}
+
+/// Whether `SWEET_IME_DEBUG` is set. Logs of keys go only behind it, since
+/// the key codes spell out what the user types.
+pub(crate) fn key_debug_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("SWEET_IME_DEBUG").is_some())
+}
+
+/// Debug log of keys, only with `SWEET_IME_DEBUG`. See [`key_debug_enabled`].
+macro_rules! key_log {
+    ($($t:tt)*) => {
+        if $crate::key_debug_enabled() {
+            $crate::debug_write(format_args!($($t)*));
+        }
+    };
+}
+pub(crate) use key_log;
 
 /// Run `f`, converting panics into `E_UNEXPECTED` so they never unwind
 /// across the COM boundary into the host application.

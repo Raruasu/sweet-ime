@@ -804,7 +804,7 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
         crate::guard(|| {
             let modifier = self.note_key_press(pic.as_ref(), wparam.0 as u32, lparam.0);
             let wants = !modifier && self.wants_key(wparam.0 as u32, lparam.0);
-            crate::debug_log!("test key 0x{:02X} -> {wants}", wparam.0);
+            crate::key_log!("test key 0x{:02X} -> {wants}", wparam.0);
             Ok(BOOL(wants as i32))
         })
     }
@@ -829,7 +829,7 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
     fn OnKeyDown(&self, pic: Ref<ITfContext>, wparam: WPARAM, lparam: LPARAM) -> Result<BOOL> {
         crate::guard(|| {
             let vk = wparam.0 as u32;
-            crate::debug_log!("key down 0x{vk:02X}");
+            crate::key_log!("key down 0x{vk:02X}");
             if self.note_key_press(pic.as_ref(), vk, lparam.0) {
                 return Ok(BOOL(0));
             }
@@ -859,7 +859,7 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
                 return Ok(BOOL(0));
             }
             let g = unsafe { *rguid };
-            crate::debug_log!("preserved key {g:?}");
+            crate::key_log!("preserved key {g:?}");
             let mut st = self.st.borrow_mut();
             st.modifier_tap.press(0, false);
             let t = st.preserved.iter().find(|(x, _, _)| *x == g).filter(|_| !st.app_off).map(|(_, _, t)| *t);
