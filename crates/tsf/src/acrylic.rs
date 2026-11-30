@@ -146,7 +146,7 @@ pub(super) fn custom_blur(hwnd: HWND, deviation: f32) -> Result<BlurComposition>
     }
     .into();
     let brush = compositor.CreateEffectFactory(&effect)?.CreateBrush()?;
-    brush.SetSourceParameter(&parameter, &compositor.CreateHostBackdropBrush()?)?;
+    brush.SetSourceParameter(&parameter, &compositor.CreateBackdropBrush()?)?;
     let visual = compositor.CreateSpriteVisual()?;
     visual.SetRelativeSizeAdjustment(Vector2 { X: 1.0, Y: 1.0 })?;
     visual.SetBrush(&brush)?;
