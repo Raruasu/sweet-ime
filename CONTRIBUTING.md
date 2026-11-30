@@ -4,6 +4,8 @@
 
 Bug reports, conversion examples, documentation improvements, and code changes are welcome.
 
+Everyone who takes part in this project is expected to follow the [Code of Conduct](CODE_OF_CONDUCT.md).
+
 ## Open an issue
 
 Check the [issue list](https://github.com/frost-1256/sweet-ime/issues) for similar reports, then pick the [template that matches your report](https://github.com/frost-1256/sweet-ime/issues/new/choose).
