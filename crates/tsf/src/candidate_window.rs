@@ -57,7 +57,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     HTTRANSPARENT, HWND_TOPMOST, IDC_ARROW, KillTimer, LWA_ALPHA, LoadCursorW, MA_NOACTIVATE,
     PostMessageW, RegisterClassExW, SW_HIDE, SWP_NOACTIVATE, SWP_NOREDRAW, SWP_NOZORDER,
     SWP_SHOWWINDOW, SetLayeredWindowAttributes, SetTimer, SetWindowLongPtrW, SetWindowLongW,
-    SetWindowPos, ShowWindow, ULW_ALPHA, ULW_OPAQUE, UpdateLayeredWindow, WM_APP, WM_LBUTTONUP,
+    SetWindowPos, ShowWindow, ULW_ALPHA, ULW_OPAQUE, UpdateLayeredWindow, WM_APP, WM_LBUTTONUP, WM_NCDESTROY,
     WM_MOUSEACTIVATE, WM_NCHITTEST, WM_PAINT, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED,
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
@@ -514,6 +514,7 @@ fn wide(s: &str) -> Vec<u16> {
 }
 
 pub struct CandidateWindow {
+    alive: Rc<std::cell::Cell<bool>>,
     hwnd: HWND,
     owner: std::cell::Cell<isize>,
     blur_queue: RefCell<Option<Rc<BlurQueue>>>,
@@ -549,6 +550,14 @@ unsafe extern "system" fn backdrop_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
+        WM_NCDESTROY => unsafe {
+            let alive = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const std::cell::Cell<bool>;
+            if let Some(alive) = alive.as_ref() {
+                alive.set(false);
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        },
         WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize),
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
@@ -558,6 +567,7 @@ unsafe extern "system" fn backdrop_proc(
 // DWM backdrops require a redirected window. Keep the material directly below
 // the layered candidate surface, which is also used in immersive hosts.
 struct Backdrop {
+    alive: Rc<std::cell::Cell<bool>>,
     hwnd: HWND,
     appearance: (bool, AcrylicBlur),
     composition: Option<BlurComposition>,
@@ -567,7 +577,9 @@ impl Drop for Backdrop {
     fn drop(&mut self) {
         drop(self.composition.take());
         unsafe {
-            let _ = DestroyWindow(self.hwnd);
+            if self.alive.get() {
+                let _ = DestroyWindow(self.hwnd);
+            }
         }
     }
 }
@@ -611,7 +623,10 @@ fn create_backdrop(owner: Option<HWND>, dark: bool, blur: AcrylicBlur) -> Result
             (&raw const corner).cast(),
             4,
         );
+        let alive = Rc::new(std::cell::Cell::new(true));
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, Rc::as_ptr(&alive) as _);
         let mut backdrop = Backdrop {
+            alive,
             hwnd,
             appearance: (dark, blur),
             composition: None,
@@ -779,8 +794,10 @@ impl CandidateWindow {
                 last_anchor: None,
             };
             STATES.with(|s| s.borrow_mut().push((hwnd.0 as isize, Box::new(state))));
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 1);
+            let alive = Rc::new(std::cell::Cell::new(true));
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, Rc::as_ptr(&alive) as _);
             Ok(Self {
+                alive,
                 hwnd,
                 owner: std::cell::Cell::new(owner.map_or(0, |h| h.0 as isize)),
                 blur_queue: RefCell::new(None),
@@ -1106,6 +1123,10 @@ impl CandidateWindow {
     }
 
     /// Raw window handle, for [`post_live`] from other threads.
+    pub fn is_alive(&self) -> bool {
+        self.alive.get()
+    }
+
     pub fn raw(&self) -> isize {
         self.hwnd.0 as isize
     }
@@ -1192,7 +1213,9 @@ impl Drop for CandidateWindow {
         destroy_backdrop(self.hwnd);
         STATES.with(|s| s.borrow_mut().retain(|(h, _)| *h != self.hwnd.0 as isize));
         unsafe {
-            let _ = DestroyWindow(self.hwnd);
+            if self.is_alive() {
+                let _ = DestroyWindow(self.hwnd);
+            }
         }
         LIVE_MAILBOX
             .lock()
@@ -1641,6 +1664,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
 unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     unsafe {
         match msg {
+            WM_NCDESTROY => {
+                let alive = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const std::cell::Cell<bool>;
+                if let Some(alive) = alive.as_ref() {
+                    alive.set(false);
+                    SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                }
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
             WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
             WM_PAINT => {
                 let mut ps = PAINTSTRUCT::default();
@@ -1808,6 +1839,24 @@ mod tests {
         let shrinking = choose_placement(anchor, work, 250, 40, 20.0, Some(growing));
         let settled = choose_placement(anchor, work, 100, 40, 20.0, Some(shrinking));
         assert_eq!(settled.rect(100, 40), (550, 476, 100, 40));
+    }
+
+    #[test]
+    fn detects_when_owner_destroys_candidate_window() {
+        register_class();
+        let owner = unsafe {
+            CreateWindowExW(
+                WS_EX_TOOLWINDOW, CLASS_NAME, PCWSTR::null(), WS_POPUP,
+                0, 0, 1, 1, None, None, Some(crate::dll_instance()), None,
+            ).unwrap()
+        };
+        let popup = CandidateWindow::new(Some(owner), true).unwrap();
+        assert!(popup.is_alive());
+        unsafe { DestroyWindow(owner).unwrap() };
+        assert!(!popup.is_alive());
+        drop(popup);
+        let replacement = CandidateWindow::new(None, true).unwrap();
+        assert!(replacement.is_alive());
     }
 
     #[test]

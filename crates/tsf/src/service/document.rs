@@ -303,6 +303,11 @@ pub(super) fn refresh_candidates(
     if !retry {
         st.relayout_tries = 0;
     }
+    if st.window.as_ref().is_some_and(|window| !window.is_alive()) {
+        crate::debug_log!("candidate window: destroyed; creating a replacement");
+        this.window_hwnd.set(0);
+        st.window = None;
+    }
     let list = st.session.candidates();
     let input = (st.session.options.show_typed_input && st.typed_input_allowed)
         .then(|| st.session.typed_input());
