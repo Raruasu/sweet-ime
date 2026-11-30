@@ -16,9 +16,16 @@ fn notes(ui: &mut egui::Ui, r: &Release, height: f32) {
     if r.notes.is_empty() {
         return;
     }
-    egui::ScrollArea::vertical().id_salt("release-notes").max_height(height).show(ui, |ui| {
-        ui.label(RichText::new(&r.notes).small().weak());
-    });
+    // Inside the page's scroll area, the available height is only what is
+    // left of the window, so without a minimum the notes shrink to egui's
+    // default of 64px when the section sits near the bottom.
+    egui::ScrollArea::vertical()
+        .id_salt("release-notes")
+        .min_scrolled_height(height)
+        .max_height(height)
+        .show(ui, |ui| {
+            ui.label(RichText::new(&r.notes).weak());
+        });
 }
 
 /// Why this copy cannot update itself (Nix and other package managers).
