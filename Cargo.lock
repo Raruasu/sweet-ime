@@ -3165,6 +3165,8 @@ dependencies = [
  "sweet-engine",
  "sweet-ui",
  "windows",
+ "windows-core",
+ "windows-numerics",
 ]
 
 [[package]]

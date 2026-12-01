@@ -1,14 +1,15 @@
-use sweet_engine::{Theme, UserTheme, theme::Rgb};
+use sweet_engine::theme::{AcrylicBlur, MIN_BG_ALPHA, Rgb};
+use sweet_engine::{Theme, UserTheme};
 use sweet_ui::eframe::egui::{
     self, Color32, CornerRadius, FontId, Pos2, Shape, Stroke, Ui, Vec2, pos2,
 };
 
-/// Window backdrop material chosen from the active theme configuration.
+/// Window backdrop material chosen to match the candidate window.
 #[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum BackdropMode {
-    Acrylic,
-    Mica,
+    CustomBlur(AcrylicBlur),
+    PlainTransparent,
     Opaque,
 }
 
@@ -45,12 +46,14 @@ pub(super) fn system_light(ui: &Ui) -> bool {
     ctx.system_theme().unwrap_or_else(|| ctx.theme()) == egui::Theme::Light
 }
 
-/// Returns the preferred Windows 11 backdrop mode for the active theme.
+/// Mirrors `candidate_window::palette()` so settings transparency and blur match the popup.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(super) fn desired_backdrop(theme: Theme, user_theme: &UserTheme) -> BackdropMode {
     match theme {
-        Theme::Custom if user_theme.acrylic && user_theme.bg_alpha < 0.995 => BackdropMode::Acrylic,
-        Theme::Default | Theme::Dark | Theme::Light => BackdropMode::Mica,
+        Theme::Custom if user_theme.bg_alpha < 0.995 && user_theme.acrylic => {
+            BackdropMode::CustomBlur(user_theme.acrylic_blur)
+        }
+        Theme::Custom if user_theme.bg_alpha < 0.995 => BackdropMode::PlainTransparent,
         _ => BackdropMode::Opaque,
     }
 }
@@ -83,61 +86,31 @@ pub(super) fn apply_with_backdrop(
     let sidebar = background.lerp_to_gamma(text, 0.035);
     let surface = background.lerp_to_gamma(Color32::WHITE, if colors.dark { 0.045 } else { 0.8 });
 
+    let a = user_theme.bg_alpha.clamp(MIN_BG_ALPHA, 1.0);
     let (panel_fill, sidebar_fill, card_fill, hairline, clear_color, selected_fill, hover_fill) =
         match backdrop {
-            BackdropMode::Acrylic => {
-                let a = user_theme.bg_alpha.clamp(0.35, 0.92);
+            BackdropMode::CustomBlur(_) | BackdropMode::PlainTransparent => {
                 let side_tint =
-                    background.lerp_to_gamma(Color32::BLACK, if colors.dark { 0.14 } else { 0.04 });
+                    background.lerp_to_gamma(Color32::BLACK, if colors.dark { 0.10 } else { 0.03 });
                 let card = if colors.dark {
                     with_alpha(
-                        surface.lerp_to_gamma(Color32::WHITE, 0.05),
-                        (a + 0.24).clamp(0.58, 0.88),
+                        surface.lerp_to_gamma(Color32::WHITE, 0.03),
+                        (a * 0.55 + 0.16).clamp(0.30, 0.72),
                     )
                 } else {
-                    Color32::from_rgba_unmultiplied(255, 255, 255, 208)
+                    with_alpha(Color32::WHITE, (a * 0.5 + 0.35).clamp(0.45, 0.85))
                 };
-                let line = if colors.dark {
-                    Color32::from_rgba_unmultiplied(255, 255, 255, 24)
-                } else {
-                    Color32::from_rgba_unmultiplied(15, 23, 42, 22)
-                };
-                let hover_tint = color(colors.hover);
-                let hover = with_alpha(hover_tint, (colors.hover_alpha * 0.45).clamp(0.06, 0.24));
-                let sel = with_alpha(hover_tint, (colors.hover_alpha * 0.72).clamp(0.10, 0.36));
+                let line = with_alpha(border, if colors.dark { 0.72 } else { 0.65 });
+                let hover_rgb = color(colors.hover);
+                let sel = with_alpha(hover_rgb, colors.hover_alpha);
+                let hover = with_alpha(hover_rgb, (colors.hover_alpha * 0.45).clamp(0.06, 0.28));
                 (
                     with_alpha(background, a),
-                    with_alpha(side_tint, (a + 0.04).clamp(0.38, 0.94)),
+                    with_alpha(side_tint, (a + 0.06).clamp(0.35, 0.96)),
                     card,
                     line,
                     [0.0, 0.0, 0.0, 0.0],
                     sel,
-                    hover,
-                )
-            }
-            BackdropMode::Mica => {
-                let card = if colors.dark {
-                    with_alpha(surface.lerp_to_gamma(Color32::WHITE, 0.04), 0.78)
-                } else {
-                    Color32::from_rgba_unmultiplied(255, 255, 255, 218)
-                };
-                let line = if colors.dark {
-                    Color32::from_rgba_unmultiplied(255, 255, 255, 22)
-                } else {
-                    Color32::from_rgba_unmultiplied(15, 23, 42, 20)
-                };
-                let hover = if colors.dark {
-                    Color32::from_rgba_unmultiplied(255, 255, 255, 14)
-                } else {
-                    Color32::from_rgba_unmultiplied(0, 0, 0, 11)
-                };
-                (
-                    with_alpha(background, if colors.dark { 0.74 } else { 0.78 }),
-                    with_alpha(sidebar, if colors.dark { 0.58 } else { 0.64 }),
-                    card,
-                    line,
-                    [0.0, 0.0, 0.0, 0.0],
-                    with_alpha(selected, if colors.dark { 0.85 } else { 0.88 }),
                     hover,
                 )
             }
@@ -197,7 +170,10 @@ pub(super) fn apply_with_backdrop(
             border.lerp_to_gamma(text, if colors.dark { 0.24 } else { 0.20 }),
         )
     } else {
-        (with_alpha(text, 0.08), with_alpha(text, 0.14))
+        (
+            with_alpha(surface, (a * 0.5 + 0.25).clamp(0.35, 0.80)),
+            with_alpha(border, 0.85),
+        )
     };
     visuals.widgets.inactive.bg_fill = track;
     visuals.widgets.inactive.weak_bg_fill = button_bg;
@@ -209,6 +185,14 @@ pub(super) fn apply_with_backdrop(
     visuals.widgets.active.bg_fill = active_bg;
     visuals.widgets.active.weak_bg_fill = active_bg;
     visuals.widgets.active.bg_stroke = Stroke::new(1.0, accent);
+    let open_bg = if backdrop == BackdropMode::Opaque {
+        selected
+    } else {
+        selected_fill
+    };
+    visuals.widgets.open.bg_fill = open_bg;
+    visuals.widgets.open.weak_bg_fill = open_bg;
+    visuals.widgets.open.bg_stroke = Stroke::new(1.0, accent);
     for widget in [
         &mut visuals.widgets.noninteractive,
         &mut visuals.widgets.inactive,
@@ -274,7 +258,7 @@ impl Appearance {
         };
         paint_nav_icon(
             ui.painter(),
-            pos2(rect.left() + 22.0, rect.center().y),
+            pos2(rect.left() + 21.0, rect.center().y),
             icon,
             icon_color,
         );
@@ -287,7 +271,7 @@ impl Appearance {
         let galley =
             ui.painter()
                 .layout_no_wrap(label.to_owned(), FontId::proportional(15.0), text_color);
-        let text_pos = pos2(rect.left() + 36.0, rect.center().y - galley.size().y * 0.5);
+        let text_pos = pos2(rect.left() + 35.0, rect.center().y - galley.size().y * 0.5);
         ui.painter().galley(text_pos, galley, text_color);
         response
     }
@@ -309,7 +293,7 @@ impl Appearance {
             target_center_y,
             anim_time,
         );
-        let marker = egui::Rect::from_center_size(pos2(left_x + 5.5, anim_y), Vec2::new(3.0, 16.0));
+        let marker = egui::Rect::from_center_size(pos2(left_x + 4.5, anim_y), Vec2::new(3.0, 16.0));
         ui.painter()
             .rect_filled(marker, CornerRadius::same(2), self.accent);
     }
@@ -341,20 +325,15 @@ fn paint_nav_icon(painter: &egui::Painter, center: Pos2, icon: NavIcon, color: C
             painter.line_segment([pt(5.2, 0.0), pt(5.2, 1.8)], stroke);
         }
         NavIcon::Romaji => {
-            painter.line_segment([pt(-4.0, -3.5), pt(4.2, -3.5)], stroke);
-            painter.line_segment([pt(0.0, -5.2), pt(-0.8, 4.4)], stroke);
-            let pts = [
-                pt(-1.8, -0.5),
-                pt(1.8, -0.8),
-                pt(4.2, 0.8),
-                pt(3.8, 3.5),
-                pt(0.8, 4.3),
-                pt(-2.5, 3.4),
-                pt(-2.7, 1.2),
-                pt(-0.4, -0.2),
-            ]
-            .to_vec();
-            painter.add(Shape::line(pts, stroke));
+            let galley = painter.layout_no_wrap("あ".to_owned(), FontId::proportional(14.0), color);
+            painter.galley(
+                pos2(
+                    center.x - galley.size().x * 0.5,
+                    center.y - galley.size().y * 0.5,
+                ),
+                galley,
+                color,
+            );
         }
         NavIcon::Apps => {
             for dx in [-5.3, 0.9] {
@@ -618,12 +597,13 @@ mod tests {
     fn desired_backdrop_follows_theme_and_acrylic_settings() {
         let translucent = UserTheme {
             acrylic: true,
+            acrylic_blur: AcrylicBlur::Fine,
             bg_alpha: 0.35,
             ..UserTheme::default()
         };
         assert_eq!(
             desired_backdrop(Theme::Custom, &translucent),
-            BackdropMode::Acrylic
+            BackdropMode::CustomBlur(AcrylicBlur::Fine)
         );
 
         let opaque_custom = UserTheme {
@@ -643,20 +623,20 @@ mod tests {
         };
         assert_eq!(
             desired_backdrop(Theme::Custom, &no_acrylic_custom),
-            BackdropMode::Opaque
+            BackdropMode::PlainTransparent
         );
 
         assert_eq!(
             desired_backdrop(Theme::Default, &translucent),
-            BackdropMode::Mica
+            BackdropMode::Opaque
         );
         assert_eq!(
             desired_backdrop(Theme::Dark, &translucent),
-            BackdropMode::Mica
+            BackdropMode::Opaque
         );
         assert_eq!(
             desired_backdrop(Theme::Light, &translucent),
-            BackdropMode::Mica
+            BackdropMode::Opaque
         );
     }
 
@@ -664,10 +644,14 @@ mod tests {
     fn translucent_backdrop_uses_transparent_clear_and_keeps_popups_opaque() {
         let ut = UserTheme {
             acrylic: true,
+            acrylic_blur: AcrylicBlur::Fine,
             bg_alpha: 0.45,
             ..UserTheme::default()
         };
-        for mode in [BackdropMode::Acrylic, BackdropMode::Mica] {
+        for mode in [
+            BackdropMode::CustomBlur(AcrylicBlur::Fine),
+            BackdropMode::PlainTransparent,
+        ] {
             let ctx = egui::Context::default();
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
                 let app = apply_with_backdrop(ui, Theme::Custom, &ut, mode);
@@ -678,6 +662,11 @@ mod tests {
                     ui.visuals().window_fill.a(),
                     255,
                     "popups must remain opaque on {mode:?}"
+                );
+                assert_ne!(
+                    ui.visuals().widgets.open.weak_bg_fill,
+                    Color32::from_gray(27),
+                    "open ComboBox button must use theme styling on {mode:?}"
                 );
             });
             output.textures_delta.clear();

@@ -88,8 +88,8 @@ fn install_fonts(ctx: &egui::Context) {
         if let Some(mut data) = data.clone() {
             data.index = index;
             match name.as_str() {
-                // Yu Gothic UI uses standard Windows UI line metrics rather than Yu Gothic's tall box.
-                "yugothic" => data.tweak.y_offset_factor = 0.12,
+                // Yu Gothic UI uses standard Windows UI line metrics; center ink cleanly at -0.05.
+                "yugothic" => data.tweak.y_offset_factor = -0.05,
                 "meiryo" | "hiragino" | "ja" => data.tweak.y_offset_factor = 0.25,
                 _ => {}
             }
@@ -311,7 +311,8 @@ pub fn dropdown(
                 };
                 s.spacing.menu_margin = Margin::same(XS as i8);
                 s.spacing.item_spacing.y = XS;
-                s.spacing.button_padding = Vec2::new(M, 6.0);
+                s.spacing.interact_size.y = 28.0;
+                s.spacing.button_padding = Vec2::new(M, 5.0);
                 for w in [
                     &mut s.visuals.widgets.inactive,
                     &mut s.visuals.widgets.hovered,
@@ -453,6 +454,34 @@ pub fn private_dot(ui: &mut egui::Ui, active: bool) {
     }
 }
 
+fn paint_chip(
+    ui: &mut egui::Ui,
+    text: &str,
+    font_size: f32,
+    fill: Color32,
+    border: Color32,
+    ink: Color32,
+    pad: Vec2,
+    radius: Option<u8>,
+) {
+    let galley =
+        ui.painter()
+            .layout_no_wrap(text.to_owned(), egui::FontId::proportional(font_size), ink);
+    let size = (galley.size() + pad * 2.0).ceil();
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let rounding =
+        CornerRadius::same(radius.unwrap_or_else(|| (rect.height() * 0.5).round() as u8));
+    let painter = ui.painter();
+    painter.rect(
+        rect,
+        rounding,
+        fill,
+        Stroke::new(1.0, border),
+        egui::StrokeKind::Inside,
+    );
+    painter.galley(rect.center() - galley.size() * 0.5, galley, ink);
+}
+
 /// Keycap-styled chip for key labels and short input shortcuts.
 pub fn keycap(ui: &mut egui::Ui, text: &str) {
     let visuals = ui.visuals();
@@ -461,14 +490,16 @@ pub fn keycap(ui: &mut egui::Ui, text: &str) {
     } else {
         Color32::from_rgba_unmultiplied(15, 23, 42, 16)
     };
-    Frame::new()
-        .fill(fill)
-        .stroke(Stroke::new(1.0, visuals.widgets.inactive.bg_stroke.color))
-        .corner_radius(CornerRadius::same(RADIUS_SMALL + 1))
-        .inner_margin(margin(7.0, 2.0))
-        .show(ui, |ui| {
-            ui.label(RichText::new(text).size(12.5).strong());
-        });
+    paint_chip(
+        ui,
+        text,
+        12.5,
+        fill,
+        visuals.widgets.inactive.bg_stroke.color,
+        visuals.strong_text_color(),
+        Vec2::new(7.0, 2.0),
+        Some(RADIUS_SMALL + 1),
+    );
 }
 
 /// Compact rounded metadata pill, optionally emphasized with the active theme accent.
@@ -497,14 +528,7 @@ pub fn pill_chip(ui: &mut egui::Ui, text: &str, accented: bool) {
             visuals.weak_text_color(),
         )
     };
-    Frame::new()
-        .fill(fill)
-        .stroke(Stroke::new(1.0, border))
-        .corner_radius(CornerRadius::same(RADIUS_PILL))
-        .inner_margin(margin(S, 2.0))
-        .show(ui, |ui| {
-            ui.label(RichText::new(text).size(11.5).strong().color(ink));
-        });
+    paint_chip(ui, text, 11.5, fill, border, ink, Vec2::new(7.0, 2.0), None);
 }
 
 /// Right-aligned status pill shown in page headers while private mode is enabled.
@@ -523,8 +547,9 @@ pub fn private_status_pill(ui: &mut egui::Ui) {
         .fill(fill)
         .stroke(Stroke::new(1.0, border))
         .corner_radius(CornerRadius::same(RADIUS_PILL))
-        .inner_margin(margin(S, 2.0))
+        .inner_margin(margin(S, 3.0))
         .show(ui, |ui| {
+            ui.spacing_mut().interact_size.y = 0.0;
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 private_dot(ui, true);
@@ -577,7 +602,7 @@ fn row_hover_fill(visuals: &egui::Visuals) -> Color32 {
 fn setting_row_frame<R>(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui) -> R) -> R {
     let bg_idx = ui.painter().add(egui::Shape::Noop);
     let mut inner = None;
-    let frame_resp = Frame::new().inner_margin(margin(S, M)).show(ui, |ui| {
+    let frame_resp = Frame::new().inner_margin(margin(M, M)).show(ui, |ui| {
         inner = Some(add_contents(ui));
     });
     if ui.rect_contains_pointer(frame_resp.response.rect) {
@@ -585,7 +610,7 @@ fn setting_row_frame<R>(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::
             bg_idx,
             egui::Shape::rect_filled(
                 frame_resp.response.rect,
-                CornerRadius::same(RADIUS_CONTROL),
+                CornerRadius::same(RADIUS_SMALL),
                 row_hover_fill(ui.visuals()),
             ),
         );
@@ -601,7 +626,7 @@ pub fn card_group(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui)) {
         .fill(v.faint_bg_color)
         .stroke(Stroke::new(1.0, v.widgets.noninteractive.bg_stroke.color))
         .corner_radius(CornerRadius::same(RADIUS_CARD))
-        .inner_margin(margin(S, XS))
+        .inner_margin(Margin::same(XS as i8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 0.0;
@@ -639,7 +664,7 @@ pub fn setting_divider(ui: &mut egui::Ui) {
     let color = ui.visuals().widgets.noninteractive.bg_stroke.color;
     let width = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 1.0), egui::Sense::hover());
-    let inset = S.min(width * 0.25);
+    let inset = M.min(width * 0.25);
     ui.painter().hline(
         (rect.left() + inset)..=(rect.right() - inset),
         rect.center().y,

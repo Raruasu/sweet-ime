@@ -435,14 +435,15 @@ impl eframe::App for App {
                     .show(ui, |ui| {
                         egui::Frame::new()
                             .inner_margin(egui::Margin {
-                                left: 8,
+                                left: 6,
                                 right: 2,
-                                top: 2,
-                                ..egui::Margin::ZERO
+                                top: 4,
+                                bottom: 2,
                             })
                             .show(ui, |ui| {
+                                ui.spacing_mut().interact_size.y = 0.0;
                                 ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    ui.spacing_mut().item_spacing.x = 8.0;
                                     ui.label(RichText::new("Sweet IME").size(18.5).strong());
                                     sweet_ui::pill_chip(
                                         ui,
