@@ -69,7 +69,9 @@ public:
 
     SweetContext *ctx() const { return ctx_; }
     void resetKeys() {
-        sweet_reset_modifier_tap(ctx_);
+        if (ctx_) {
+            sweet_reset_modifier_tap(ctx_);
+        }
         firstLetter_ = true;
     }
     bool takeFirstLetter() { return std::exchange(firstLetter_, false); }
@@ -103,6 +105,9 @@ public:
         auto *ic = event.inputContext();
         auto *input = state(ic);
         auto *ctx = input->ctx();
+        if (!ctx) {
+            return;
+        }
         // Not normalized: normalize() drops Shift from Shift+letter, which
         // starts a temporary English word.
         const fcitx::Key key = event.rawKey();
@@ -127,6 +132,7 @@ public:
         }
         if (!event.isRelease()) {
             sweet_set_feedback_field(ctx, feedbackField(ic));
+            sweet_set_private(ctx, privateField(ic));
         }
         const uint32_t r = sweet_process_key(ctx, sym, unicode, mods, allowCloud(ic));
         if (!event.isRelease() &&
@@ -151,7 +157,11 @@ public:
 
     void activate(const fcitx::InputMethodEntry &, fcitx::InputContextEvent &event) override {
         auto *ic = event.inputContext();
-        state(ic)->resetKeys();
+        auto *input = state(ic);
+        input->resetKeys();
+        if (auto *ctx = input->ctx()) {
+            sweet_set_private(ctx, privateField(ic));
+        }
         ic->updateUserInterface(fcitx::UserInterfaceComponent::StatusArea);
     }
 
@@ -162,7 +172,7 @@ public:
         auto *input = state(ic);
         input->resetKeys();
         auto *ctx = input->ctx();
-        if (sweet_is_active(ctx)) {
+        if (ctx && sweet_is_active(ctx)) {
             sweet_commit_all(ctx);
             updateUI(ic, ctx);
         }
@@ -173,14 +183,15 @@ public:
         auto *input = state(ic);
         input->resetKeys();
         auto *ctx = input->ctx();
-        if (sweet_is_active(ctx)) {
+        if (ctx && sweet_is_active(ctx)) {
             sweet_commit_all(ctx);
             updateUI(ic, ctx);
         }
     }
 
     std::string subModeLabelImpl(const fcitx::InputMethodEntry &, fcitx::InputContext &ic) override {
-        return sweet_is_open(state(&ic)->ctx()) ? "あ" : "A";
+        auto *ctx = state(&ic)->ctx();
+        return ctx && sweet_is_open(ctx) ? "あ" : "A";
     }
 
     const fcitx::Configuration *getConfig() const override { return &config_; }
@@ -188,7 +199,7 @@ public:
     /// A candidate was clicked (absolute index).
     void selectCandidate(fcitx::InputContext *ic, uint32_t index) {
         auto *ctx = state(ic)->ctx();
-        if (sweet_select_candidate(ctx, index)) {
+        if (ctx && sweet_select_candidate(ctx, index)) {
             updateUI(ic, ctx);
         }
     }
@@ -206,6 +217,13 @@ private:
         const auto flags = ic->capabilityFlags();
         return !flags.test(fcitx::CapabilityFlag::Password) &&
                !flags.test(fcitx::CapabilityFlag::Sensitive);
+    }
+
+    /// Password and sensitive fields must not have conversions learned.
+    static bool privateField(fcitx::InputContext *ic) {
+        const auto flags = ic->capabilityFlags();
+        return flags.test(fcitx::CapabilityFlag::Password) ||
+               flags.test(fcitx::CapabilityFlag::Sensitive);
     }
 
     /// Alpha feedback is collected only from plain text fields: not from
@@ -232,7 +250,7 @@ private:
             return;
         }
         auto *ctx = state(ic)->ctx();
-        if (sweet_apply_live(ctx, allowCloud(ic))) {
+        if (ctx && sweet_apply_live(ctx, allowCloud(ic))) {
             updateUI(ic, ctx);
         }
     }
@@ -246,6 +264,16 @@ private:
             if (len != fcitx::utf8::INVALID_LENGTH && st.cursor() <= len) {
                 auto end = fcitx::utf8::nextNChar(text.begin(), st.cursor());
                 left.assign(text.begin(), end);
+            }
+        }
+        // A client can send an arbitrarily long surrounding text; keep only
+        // the tail so the shared IME process cannot be made to hold megabytes.
+        constexpr size_t MAX_LEFT_CONTEXT = 4000;
+        if (left.size() > MAX_LEFT_CONTEXT) {
+            left.erase(0, left.size() - MAX_LEFT_CONTEXT);
+            while (!left.empty() &&
+                   (static_cast<unsigned char>(left.front()) & 0xC0) == 0x80) {
+                left.erase(0, 1);
             }
         }
         sweet_set_left_context(ctx, left.c_str());
@@ -269,7 +297,9 @@ private:
 
 SweetState::SweetState(SweetEngine *engine, fcitx::InputContext &ic)
     : ctx_(sweet_context_new()), target_{engine, ic.uuid()} {
-    sweet_context_set_notify(ctx_, &SweetEngine::onLiveReady, &target_);
+    if (ctx_) {
+        sweet_context_set_notify(ctx_, &SweetEngine::onLiveReady, &target_);
+    }
 }
 
 class SweetCandidateWord : public fcitx::CandidateWord {

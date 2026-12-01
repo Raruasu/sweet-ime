@@ -13,7 +13,7 @@
 //! instead of saving over it.
 
 use std::fs::OpenOptions;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -39,9 +39,27 @@ pub fn is_encrypted_bytes(bytes: &[u8]) -> bool {
     bytes.starts_with(MAGIC)
 }
 
+/// The largest user file this app loads (history, dictionary, reports).
+const MAX_USER_FILE_BYTES: u64 = 8 * 1024 * 1024;
+
 /// The text of a user file, decrypted if needed.
 pub fn read(path: &Path) -> io::Result<String> {
-    decode(&std::fs::read(path)?)
+    if !std::fs::metadata(path)?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the user file is not a regular file",
+        ));
+    }
+    let file = std::fs::File::open(path)?;
+    let mut bytes = Vec::new();
+    file.take(MAX_USER_FILE_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_USER_FILE_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the user file is larger than 8 MiB",
+        ));
+    }
+    decode(&bytes)
 }
 
 /// The text of user file contents, decrypted if needed. Plain text must be
@@ -69,7 +87,14 @@ pub fn write(path: &Path, text: &str) -> io::Result<()> {
         let sequence = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
         name.push(format!(".tmp{}-{sequence}", std::process::id()));
         let tmp = std::path::PathBuf::from(name);
-        match OpenOptions::new().write(true).create_new(true).open(&tmp) {
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        match options.open(&tmp) {
             Ok(file) => break (tmp, file),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e),
@@ -88,15 +113,22 @@ pub fn write(path: &Path, text: &str) -> io::Result<()> {
 /// Rewrites an encrypted file as plain text. Returns whether it did. A file
 /// that cannot be decrypted is an error and stays as it is.
 pub fn unprotect_existing(path: &Path) -> io::Result<bool> {
-    let bytes = match std::fs::read(path) {
-        Ok(bytes) => bytes,
+    match std::fs::metadata(path) {
+        Ok(meta) if meta.is_file() => {}
+        Ok(_) => return Ok(false),
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(e) => return Err(e),
-    };
-    if !is_encrypted_bytes(&bytes) {
+    }
+    let mut file = std::fs::File::open(path)?;
+    // Only read the header here: a plain file may be large, and callers run
+    // this for every user file on startup.
+    let mut head = [0u8; HEADER_LEN];
+    let n = file.read(&mut head)?;
+    if !is_encrypted_bytes(&head[..n]) {
         return Ok(false);
     }
-    let text = decode(&bytes)?;
+    drop(file);
+    let text = read(path)?;
     write(path, &text)?;
     Ok(true)
 }

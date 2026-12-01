@@ -10,7 +10,8 @@
 use std::io;
 use std::path::Path;
 
-const HEADER: &str = "# Conversions reported in Sweet IME. Check them with `sweet-cli <dict> eval <this file>`.\n";
+const HEADER: &str =
+    "# Conversions reported in Sweet IME. Check them with `sweet-cli <dict> eval <this file>`.\n";
 
 /// Where new issues for reports are filed.
 pub const ISSUE_URL: &str = "https://github.com/frost-1256/sweet-ime/issues/new";
@@ -28,15 +29,19 @@ pub struct Report {
 
 impl Report {
     fn line(&self) -> String {
-        format!("OK:\t{}\t\tConversion Expected\t{}", self.reading, self.text)
+        format!(
+            "OK:\t{}\t\tConversion Expected\t{}",
+            self.reading, self.text
+        )
     }
 
     fn parse(line: &str) -> Option<Self> {
-        let f: Vec<&str> = line.split('\t').collect();
+        let f: Vec<&str> = line.splitn(5, '\t').collect();
         match f[..] {
-            [_, reading, _, "Conversion Expected", text] => {
-                Some(Self { reading: reading.to_string(), text: text.to_string() })
-            }
+            [_, reading, _, "Conversion Expected", text] => Some(Self {
+                reading: reading.to_string(),
+                text: text.to_string(),
+            }),
             _ => None,
         }
     }
@@ -44,7 +49,9 @@ impl Report {
     /// Whether the report can be stored: one line, not empty, not too long.
     fn is_valid(&self) -> bool {
         [&self.reading, &self.text].iter().all(|s| {
-            !s.trim().is_empty() && s.chars().count() <= MAX_CHARS && !s.chars().any(char::is_control)
+            !s.trim().is_empty()
+                && s.chars().count() <= MAX_CHARS
+                && !s.chars().any(char::is_control)
         })
     }
 }
@@ -52,7 +59,11 @@ impl Report {
 /// The reports in `path`, oldest first; none if the file is missing.
 pub fn load(path: &Path) -> io::Result<Vec<Report>> {
     match crate::user_file::read(path) {
-        Ok(text) => Ok(text.lines().filter(|l| !l.starts_with('#')).filter_map(Report::parse).collect()),
+        Ok(text) => Ok(text
+            .lines()
+            .filter(|l| !l.starts_with('#'))
+            .filter_map(Report::parse)
+            .collect()),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(e) => Err(e),
     }
@@ -72,7 +83,10 @@ pub fn save(path: &Path, reports: &[Report]) -> io::Result<()> {
 /// Adds a report to `path`. Returns whether it was new.
 pub fn add(path: &Path, report: Report) -> io::Result<bool> {
     if !report.is_valid() {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a reportable conversion"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a reportable conversion",
+        ));
     }
     let mut reports = load(path)?;
     // The same reading again: the latest choice counts.
@@ -129,7 +143,9 @@ fn encode(s: &str) -> String {
     let mut out = String::with_capacity(s.len() * 3);
     for b in s.bytes() {
         match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
             _ => out.push_str(&format!("%{b:02X}")),
         }
     }
@@ -141,7 +157,10 @@ mod tests {
     use super::*;
 
     fn report(reading: &str, text: &str) -> Report {
-        Report { reading: reading.into(), text: text.into() }
+        Report {
+            reading: reading.into(),
+            text: text.into(),
+        }
     }
 
     #[test]
@@ -153,7 +172,13 @@ mod tests {
         assert!(!add(&path, report("ほかにあんある", "他に案ある")).unwrap());
         assert!(add(&path, report("きかい", "機会")).unwrap());
         assert!(add(&path, report("ほかにあんある", "ほかに案ある")).unwrap());
-        assert_eq!(load(&path).unwrap(), [report("きかい", "機会"), report("ほかにあんある", "ほかに案ある")]);
+        assert_eq!(
+            load(&path).unwrap(),
+            [
+                report("きかい", "機会"),
+                report("ほかにあんある", "ほかに案ある")
+            ]
+        );
         assert!(add(&path, report("a\tb", "x")).is_err());
         save(&path, &[]).unwrap();
         assert!(!path.exists());
@@ -162,10 +187,8 @@ mod tests {
 
     #[test]
     fn removing_a_report_keeps_changes_since_the_list_was_loaded() {
-        let dir = std::env::temp_dir().join(format!(
-            "sweet-ime-report-removal-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("sweet-ime-report-removal-{}", std::process::id()));
         let path = dir.join("reports.tsv");
         let selected = report("ほん", "本");
         add(&path, selected.clone()).unwrap();

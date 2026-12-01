@@ -6,3 +6,13 @@
 /dist
 /data/*.swz
 /out
+*.jks
+*.keystore
+*.pass
+*.pem
+*.p12
+*.pfx
+.env
+.env.*
+.wrangler/
+sweet-ime-signing*

@@ -78,7 +78,9 @@ impl PosClass {
             "記号" if matches!(p1, "読点" | "句点" | "括弧閉") => Self::Functional,
             "接頭詞" => Self::Prefix,
             "記号" if p1 == "括弧開" => Self::Prefix,
-            "名詞" | "動詞" | "形容詞" if matches!(p1, "接尾" | "接尾可能") => Self::Functional,
+            "名詞" | "動詞" | "形容詞" if matches!(p1, "接尾" | "接尾可能") => {
+                Self::Functional
+            }
             "動詞" | "形容詞" if p1 == "非自立" => Self::Functional,
             "名詞" if matches!(p1, "特殊" | "非自立") && p2 == "助動詞語幹" => {
                 Self::Functional
@@ -87,12 +89,7 @@ impl PosClass {
             "名詞"
                 if !matches!(
                     p1,
-                    "非自立"
-                        | "代名詞"
-                        | "副詞可能"
-                        | "接続詞的"
-                        | "ナイ形容詞語幹"
-                        | "引用文字列"
+                    "非自立" | "代名詞" | "副詞可能" | "接続詞的" | "ナイ形容詞語幹" | "引用文字列"
                 ) =>
             {
                 Self::Noun
@@ -177,7 +174,6 @@ pub struct Dictionary {
     ent_count: usize,
     str_off: usize,
     str_end: usize,
-    str_utf8: bool,
     conn_off: usize,
     /// Precomputed coarse POS class and feature flags per POS id (`dim` bytes).
     pos_meta: Box<[u8]>,
@@ -207,6 +203,9 @@ impl Dictionary {
         // SAFETY: the dictionary file is treated as read-only and must not be
         // modified while mapped; all offsets are bounds-checked below.
         let map = Arc::new(unsafe { Mmap::map(&file)? });
+        if map.len() as u64 != file.metadata()?.len() {
+            return Err(invalid("dictionary changed while opening"));
+        }
         let b: &[u8] = &map;
         if b.len() < HEADER_LEN || &b[..8] != MAGIC {
             return Err(invalid("not a sweet-ime dictionary"));
@@ -220,7 +219,8 @@ impl Dictionary {
             usize::try_from(rd_u64(b, at)).map_err(|_| invalid("dictionary section too large"))
         };
         let section_end = |start: usize, count: usize, width: usize| {
-            count.checked_mul(width)
+            count
+                .checked_mul(width)
                 .and_then(|len| start.checked_add(len))
                 .filter(|&end| end <= b.len())
                 .ok_or_else(|| invalid("truncated dictionary"))
@@ -237,8 +237,11 @@ impl Dictionary {
         let class_off = section_end(conn_off, dim, dim * 2)?;
         let class_end = section_end(class_off, dim, 1)?;
         let feat_off = read_size(72)?;
-        if fst_off < HEADER_LEN || ent_off < fst_end || str_off < ent_end
-            || conn_off < str_end || (feat_off != 0 && feat_off < class_end)
+        if fst_off < HEADER_LEN
+            || ent_off < fst_end
+            || str_off < ent_end
+            || conn_off < str_end
+            || (feat_off != 0 && feat_off < class_end)
         {
             return Err(invalid("overlapping dictionary sections"));
         }
@@ -254,9 +257,7 @@ impl Dictionary {
         } else {
             root == (fst_len - footer - 1) as u64
         };
-        if !valid_root
-            || usize::try_from(rd_u64(fst_bytes, fst_len - footer)).is_err()
-        {
+        if !valid_root || usize::try_from(rd_u64(fst_bytes, fst_len - footer)).is_err() {
             return Err(invalid("invalid dictionary index footer"));
         }
         let fst = fst::Map::new(Bytes(map.clone(), fst_off, fst_len))
@@ -264,7 +265,6 @@ impl Dictionary {
         if version >= 3 {
             fst.as_fst().verify().map_err(|e| invalid(&e.to_string()))?;
         }
-        let str_utf8 = std::str::from_utf8(&b[str_off..str_end]).is_ok();
         let mut pos_meta = Vec::with_capacity(dim);
         let feat_offs: Box<[u32]> = if feat_off != 0 {
             let mut offs = Vec::with_capacity(dim + 1);
@@ -276,8 +276,8 @@ impl Dictionary {
                 let start = section_end(o, 2, 1)?;
                 let n = rd_u16(b, o) as usize;
                 let end = section_end(start, n, 1)?;
-                let feat = std::str::from_utf8(&b[start..end])
-                    .map_err(|_| invalid("bad POS feature"))?;
+                let feat =
+                    std::str::from_utf8(&b[start..end]).map_err(|_| invalid("bad POS feature"))?;
                 pos_meta.push(classify_meta(feat));
                 o = end;
             }
@@ -300,7 +300,6 @@ impl Dictionary {
             ent_count,
             str_off,
             str_end,
-            str_utf8,
             conn_off,
             pos_meta: pos_meta.into_boxed_slice(),
             feat_base: feat_off,
@@ -328,8 +327,7 @@ impl Dictionary {
         }
         let start = self.feat_base + self.feat_offs[i] as usize + 2;
         let end = self.feat_base + self.feat_offs[i + 1] as usize;
-        // SAFETY: offsets and UTF-8 validity were checked in `Dictionary::open`.
-        Some(unsafe { std::str::from_utf8_unchecked(&self.map[start..end]) })
+        std::str::from_utf8(&self.map[start..end]).ok()
     }
 
     pub fn pos_count(&self) -> usize {
@@ -348,8 +346,21 @@ impl Dictionary {
     /// left id of the next word.
     #[inline]
     pub fn connection(&self, rid: u16, lid: u16) -> i32 {
-        let o = self.conn_off + (rid as usize * self.dim + lid as usize) * 2;
-        i16::from_le_bytes([self.map[o], self.map[o + 1]]) as i32
+        let (row, col) = (usize::from(rid), usize::from(lid));
+        if row >= self.dim || col >= self.dim {
+            return 0;
+        }
+        let Some(o) = row
+            .checked_mul(self.dim)
+            .and_then(|n| n.checked_add(col))
+            .and_then(|n| n.checked_mul(2))
+            .and_then(|n| n.checked_add(self.conn_off))
+        else {
+            return 0;
+        };
+        self.map
+            .get(o..o + 2)
+            .map_or(0, |b| i16::from_le_bytes([b[0], b[1]]) as i32)
     }
 
     /// Contiguous connection-cost row for `rid` on little-endian platforms when
@@ -373,19 +384,26 @@ impl Dictionary {
 
     #[inline]
     pub fn pos_class(&self, id: u16) -> PosClass {
-        PosClass::from_u8(self.pos_meta[id as usize] & META_CLASS_MASK)
+        self.pos_meta
+            .get(id as usize)
+            .map_or(PosClass::Content, |m| {
+                PosClass::from_u8(m & META_CLASS_MASK)
+            })
     }
 
     #[inline]
     pub(crate) fn is_bos_auxiliary(&self, id: u16) -> bool {
-        self.pos_meta.get(id as usize).is_some_and(|m| m & META_BOS_AUX != 0)
+        self.pos_meta
+            .get(id as usize)
+            .is_some_and(|m| m & META_BOS_AUX != 0)
     }
 
     #[inline]
     pub(crate) fn is_known_non_noun(&self, id: u16) -> bool {
-        self.pos_meta.get(id as usize).is_some_and(|m| m & META_NON_NOUN != 0)
+        self.pos_meta
+            .get(id as usize)
+            .is_some_and(|m| m & META_NON_NOUN != 0)
     }
-
 
     fn entry_range(&self, packed: u64) -> Option<std::ops::Range<usize>> {
         let first = usize::try_from(packed >> 24).ok()?;
@@ -397,31 +415,30 @@ impl Dictionary {
     fn entries(&self, packed: u64) -> impl Iterator<Item = Entry<'_>> {
         let b: &[u8] = &self.map;
         let str_bytes = &b[self.str_off..self.str_end];
-        let str_table = self
-            .str_utf8
-            // SAFETY: `self.str_utf8` was verified in `Dictionary::open`.
-            .then(|| unsafe { std::str::from_utf8_unchecked(str_bytes) });
-        self.entry_range(packed).into_iter().flatten().filter_map(move |i| {
-            let o = self.ent_off + i * ENTRY_LEN;
-            let lid = rd_u16(b, o);
-            let rid = rd_u16(b, o + 2);
-            if usize::from(lid) >= self.dim || usize::from(rid) >= self.dim {
-                return None;
-            }
-            let slen = rd_u16(b, o + 6) as usize;
-            let soff = rd_u32(b, o + 8) as usize;
-            let end = soff.checked_add(slen)?;
-            let surface = match str_table {
-                Some(s) => s.get(soff..end)?,
-                None => std::str::from_utf8(str_bytes.get(soff..end)?).ok()?,
-            };
-            Some(Entry {
-                lid,
-                rid,
-                cost: rd_u16(b, o + 4) as i16,
-                surface,
+        self.entry_range(packed)
+            .into_iter()
+            .flatten()
+            .filter_map(move |i| {
+                let o = self.ent_off + i * ENTRY_LEN;
+                let lid = rd_u16(b, o);
+                let rid = rd_u16(b, o + 2);
+                if usize::from(lid) >= self.dim || usize::from(rid) >= self.dim {
+                    return None;
+                }
+                let slen = rd_u16(b, o + 6) as usize;
+                let soff = rd_u32(b, o + 8) as usize;
+                let end = soff.checked_add(slen)?;
+                // Validate each surface instead of trusting the whole table once:
+                // a file changed while mapped must not yield an invalid `&str`,
+                // and this stays O(surface) rather than O(table).
+                let surface = std::str::from_utf8(str_bytes.get(soff..end)?).ok()?;
+                Some(Entry {
+                    lid,
+                    rid,
+                    cost: rd_u16(b, o + 4) as i16,
+                    surface,
+                })
             })
-        })
     }
 
     /// All words whose reading is exactly `reading`.
@@ -444,17 +461,15 @@ impl Dictionary {
 
     /// Calls `f(reading_len_bytes, lid, rid, cost)` for every word whose
     /// reading is a prefix of `text`, without decoding surface strings.
-    pub(crate) fn common_prefix_costs(
-        &self,
-        text: &str,
-        mut f: impl FnMut(usize, u16, u16, i16),
-    ) {
+    pub(crate) fn common_prefix_costs(&self, text: &str, mut f: impl FnMut(usize, u16, u16, i16)) {
         let fst = self.fst.as_fst();
         let mut node = fst.root();
         let mut out = Output::zero();
         let b: &[u8] = &self.map;
         for (i, &byte) in text.as_bytes().iter().enumerate() {
-            let Some(ti) = node.find_input(byte) else { return };
+            let Some(ti) = node.find_input(byte) else {
+                return;
+            };
             let t = node.transition(ti);
             out = out.cat(t.out);
             node = fst.node(t.addr);
@@ -480,7 +495,9 @@ impl Dictionary {
         let mut node = fst.root();
         let mut out = Output::zero();
         for (i, &byte) in text.as_bytes().iter().enumerate() {
-            let Some(ti) = node.find_input(byte) else { return };
+            let Some(ti) = node.find_input(byte) else {
+                return;
+            };
             let t = node.transition(ti);
             out = out.cat(t.out);
             node = fst.node(t.addr);
@@ -594,9 +611,14 @@ pub fn build(
         .unwrap_or(0) as u16;
 
     entries.sort_by(|a, b| {
-        a.reading.as_bytes().cmp(b.reading.as_bytes()).then(a.cost.cmp(&b.cost))
+        a.reading
+            .as_bytes()
+            .cmp(b.reading.as_bytes())
+            .then(a.cost.cmp(&b.cost))
     });
-    entries.dedup_by(|a, b| a.reading == b.reading && a.surface == b.surface && a.lid == b.lid && a.rid == b.rid);
+    entries.dedup_by(|a, b| {
+        a.reading == b.reading && a.surface == b.surface && a.lid == b.lid && a.rid == b.rid
+    });
 
     let mut strings: Vec<u8> = Vec::new();
     let mut string_ids: std::collections::HashMap<String, u32> = Default::default();
@@ -614,7 +636,10 @@ pub fn build(
             return Err(invalid("too many homophones"));
         }
         builder
-            .insert(entries[i].reading.as_bytes(), ((i as u64) << 24) | count as u64)
+            .insert(
+                entries[i].reading.as_bytes(),
+                ((i as u64) << 24) | count as u64,
+            )
             .map_err(|e| invalid(&e.to_string()))?;
         for e in &entries[i..j] {
             let off = *string_ids.entry(e.surface.clone()).or_insert_with(|| {

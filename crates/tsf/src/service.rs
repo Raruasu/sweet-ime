@@ -527,7 +527,7 @@ impl TextService_Impl {
         edit::request(ctx, tid, move |ec| {
             update_document(&this, ec, &target)?;
             if let Some(reading) = &cloud_reading
-                && document::private_field(&target, ec).ok() == Some(false)
+                && document::feedback_field(&target, ec)
             {
                 let mut st = this.st.borrow_mut();
                 if let Some(hwnd) = st.window.as_ref().map(CandidateWindow::raw) {
@@ -972,8 +972,10 @@ impl ITfFunction_Impl for TextService_Impl {
 
 impl ITfFnConfigure_Impl for TextService_Impl {
     fn Show(&self, _parent: HWND, _langid: u16, _profile: *const GUID) -> Result<()> {
-        crate::launch_settings();
-        Ok(())
+        crate::guard(|| {
+            crate::launch_settings();
+            Ok(())
+        })
     }
 }
 

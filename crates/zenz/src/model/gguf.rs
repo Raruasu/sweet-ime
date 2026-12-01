@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::io;
 use std::path::Path;
 
-use super::weights::{f16_to_f32, invalid, layer_from};
+use super::weights::{checked_config, f16_to_f32, invalid, layer_from};
 use super::{Config, Model, R, Store};
 
 const GGUF_MAGIC: &[u8; 4] = b"GGUF";
@@ -542,6 +542,7 @@ impl Model {
                 cfg.n_head, cfg.n_embd
             )));
         }
+        checked_config(&cfg)?;
 
         cur.check_count(tensor_count, MIN_TENSOR_INFO_BYTES)?;
         let mut infos = HashMap::new();

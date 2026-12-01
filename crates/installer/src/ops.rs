@@ -27,8 +27,9 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 pub type Result<T> = std::result::Result<T, String>;
 
 pub fn target_dir() -> PathBuf {
-    let pf = std::env::var_os("ProgramFiles").unwrap_or_else(|| r"C:\Program Files".into());
-    PathBuf::from(pf).join("SweetIME")
+    known_folder(&windows::Win32::UI::Shell::FOLDERID_ProgramFiles)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Program Files"))
+        .join("SweetIME")
 }
 
 pub fn has_shortcut() -> bool {
@@ -36,8 +37,10 @@ pub fn has_shortcut() -> bool {
 }
 
 fn shortcut_path() -> PathBuf {
-    let pd = std::env::var_os("ProgramData").unwrap_or_else(|| r"C:\ProgramData".into());
-    PathBuf::from(pd).join(r"Microsoft\Windows\Start Menu\Programs").join("Sweet IME の設定.lnk")
+    known_folder(&windows::Win32::UI::Shell::FOLDERID_ProgramData)
+        .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"))
+        .join(r"Microsoft\Windows\Start Menu\Programs")
+        .join("Sweet IME の設定.lnk")
 }
 
 pub fn is_installed() -> bool {
@@ -190,8 +193,22 @@ pub fn write_uninstaller(target: &Path) -> Result<()> {
 }
 
 fn system_dir(name: &str) -> PathBuf {
-    let win = std::env::var_os("windir").unwrap_or_else(|| r"C:\Windows".into());
-    PathBuf::from(win).join(name)
+    known_folder(&windows::Win32::UI::Shell::FOLDERID_Windows)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+        .join(name)
+}
+
+/// A known folder resolved by the shell, never from an environment variable
+/// that the user can override before elevation.
+fn known_folder(id: &windows::core::GUID) -> Option<PathBuf> {
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::SHGetKnownFolderPath;
+    unsafe {
+        let path = SHGetKnownFolderPath(id, Default::default(), None).ok()?;
+        let text = path.to_string().ok()?;
+        CoTaskMemFree(Some(path.0 as *const _));
+        Some(PathBuf::from(text))
+    }
 }
 
 /// Registers (or with `unregister` removes) the DLL for one architecture.
@@ -393,9 +410,12 @@ pub fn remove_files(target: &Path) -> bool {
 
 /// Per-user settings, learning history and the downloaded model.
 pub fn remove_user_data() {
-    for var in ["APPDATA", "LOCALAPPDATA"] {
-        if let Some(d) = std::env::var_os(var) {
-            let p = PathBuf::from(d).join("SweetIME");
+    for id in [
+        &windows::Win32::UI::Shell::FOLDERID_RoamingAppData,
+        &windows::Win32::UI::Shell::FOLDERID_LocalAppData,
+    ] {
+        if let Some(d) = known_folder(id) {
+            let p = d.join("SweetIME");
             if p.exists() && std::fs::remove_dir_all(&p).is_err() {
                 remove_files(&p);
             }

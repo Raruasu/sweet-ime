@@ -61,6 +61,9 @@ pub fn consent() -> Option<Consent> {
 /// share the input method's settings directory.
 pub fn consent_at(path: &Path) -> Option<Consent> {
     let endpoint = endpoint()?;
+    if !std::fs::metadata(path).ok()?.is_file() {
+        return None;
+    }
     let mut receipt = String::new();
     std::fs::File::open(path)
         .ok()?
@@ -98,7 +101,7 @@ pub fn enable_at(path: &Path, invite: &str) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    std::fs::write(path, format!("{invite}\n{url}\n{}", stamp.as_nanos()))
+    crate::user_file::write(path, &format!("{invite}\n{url}\n{}", stamp.as_nanos()))
 }
 
 pub fn disable() -> io::Result<()> {
@@ -462,7 +465,14 @@ fn system_post(url: &str, invite: &str, body: &str) -> io::Result<()> {
     #[cfg(not(windows))]
     let (mut command, null) = {
         let system = Path::new("/usr/bin/curl");
-        (Command::new(if system.exists() { system } else { Path::new("curl") }), "/dev/null")
+        (
+            Command::new(if system.exists() {
+                system
+            } else {
+                Path::new("curl")
+            }),
+            "/dev/null",
+        )
     };
     let mut child = command
         .args([

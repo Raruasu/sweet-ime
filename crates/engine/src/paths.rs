@@ -82,6 +82,29 @@ fn settings_read_path(name: &str) -> Option<PathBuf> {
     config_dir().map(|dir| dir.join(name))
 }
 
+/// Reads a settings file with a size limit. Settings are small; anything
+/// larger is treated as unreadable so a planted file cannot exhaust memory.
+fn read_setting(path: &std::path::Path) -> std::io::Result<String> {
+    use std::io::Read;
+    const MAX_SETTING_BYTES: u64 = 256 * 1024;
+    if !std::fs::metadata(path)?.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "the settings path is not a regular file",
+        ));
+    }
+    let file = std::fs::File::open(path)?;
+    if file.metadata()?.len() > MAX_SETTING_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "the settings file is larger than 256 KiB",
+        ));
+    }
+    let mut text = String::new();
+    file.take(MAX_SETTING_BYTES).read_to_string(&mut text)?;
+    Ok(text)
+}
+
 #[cfg(windows)]
 const SHARED_SETTINGS: [&str; 6] = [
     "config.txt",
@@ -112,7 +135,11 @@ pub fn sync_app_container_settings() -> std::io::Result<()> {
         .join("app-container-settings");
     if !*prepared || !shared.is_dir() {
         std::fs::create_dir_all(&shared)?;
-        let status = std::process::Command::new("icacls.exe")
+        let icacls = std::env::var_os("SystemRoot")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+            .join(r"System32\icacls.exe");
+        let status = std::process::Command::new(icacls)
             .arg(&shared)
             .args(["/grant:r", "*S-1-15-2-1:(OI)(CI)RX", "/Q"])
             .creation_flags(0x0800_0000)
@@ -188,7 +215,7 @@ pub fn user_theme_file() -> Option<PathBuf> {
 
 pub fn load_user_theme() -> crate::UserTheme {
     settings_read_path("user_theme.txt")
-        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|p| read_setting(&p).ok())
         .map(|t| crate::UserTheme::parse(&t))
         .unwrap_or_default()
 }
@@ -211,7 +238,7 @@ pub fn load_saved_user_themes() -> std::io::Result<Vec<crate::theme::SavedUserTh
     let Some(p) = saved_user_themes_file() else {
         return Ok(Vec::new());
     };
-    match std::fs::read_to_string(p) {
+    match read_setting(&p) {
         Ok(text) => Ok(crate::theme::parse_saved_user_themes(&text)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(e) => Err(e),
@@ -221,21 +248,7 @@ pub fn load_saved_user_themes() -> std::io::Result<Vec<crate::theme::SavedUserTh
 pub fn save_saved_user_themes(themes: &[crate::theme::SavedUserTheme]) -> std::io::Result<()> {
     let p =
         saved_user_themes_file().ok_or_else(|| std::io::Error::other("no settings directory"))?;
-    let dir = p
-        .parent()
-        .ok_or_else(|| std::io::Error::other("no settings directory"))?;
-    std::fs::create_dir_all(dir)?;
-    let tmp = dir.join(format!("user_themes.{}.tmp", std::process::id()));
-    let content = crate::theme::format_saved_user_themes(themes);
-    if let Err(e) = std::fs::write(&tmp, content) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e);
-    }
-    if let Err(e) = std::fs::rename(&tmp, &p) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e);
-    }
-    Ok(())
+    crate::user_file::write(&p, &crate::theme::format_saved_user_themes(themes))
 }
 
 /// The Windows candidate window's font family, one name per file.
@@ -247,7 +260,7 @@ pub fn candidate_font_file() -> Option<PathBuf> {
 #[cfg(windows)]
 pub fn load_candidate_font() -> String {
     settings_read_path("candidate-font.txt")
-        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|p| read_setting(&p).ok())
         .and_then(|text| text.lines().next().map(str::trim).map(str::to_owned))
         .unwrap_or_default()
 }
@@ -354,7 +367,7 @@ pub fn zenz_file() -> Option<PathBuf> {
 /// Reads the settings file; defaults when missing or unreadable.
 pub fn load_options() -> crate::Options {
     settings_read_path("config.txt")
-        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|p| read_setting(&p).ok())
         .map(|t| crate::Options::parse(&t))
         .unwrap_or_default()
 }
@@ -377,7 +390,7 @@ pub fn apps_file() -> Option<PathBuf> {
 /// Reads the per-application modes; none when the file is missing.
 pub fn load_app_modes() -> crate::app_modes::AppModes {
     settings_read_path("apps.txt")
-        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|p| read_setting(&p).ok())
         .map(|t| crate::app_modes::AppModes::parse(&t))
         .unwrap_or_default()
 }
@@ -400,7 +413,7 @@ pub fn keymap_file() -> Option<PathBuf> {
 /// Reads the key bindings; the built-in layout when the file is missing.
 pub fn load_keymap() -> crate::Keymap {
     settings_read_path("keymap.txt")
-        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|p| read_setting(&p).ok())
         .map(|t| crate::Keymap::parse(&t))
         .unwrap_or_default()
 }
@@ -472,10 +485,6 @@ pub fn apply_romaji_table() {
 /// single rename, so readers never see a partly written table.
 pub fn save_romaji_rules(rules: &[crate::romaji::Rule]) -> std::io::Result<()> {
     let p = romaji_table_file().ok_or_else(|| std::io::Error::other("no settings directory"))?;
-    let dir = p
-        .parent()
-        .ok_or_else(|| std::io::Error::other("no settings directory"))?;
-    std::fs::create_dir_all(dir)?;
     // A table read from UTF-16 can grow in UTF-8. Keep the old file rather
     // than save one that would not load.
     let text = crate::romaji::format_rules(rules);
@@ -485,12 +494,7 @@ pub fn save_romaji_rules(rules: &[crate::romaji::Rule]) -> std::io::Result<()> {
             "the table is larger than 1 MiB",
         ));
     }
-    let tmp = dir.join(format!("romaji.{}.tmp", std::process::id()));
-    let result = std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, &p));
-    if result.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    result?;
+    crate::user_file::write(&p, &text)?;
     settings_saved()
 }
 

@@ -28,8 +28,12 @@ fn to_java(env: &mut JNIEnv, s: Option<String>) -> jstring {
     }
 }
 
-unsafe fn ctx<'a>(p: jlong) -> &'a mut Context {
-    unsafe { &mut *(p as *mut Context) }
+unsafe fn ctx<'a>(p: jlong) -> Option<&'a mut Context> {
+    if p == 0 {
+        None
+    } else {
+        Some(unsafe { &mut *(p as *mut Context) })
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -68,7 +72,9 @@ pub unsafe extern "system" fn Java_io_github_sweetime_Native_key(
     p: jlong,
     code: jint,
 ) -> jstring {
-    let c = unsafe { ctx(p) };
+    let Some(c) = (unsafe { ctx(p) }) else {
+        return std::ptr::null_mut();
+    };
     let s = guard(None, || c.key(code));
     to_java(&mut env, s)
 }
@@ -82,7 +88,9 @@ pub unsafe extern "system" fn Java_io_github_sweetime_Native_symbol(
     p: jlong,
     code: jint,
 ) -> jstring {
-    let c = unsafe { ctx(p) };
+    let Some(c) = (unsafe { ctx(p) }) else {
+        return std::ptr::null_mut();
+    };
     let s = guard(None, || c.symbol(char::from_u32(code as u32)?));
     to_java(&mut env, s)
 }
@@ -96,7 +104,9 @@ pub unsafe extern "system" fn Java_io_github_sweetime_Native_select(
     p: jlong,
     index: jint,
 ) -> jstring {
-    let c = unsafe { ctx(p) };
+    let Some(c) = (unsafe { ctx(p) }) else {
+        return std::ptr::null_mut();
+    };
     let s = guard(None, || Some(c.select(index.max(0) as usize)));
     to_java(&mut env, s)
 }
@@ -111,7 +121,9 @@ pub unsafe extern "system" fn Java_io_github_sweetime_Native_undoCommit(
     text: JString,
 ) -> jstring {
     let text = to_string(&mut env, &text);
-    let c = unsafe { ctx(p) };
+    let Some(c) = (unsafe { ctx(p) }) else {
+        return std::ptr::null_mut();
+    };
     let s = guard(None, || c.undo_commit(&text));
     to_java(&mut env, s)
 }
@@ -124,7 +136,9 @@ pub unsafe extern "system" fn Java_io_github_sweetime_Native_commitAll(
     _: JClass,
     p: jlong,
 ) -> jstring {
-    let c = unsafe { ctx(p) };
+    let Some(c) = (unsafe { ctx(p) }) else {
+        return std::ptr::null_mut();
+    };
     let s = guard(None, || Some(c.commit_all()));
     to_java(&mut env, s)
 }
@@ -133,7 +147,7 @@ pub unsafe extern "system" fn Java_io_github_sweetime_Native_commitAll(
 /// `p` is a live context.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn Java_io_github_sweetime_Native_reset(_: JNIEnv, _: JClass, p: jlong) {
-    let c = unsafe { ctx(p) };
+    let Some(c) = (unsafe { ctx(p) }) else { return };
     guard((), || c.reset());
 }
 
@@ -145,7 +159,7 @@ pub unsafe extern "system" fn Java_io_github_sweetime_Native_reloadOptions(
     _: JClass,
     p: jlong,
 ) {
-    let c = unsafe { ctx(p) };
+    let Some(c) = (unsafe { ctx(p) }) else { return };
     guard((), || c.reload_options());
 }
 
@@ -157,7 +171,9 @@ pub unsafe extern "system" fn Java_io_github_sweetime_Native_converting(
     _: JClass,
     p: jlong,
 ) -> jboolean {
-    let c = unsafe { ctx(p) };
+    let Some(c) = (unsafe { ctx(p) }) else {
+        return 0;
+    };
     guard(false, || c.converting()) as jboolean
 }
 
@@ -170,7 +186,7 @@ pub unsafe extern "system" fn Java_io_github_sweetime_Native_setLeftContext(
     p: jlong,
     text: JString,
 ) {
-    let c = unsafe { ctx(p) };
+    let Some(c) = (unsafe { ctx(p) }) else { return };
     let t = to_string(&mut env, &text);
     guard((), || c.set_left_context(&t));
 }
@@ -183,7 +199,9 @@ pub unsafe extern "system" fn Java_io_github_sweetime_Native_liveRequest(
     _: JClass,
     p: jlong,
 ) -> jstring {
-    let c = unsafe { ctx(p) };
+    let Some(c) = (unsafe { ctx(p) }) else {
+        return std::ptr::null_mut();
+    };
     let s = guard(None, || {
         c.live_request().map(|(r, l)| format!("{r}{FIELD}{l}"))
     });
@@ -198,7 +216,10 @@ pub unsafe extern "system" fn Java_io_github_sweetime_Native_cloudReading(
     _: JClass,
     p: jlong,
 ) -> jstring {
-    to_java(&mut env, guard(None, || unsafe { ctx(p) }.cloud_reading()))
+    let Some(c) = (unsafe { ctx(p) }) else {
+        return std::ptr::null_mut();
+    };
+    to_java(&mut env, guard(None, || c.cloud_reading()))
 }
 
 /// # Safety
@@ -211,9 +232,12 @@ pub unsafe extern "system" fn Java_io_github_sweetime_Native_applyCloud(
     reading: JString,
     items: JString,
 ) -> jstring {
+    let Some(c) = (unsafe { ctx(p) }) else {
+        return std::ptr::null_mut();
+    };
     let reading = to_string(&mut env, &reading);
     let items = to_string(&mut env, &items);
-    let snapshot = guard(None, || unsafe { ctx(p) }.apply_cloud(&reading, &items));
+    let snapshot = guard(None, || c.apply_cloud(&reading, &items));
     to_java(&mut env, snapshot)
 }
 
@@ -225,7 +249,9 @@ pub unsafe extern "system" fn Java_io_github_sweetime_Native_liveCommitRequest(
     _: JClass,
     p: jlong,
 ) -> jstring {
-    let c = unsafe { ctx(p) };
+    let Some(c) = (unsafe { ctx(p) }) else {
+        return std::ptr::null_mut();
+    };
     let s = guard(None, || {
         c.live_commit_request()
             .map(|(r, l)| format!("{r}{FIELD}{l}"))
@@ -244,7 +270,9 @@ pub unsafe extern "system" fn Java_io_github_sweetime_Native_commitRefinedLive(
     left: JString,
     surface: JString,
 ) -> jstring {
-    let c = unsafe { ctx(p) };
+    let Some(c) = (unsafe { ctx(p) }) else {
+        return std::ptr::null_mut();
+    };
     let reading = to_string(&mut env, &reading);
     let left = to_string(&mut env, &left);
     let surface = to_string(&mut env, &surface);
@@ -280,7 +308,9 @@ pub unsafe extern "system" fn Java_io_github_sweetime_Native_applyLive(
     reading: JString,
     surface: JString,
 ) -> jstring {
-    let c = unsafe { ctx(p) };
+    let Some(c) = (unsafe { ctx(p) }) else {
+        return std::ptr::null_mut();
+    };
     let reading = to_string(&mut env, &reading);
     let surface = to_string(&mut env, &surface);
     let s = guard(None, || c.apply_live(&reading, &surface));
@@ -320,7 +350,7 @@ pub unsafe extern "system" fn Java_io_github_sweetime_Native_setPrivate(
     p: jlong,
     on: jboolean,
 ) {
-    let c = unsafe { ctx(p) };
+    let Some(c) = (unsafe { ctx(p) }) else { return };
     guard((), || c.set_private(on != 0));
 }
 
@@ -361,34 +391,37 @@ pub extern "system" fn Java_io_github_sweetime_Native_updateUserWord(
     let old_surface = to_string(&mut env, &old_surface);
     let reading = to_string(&mut env, &reading);
     let surface = to_string(&mut env, &surface);
-    let error = guard(Some("ユーザー辞書を更新できませんでした".into()), || {
-        let Ok(mut dict) = UserDictionary::try_with_file(path) else {
-            return Some("ユーザー辞書を読み込めませんでした".into());
-        };
-        if old_reading.is_empty() && remove == 0 {
-            return dict
-                .add(&reading, &surface, DEFAULT_POS, "")
+    let error = guard(
+        Some("ユーザー辞書を更新できませんでした".into()),
+        || {
+            let Ok(mut dict) = UserDictionary::try_with_file(path) else {
+                return Some("ユーザー辞書を読み込めませんでした".into());
+            };
+            if old_reading.is_empty() && remove == 0 {
+                return dict
+                    .add(&reading, &surface, DEFAULT_POS, "")
+                    .err()
+                    .map(|error| error.to_string());
+            }
+            let Some(index) = dict
+                .words()
+                .iter()
+                .position(|word| word.reading == old_reading && word.surface == old_surface)
+            else {
+                return Some("この単語はユーザー辞書にありません".into());
+            };
+            if remove != 0 {
+                return dict
+                    .remove(index)
+                    .err()
+                    .map(|_| "単語を削除できませんでした".into());
+            }
+            let original = dict.words()[index].clone();
+            dict.replace(index, &reading, &surface, &original.pos, &original.comment)
                 .err()
-                .map(|error| error.to_string());
-        }
-        let Some(index) = dict
-            .words()
-            .iter()
-            .position(|word| word.reading == old_reading && word.surface == old_surface)
-        else {
-            return Some("この単語はユーザー辞書にありません".into());
-        };
-        if remove != 0 {
-            return dict
-                .remove(index)
-                .err()
-                .map(|_| "単語を削除できませんでした".into());
-        }
-        let original = dict.words()[index].clone();
-        dict.replace(index, &reading, &surface, &original.pos, &original.comment)
-            .err()
-            .map(|error| error.to_string())
-    });
+                .map(|error| error.to_string())
+        },
+    );
     to_java(&mut env, error)
 }
 
@@ -407,9 +440,7 @@ pub extern "system" fn Java_io_github_sweetime_Native_learnedCount(
     path: JString,
 ) -> jint {
     let path = to_string(&mut env, &path);
-    guard(0, || {
-        history_at(path).len() as jint
-    })
+    guard(0, || history_at(path).len() as jint)
 }
 
 /// Forgets what the user history at `path` learned in the last `secs`
@@ -502,7 +533,7 @@ pub unsafe extern "system" fn Java_io_github_sweetime_Native_setFeedbackField(
     on: jboolean,
     input_type: jint,
 ) {
-    let c = unsafe { ctx(p) };
+    let Some(c) = (unsafe { ctx(p) }) else { return };
     guard((), || c.set_feedback_field(on != 0, input_type));
 }
 

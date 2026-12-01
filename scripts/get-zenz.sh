@@ -51,7 +51,9 @@ else
 fi
 for f in $files; do
     echo "downloading $f"
-    curl -fsSL --retry 3 -o "$tmp/$f" "https://huggingface.co/$model/resolve/main/$f"
+    curl -q -fsSL --retry 3 --proto '=https' --proto-redir '=https' \
+        --max-time 900 --max-filesize 500000000 \
+        -o "$tmp/$f" "https://huggingface.co/$model/resolve/main/$f"
 done
 mkdir -p "$(dirname "$out")"
 "$tool" "$source" "$out.new"

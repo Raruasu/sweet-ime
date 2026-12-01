@@ -18,6 +18,8 @@ permissions:
 env:
   RUSTUP_TOOLCHAIN: stable
   MOZC_REF: 1527a4cd1217cec4611cd4bc8d46f8c66ea79e6a
+  # Ed25519 public key for the signed SHA256SUMS; empty disables manifest checks.
+  SWEET_IME_MANIFEST_PUBKEY: ${{ vars.SWEET_IME_MANIFEST_PUBKEY }}
 
 jobs:
   changes:
@@ -33,7 +35,7 @@ jobs:
     steps:
       - name: Check out PR merge commit
         if: github.event_name == 'pull_request'
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 2
           persist-credentials: false
@@ -137,12 +139,12 @@ jobs:
       # installer instead of rebuilding it for a changed option_env!.
       SWEET_IME_ALPHA_FEEDBACK_URL: ${{ vars.SWEET_IME_ALPHA_FEEDBACK_URL }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
       - name: Check out the Mozc dictionary
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: google/mozc
           ref: ${{ env.MOZC_REF }}
@@ -153,7 +155,7 @@ jobs:
       - name: Set up Rust
         run: rustup toolchain install stable --profile minimal --target i686-pc-windows-msvc
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
         with:
           # Only main saves: tag and PR runs restore its caches instead of
           # filling the 10 GB quota with copies that evict them.
@@ -161,7 +163,7 @@ jobs:
 
       - name: Cache the system dictionary
         id: dict-cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: data/system.dict
           key: dict-v1-${{ env.MOZC_REF }}-${{ hashFiles('scripts/build-dictionary.ps1', 'scripts/fetch-sudachidict.ps1', 'crates/dictc/**', 'crates/engine/src/dict.rs', 'crates/engine/src/romaji.rs', 'crates/engine/src/*.tsv') }}
@@ -176,7 +178,7 @@ jobs:
 
       - name: Cache the zenz model
         id: zenz-cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/zenz.swz
           key: zenz-v1-xsmall-${{ hashFiles('scripts/get-zenz.ps1', 'crates/zenz/**') }}
@@ -200,7 +202,7 @@ jobs:
           & $searchHarness
 
       - name: Store the installer
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: SweetIME-Windows
           path: out/SweetIME-Setup.exe
@@ -213,13 +215,13 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
       - name: Cache the system dictionary
         id: dict-cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: data/system.dict
           key: dict-v1-${{ env.MOZC_REF }}-${{ hashFiles('scripts/build-dictionary.ps1', 'scripts/fetch-sudachidict.ps1', 'crates/dictc/**', 'crates/engine/src/dict.rs', 'crates/engine/src/romaji.rs', 'crates/engine/src/*.tsv') }}
@@ -227,7 +229,7 @@ jobs:
 
       - name: Check out the Mozc dictionary
         if: steps.dict-cache.outputs.cache-hit != 'true'
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: google/mozc
           ref: ${{ env.MOZC_REF }}
@@ -238,7 +240,7 @@ jobs:
       - name: Set up Rust
         run: rustup toolchain install stable --profile minimal
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
         with:
           # Only main saves: tag and PR runs restore its caches instead of
           # filling the 10 GB quota with copies that evict them.
@@ -260,13 +262,13 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
       - name: Cache the system dictionary
         id: dict-cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: data/system.dict
           key: dict-v1-${{ env.MOZC_REF }}-${{ hashFiles('scripts/build-dictionary.ps1', 'scripts/fetch-sudachidict.ps1', 'crates/dictc/**', 'crates/engine/src/dict.rs', 'crates/engine/src/romaji.rs', 'crates/engine/src/*.tsv') }}
@@ -274,7 +276,7 @@ jobs:
 
       - name: Check out the Mozc dictionary
         if: steps.dict-cache.outputs.cache-hit != 'true'
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: google/mozc
           ref: ${{ env.MOZC_REF }}
@@ -285,7 +287,7 @@ jobs:
       - name: Set up Rust
         run: rustup toolchain install stable --profile minimal --target aarch64-linux-android --target x86_64-linux-android
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
         with:
           # Only main saves: tag and PR runs restore its caches instead of
           # filling the 10 GB quota with copies that evict them.
@@ -297,8 +299,6 @@ jobs:
 
       - name: Build the Android APK
         env:
-          KEYSTORE_B64: ${{ secrets.SWEET_ANDROID_KEYSTORE_B64 }}
-          SWEET_ANDROID_KEYSTORE_PASS: ${{ secrets.SWEET_ANDROID_KEYSTORE_PASS }}
           SWEET_IME_ALPHA_FEEDBACK_URL: ${{ vars.SWEET_IME_ALPHA_FEEDBACK_URL }}
         run: |
           # Kept in the Rust cache (~/.cargo/bin): installed once.
@@ -313,18 +313,27 @@ jobs:
           }
           $env:ANDROID_NDK_HOME = $env:ANDROID_NDK_LATEST_HOME
           $env:JAVA_HOME = $env:JAVA_HOME_17_X64
-          if ($env:KEYSTORE_B64) {
-            $ks = Join-Path $env:RUNNER_TEMP 'release.jks'
-            [IO.File]::WriteAllBytes($ks, [Convert]::FromBase64String($env:KEYSTORE_B64))
-            $env:SWEET_ANDROID_KEYSTORE = $ks
-          }
-          ./android/build.ps1 -Dictionary data/system.dict
+          # No signing key in this step: build.rs and proc macros must not see it.
+          ./android/build.ps1 -Dictionary data/system.dict -NoSign
+
+      - name: Sign the Android APK
+        if: github.ref_type == 'tag'
+        env:
+          KEYSTORE_B64: ${{ secrets.SWEET_ANDROID_KEYSTORE_B64 }}
+          SWEET_ANDROID_KEYSTORE_PASS: ${{ secrets.SWEET_ANDROID_KEYSTORE_PASS }}
+        run: |
+          $ks = Join-Path $env:RUNNER_TEMP 'release.jks'
+          [IO.File]::WriteAllBytes($ks, [Convert]::FromBase64String($env:KEYSTORE_B64))
+          $tools = Join-Path $env:ANDROID_HOME 'build-tools\36.0.0'
+          & (Join-Path $tools 'zipalign.exe') -f -p 4 out\SweetIME-Android-unsigned.apk out\SweetIME-Android-aligned.tmp.apk
+          & (Join-Path $tools 'apksigner.bat') sign --ks $ks --ks-pass env:SWEET_ANDROID_KEYSTORE_PASS --out out\SweetIME-Android.apk out\SweetIME-Android-aligned.tmp.apk
+          & (Join-Path $tools 'apksigner.bat') verify --print-certs out\SweetIME-Android.apk
 
       - name: Store the APK
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: SweetIME-Android
-          path: out/SweetIME-Android.apk
+          path: out/SweetIME-Android*.apk
           if-no-files-found: error
 
   android-smoke:
@@ -333,11 +342,11 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: SweetIME-Android
           path: out
@@ -355,7 +364,7 @@ jobs:
           api-level: 36
           arch: x86_64
           target: google_apis
-          script: bash android/tests/smoke.sh out/SweetIME-Android.apk
+          script: bash android/tests/smoke.sh out/SweetIME-Android-unsigned.apk
 
   linux:
     name: Test fcitx5 (${{ matrix.arch }})
@@ -372,7 +381,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
@@ -419,12 +428,12 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
       - name: Check out the Mozc dictionary
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: google/mozc
           ref: ${{ env.MOZC_REF }}
@@ -447,7 +456,7 @@ jobs:
             libgl1-mesa-dev libegl1-mesa-dev libx11-dev \
             libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
         with:
           # Only main saves: tag and PR runs restore its caches instead of
           # filling the 10 GB quota with copies that evict them.
@@ -455,7 +464,7 @@ jobs:
 
       - name: Cache the system dictionary
         id: dict-cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: data/system.dict
           key: dict-v1-${{ env.MOZC_REF }}-${{ hashFiles('scripts/build-dictionary.ps1', 'scripts/fetch-sudachidict.ps1', 'crates/dictc/**', 'crates/engine/src/dict.rs', 'crates/engine/src/romaji.rs', 'crates/engine/src/*.tsv') }}
@@ -467,7 +476,7 @@ jobs:
         run: bash scripts/package-linux.sh "${{ matrix.arch }}" "out/SweetIME-Linux-${{ matrix.arch }}.tar.gz"
 
       - name: Store the Linux package
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: SweetIME-Linux-${{ matrix.arch }}
           path: out/SweetIME-Linux-${{ matrix.arch }}.tar.gz
@@ -479,17 +488,61 @@ jobs:
     if: needs.changes.outputs.macos == 'true'
     uses: ./.github/workflows/macos.yml
 
+  audit:
+    name: Audit dependencies
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: rustsec/audit-check@69366f33c96575abad1ee0dba8212993eecbe998 # v2.0.0
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+  signing-check:
+    name: Check release signing key
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Sign and verify a test checksum
+        env:
+          SIGNING_KEY: ${{ secrets.SWEET_IME_SIGNING_KEY }}
+          MANIFEST_PUBKEY: ${{ vars.SWEET_IME_MANIFEST_PUBKEY }}
+        run: |
+          set -euo pipefail
+          test -n "$SIGNING_KEY" || { echo "::error::SWEET_IME_SIGNING_KEY is not set"; exit 1; }
+          test -n "$MANIFEST_PUBKEY" || { echo "::error::SWEET_IME_MANIFEST_PUBKEY is not set"; exit 1; }
+          printf 'test\n' > SHA256SUMS
+          key=$(mktemp)
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "$SIGNING_KEY" > "$key"
+          openssl pkeyutl -sign -rawin -inkey "$key" -in SHA256SUMS -out SHA256SUMS.sig.bin
+          base64 -w0 SHA256SUMS.sig.bin > SHA256SUMS.sig
+          printf '%s' "$MANIFEST_PUBKEY" | base64 -d > pub.raw
+          test "$(wc -c < pub.raw)" -eq 32 || { echo "::error::public key is not 32 bytes"; exit 1; }
+          { printf '\x30\x2a\x30\x05\x06\x03\x2b\x65\x70\x03\x21\x00'; cat pub.raw; } > pub.der
+          openssl pkey -pubin -inform DER -in pub.der -out pub.pem
+          openssl pkeyutl -verify -pubin -inkey pub.pem -rawin -in SHA256SUMS -sigfile SHA256SUMS.sig.bin
+          echo "signing key and public key match"
+
   release:
     name: Publish GitHub Release
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: [windows, test, android-smoke, linux, linux-package, macos]
+    needs: [windows, test, android-smoke, linux, linux-package, macos, audit]
     runs-on: ubuntu-latest
     permissions:
       contents: write
       id-token: write
       attestations: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -501,6 +554,10 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
           if git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            if [[ "$GITHUB_SHA" != "$(git rev-parse origin/main)" ]]; then
+              echo "::error::$RELEASE_TAG must point to the current main commit, not an older one."
+              exit 1
+            fi
             exit 0
           fi
           if [[ "$RELEASE_TAG" == *-* ]] && git merge-base --is-ancestor "$GITHUB_SHA" origin/develop; then
@@ -509,35 +566,66 @@ jobs:
           echo "::error::$RELEASE_TAG must point to a commit on main (or on develop for a pre-release tag)."
           exit 1
 
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: SweetIME-Windows
           path: out
 
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: SweetIME-Android
           path: out
 
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: SweetIME-macOS
           path: out
 
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: SweetIME-Linux-x86_64
           path: out
 
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: SweetIME-Linux-aarch64
           path: out
 
+      - name: Write checksums
+        run: |
+          cd out
+          sha256sum \
+            SweetIME-Setup.exe \
+            SweetIME-Android.apk \
+            SweetIME-macOS.zip \
+            SweetIME-Linux-x86_64.tar.gz \
+            SweetIME-Linux-aarch64.tar.gz > SHA256SUMS
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@f713795cb21599bc4e5c4b58cbad1da852d7eeb9 # v3
+
+      - name: Sign the checksums with cosign
+        run: cosign sign-blob --yes --bundle out/SHA256SUMS.bundle out/SHA256SUMS
+
+      - name: Sign the checksums with the release key
+        if: ${{ vars.SWEET_IME_MANIFEST_PUBKEY != '' }}
+        env:
+          SIGNING_KEY: ${{ secrets.SWEET_IME_SIGNING_KEY }}
+        run: |
+          if [ -z "$SIGNING_KEY" ]; then
+            echo "::error::SWEET_IME_SIGNING_KEY is not set"
+            exit 1
+          fi
+          key=$(mktemp)
+          printf '%s' "$SIGNING_KEY" > "$key"
+          openssl pkeyutl -sign -rawin -inkey "$key" -in out/SHA256SUMS -out out/SHA256SUMS.sig.bin
+          base64 -w0 out/SHA256SUMS.sig.bin > out/SHA256SUMS.sig
+          rm -f "$key" out/SHA256SUMS.sig.bin
+
       # Record where and how each package was built, so users can check a
       # download with `gh attestation verify <file> --repo frost-1256/sweet-ime`.
       - name: Attest the build provenance of the release packages
-        uses: actions/attest-build-provenance@v4
+        uses: actions/attest-build-provenance@8beda2b7ed98355c0e97c0a63bec38ae472e66c4 # v4
         with:
           subject-path: |
             out/SweetIME-Setup.exe
@@ -545,6 +633,8 @@ jobs:
             out/SweetIME-macOS.zip
             out/SweetIME-Linux-x86_64.tar.gz
             out/SweetIME-Linux-aarch64.tar.gz
+            out/SHA256SUMS
+            out/SHA256SUMS.bundle
 
       - name: Attach the release packages
         env:
@@ -558,6 +648,9 @@ jobs:
             out/SweetIME-macOS.zip
             out/SweetIME-Linux-x86_64.tar.gz
             out/SweetIME-Linux-aarch64.tar.gz
+            out/SHA256SUMS
+            out/SHA256SUMS.sig
+            out/SHA256SUMS.bundle
           )
           tag_ref="refs/tags/$RELEASE_TAG"
           notes=""
@@ -574,9 +667,10 @@ jobs:
               fi
             fi
             for f in "${files[@]}"; do
-              if ! grep -Fxq "$(basename "$f")" <<< "$assets"; then
-                gh release upload "$RELEASE_TAG" "$f"
-              fi
+              [ -f "$f" ] || continue
+              # Overwrite a stale asset rather than keeping whatever an earlier
+              # release job (or a compromised token) uploaded under that name.
+              gh release upload "$RELEASE_TAG" "$f" --clobber
             done
           else
             args=(--verify-tag --generate-notes)

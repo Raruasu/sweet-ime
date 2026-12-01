@@ -72,6 +72,44 @@ fn layer_sizes(cfg: &Config) -> io::Result<[usize; 12]> {
     ])
 }
 
+/// Upper bounds for a packed or Hugging Face model. A tiny file must not be
+/// able to make a process allocate gigabytes from its header alone.
+const MAX_EMBED: usize = 4096;
+const MAX_LAYERS: usize = 64;
+const MAX_POSITIONS: usize = 8192;
+const MAX_VOCAB: usize = 200_000;
+/// `wte` and `wte_t` plus every layer tensor, in f32 elements (1 GiB).
+const MAX_TOTAL_ELEMENTS: usize = 256 * 1024 * 1024;
+
+pub(super) fn checked_config(cfg: &Config) -> io::Result<()> {
+    if cfg.n_embd == 0
+        || cfg.n_embd > MAX_EMBED
+        || cfg.n_layer > MAX_LAYERS
+        || cfg.n_positions == 0
+        || cfg.n_positions > MAX_POSITIONS
+        || cfg.vocab_size == 0
+        || cfg.vocab_size > MAX_VOCAB
+        || cfg.n_head == 0
+        || !cfg.n_embd.is_multiple_of(cfg.n_head)
+    {
+        return Err(invalid("model dimensions out of range"));
+    }
+    let e = cfg.n_embd;
+    let embed = product(cfg.vocab_size, e)?;
+    let layer = product(12, product(e, e)?)?;
+    let layers = product(cfg.n_layer, layer)?;
+    let positions = product(cfg.n_positions, e)?;
+    let total = embed
+        .checked_mul(2)
+        .and_then(|n| n.checked_add(layers))
+        .and_then(|n| n.checked_add(positions))
+        .ok_or_else(|| invalid("model size out of range"))?;
+    if total > MAX_TOTAL_ELEMENTS {
+        return Err(invalid("model is too large"));
+    }
+    Ok(())
+}
+
 fn tensor_range(value: &serde_json::Value) -> Option<R> {
     let [start, end] = value.as_array()?.as_slice() else {
         return None;
@@ -89,6 +127,7 @@ fn load_tensors(path: &Path) -> io::Result<HashMap<String, (Vec<usize>, Vec<f32>
         serde_json::from_slice(section(&data, 8, n)?).map_err(|e| invalid(e.to_string()))?;
     let body = &data[8 + n..];
     let mut out = HashMap::new();
+    let mut ranges = Vec::new();
     for (name, info) in header.as_object().ok_or_else(|| invalid("bad header"))? {
         if name == "__metadata__" {
             continue;
@@ -102,8 +141,9 @@ fn load_tensors(path: &Path) -> io::Result<HashMap<String, (Vec<usize>, Vec<f32>
             .collect();
         let range = tensor_range(&info["data_offsets"]).ok_or_else(|| invalid("bad offsets"))?;
         let raw = body
-            .get(range)
+            .get(range.clone())
             .ok_or_else(|| invalid("tensor out of range"))?;
+        ranges.push((range.start, range.end));
         let vals: Vec<f32> = match dtype {
             "F32" => raw
                 .chunks_exact(4)
@@ -120,6 +160,11 @@ fn load_tensors(path: &Path) -> io::Result<HashMap<String, (Vec<usize>, Vec<f32>
             other => return Err(invalid(format!("unsupported dtype {other}"))),
         };
         out.insert(name.clone(), (shape, vals));
+    }
+    // Overlapping tensors would let a small file expand into many copies.
+    ranges.sort_unstable();
+    if ranges.windows(2).any(|pair| pair[0].1 > pair[1].0) {
+        return Err(invalid("overlapping tensors"));
     }
     Ok(out)
 }
@@ -186,6 +231,7 @@ impl Model {
             vocab_size: get("vocab_size")?,
             eps: cfg_json["layer_norm_epsilon"].as_f64().unwrap_or(1e-5) as f32,
         };
+        checked_config(&cfg)?;
         let layer_sizes = layer_sizes(&cfg)?;
         let (v, e) = (cfg.vocab_size, cfg.n_embd);
         let embed = product(v, e)?;
@@ -294,6 +340,9 @@ impl Model {
         let file = std::fs::File::open(path)?;
         // SAFETY: the file is opened read-only and must not change while mapped.
         let map = unsafe { memmap2::Mmap::map(&file)? };
+        if map.len() as u64 != file.metadata()?.len() {
+            return Err(invalid("model changed while opening"));
+        }
         if map.len() < 16 || &map[..8] != SWZ_MAGIC {
             return Err(invalid("not a .swz model"));
         }
@@ -326,6 +375,7 @@ impl Model {
             vocab_size: g("vocab_size")?,
             eps: hdr["eps"].as_f64().unwrap_or(1e-5) as f32,
         };
+        checked_config(&cfg)?;
         let e = cfg.n_embd;
         let layer_sizes = layer_sizes(&cfg)?;
         let r = |name: &str, size: usize| -> io::Result<R> {

@@ -273,9 +273,9 @@ public final class SweetIme extends InputMethodService implements KeyboardView.L
             if (ctx != 0) {
                 Native.setPrivate(ctx, privateField);
                 Native.setFeedbackField(ctx, feedbackField, fieldInputType);
+                String before = textBeforeCursor();
+                if (before != null) Native.setLeftContext(ctx, before);
             }
-            String before = textBeforeCursor();
-            if (before != null) Native.setLeftContext(ctx, before);
         }
         return ctx != 0;
     }
@@ -587,7 +587,7 @@ public final class SweetIme extends InputMethodService implements KeyboardView.L
                 || newSelStart > candidatesEnd)) {
             cancelLive();
             cancelCloud();
-            Native.reset(ctx);
+            if (ctx != 0) Native.reset(ctx);
             composing = false;
             InputConnection ic = getCurrentInputConnection();
             if (ic != null) ic.finishComposingText();

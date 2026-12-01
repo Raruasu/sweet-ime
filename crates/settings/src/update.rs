@@ -5,6 +5,7 @@
 //! on the PATH of the Linux package.
 
 use std::cmp::Ordering;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -14,6 +15,9 @@ use sweet_engine::paths;
 use sweet_ui::eframe::egui;
 
 const REPO: &str = "frost-1256/sweet-ime";
+/// The signed checksum list and its Ed25519 signature in each release.
+const MANIFEST: &str = "SHA256SUMS";
+const MANIFEST_SIG: &str = "SHA256SUMS.sig";
 /// The release asset that updates this platform.
 pub fn installer() -> String {
     #[cfg(windows)]
@@ -52,6 +56,8 @@ pub struct Release {
 #[derive(Clone, Debug)]
 pub struct Asset {
     pub url: String,
+    /// The release asset's file name, as listed in `SHA256SUMS`.
+    pub name: String,
     pub size: u64,
     pub sha256: Option<String>,
 }
@@ -165,12 +171,27 @@ fn is_prerelease(version: &str) -> bool {
     version.split('+').next().unwrap_or_default().contains('-')
 }
 
+/// Runs a system tool from `/usr/bin` or `/bin`, never from a user-writable
+/// directory ahead of it on `PATH` when a system copy exists.
+#[cfg(not(any(windows, target_os = "macos")))]
+fn system_command(name: &str) -> std::process::Command {
+    for dir in ["/usr/bin", "/bin"] {
+        let path = Path::new(dir).join(name);
+        if path.exists() {
+            return std::process::Command::new(path);
+        }
+    }
+    std::process::Command::new(name)
+}
+
 fn curl() -> std::process::Command {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         // The system copy, not whatever is first on the PATH.
-        let root = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| r"C:\Windows".into());
+        let root = std::env::var_os("SystemRoot")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| r"C:\Windows".into());
         let mut c = std::process::Command::new(root.join(r"System32\curl.exe"));
         c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         c
@@ -178,11 +199,13 @@ fn curl() -> std::process::Command {
     #[cfg(target_os = "macos")]
     return std::process::Command::new("/usr/bin/curl");
     #[cfg(not(any(windows, target_os = "macos")))]
-    std::process::Command::new("curl")
+    system_command("curl")
 }
 
 fn run(c: &mut std::process::Command) -> Result<Vec<u8>, String> {
-    let out = c.output().map_err(|e| format!("curl を実行できません: {e}"))?;
+    let out = c
+        .output()
+        .map_err(|e| format!("curl を実行できません: {e}"))?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
         return Err(format!("通信に失敗しました: {}", err.trim()));
@@ -192,14 +215,16 @@ fn run(c: &mut std::process::Command) -> Result<Vec<u8>, String> {
 
 /// Parses the `releases/latest` API response.
 fn parse_release(json: &[u8]) -> Result<Release, String> {
-    let v: serde_json::Value = serde_json::from_slice(json).map_err(|e| format!("応答を読めません: {e}"))?;
+    let v: serde_json::Value =
+        serde_json::from_slice(json).map_err(|e| format!("応答を読めません: {e}"))?;
     release_from(&v)
 }
 
 /// The newest published release on `channel` in a `releases` API response,
 /// preferring one with the installer of this platform.
 fn newest_release(json: &[u8], channel: Channel) -> Result<Release, String> {
-    let v: serde_json::Value = serde_json::from_slice(json).map_err(|e| format!("応答を読めません: {e}"))?;
+    let v: serde_json::Value =
+        serde_json::from_slice(json).map_err(|e| format!("応答を読めません: {e}"))?;
     let releases: Vec<Release> = v
         .as_array()
         .ok_or("応答にリリースの一覧がありません")?
@@ -215,11 +240,15 @@ fn newest_release(json: &[u8], channel: Channel) -> Result<Release, String> {
             .max_by(|a, b| compare_versions(&a.version, &b.version))
             .cloned()
     };
-    newest(true).or_else(|| newest(false)).ok_or_else(|| "リリースがありません".into())
+    newest(true)
+        .or_else(|| newest(false))
+        .ok_or_else(|| "リリースがありません".into())
 }
 
 fn release_from(v: &serde_json::Value) -> Result<Release, String> {
-    let tag = v["tag_name"].as_str().ok_or("応答にバージョンがありません")?;
+    let tag = v["tag_name"]
+        .as_str()
+        .ok_or("応答にバージョンがありません")?;
     let name = installer();
     let expected_url = format!("https://github.com/{REPO}/releases/download/{tag}/{name}");
     let installer = v["assets"].as_array().into_iter().flatten().find_map(|a| {
@@ -229,8 +258,12 @@ fn release_from(v: &serde_json::Value) -> Result<Release, String> {
         }
         Some(Asset {
             url: url.to_string(),
+            name: name.clone(),
             size: a["size"].as_u64().unwrap_or(0),
-            sha256: a["digest"].as_str().and_then(|d| d.strip_prefix("sha256:")).map(str::to_ascii_lowercase),
+            sha256: a["digest"]
+                .as_str()
+                .and_then(|d| d.strip_prefix("sha256:"))
+                .map(str::to_ascii_lowercase),
         })
     });
     Ok(Release {
@@ -244,8 +277,15 @@ fn release_from(v: &serde_json::Value) -> Result<Release, String> {
 /// Fetches the newest release on `channel`.
 pub fn fetch_latest(channel: Channel) -> Result<Release, String> {
     match channel {
-        Channel::Stable => parse_release(&get(&format!("https://api.github.com/repos/{REPO}/releases/latest"))?),
-        _ => newest_release(&get(&format!("https://api.github.com/repos/{REPO}/releases?per_page=30"))?, channel),
+        Channel::Stable => parse_release(&get(&format!(
+            "https://api.github.com/repos/{REPO}/releases/latest"
+        ))?),
+        _ => newest_release(
+            &get(&format!(
+                "https://api.github.com/repos/{REPO}/releases?per_page=30"
+            ))?,
+            channel,
+        ),
     }
 }
 
@@ -282,26 +322,121 @@ fn sha256_file(path: &Path) -> std::io::Result<String> {
     Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
+#[cfg(not(any(windows, target_os = "macos")))]
+fn sha256_bytes(bytes: &[u8]) -> String {
+    let mut h = Sha256::new();
+    h.update(bytes);
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The signed list of release asset hashes (`sha256sum` format).
+#[derive(Clone, Debug)]
+struct Manifest {
+    hashes: HashMap<String, String>,
+}
+
+/// The Ed25519 public key (base64) compiled into the updater, if any.
+fn manifest_key() -> Option<&'static str> {
+    option_env!("SWEET_IME_MANIFEST_PUBKEY").filter(|key| !key.is_empty())
+}
+
+/// Downloads and verifies `SHA256SUMS` and its signature for `tag`.
+///
+/// `None` means this build has no key, or the release does not publish a
+/// manifest. A build with a key then refuses to install (`verify_asset`), so a
+/// missing or invalid signature cannot silently fall back to an API digest.
+fn fetch_manifest(tag: &str) -> Option<Manifest> {
+    let key = manifest_key()?;
+    let base = format!("https://github.com/{REPO}/releases/download/{tag}");
+    let data = get(&format!("{base}/{MANIFEST}")).ok()?;
+    let signature = String::from_utf8(get(&format!("{base}/{MANIFEST_SIG}")).ok()?).ok()?;
+    verify_manifest(key, &data, &signature).ok()?;
+    let text = String::from_utf8(data).ok()?;
+    Some(Manifest {
+        hashes: text
+            .lines()
+            .filter_map(|line| {
+                let mut fields = line.split_whitespace();
+                let hash = fields.next()?;
+                let name = fields.next()?;
+                (hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+                    .then(|| (name.to_string(), hash.to_ascii_lowercase()))
+            })
+            .collect(),
+    })
+}
+
+fn verify_manifest(public_key: &str, data: &[u8], signature: &str) -> Result<(), String> {
+    use base64::Engine as _;
+    use ed25519_dalek::{Signature, VerifyingKey};
+    let key = base64::engine::general_purpose::STANDARD
+        .decode(public_key.trim())
+        .map_err(|e| format!("公開鍵を読めません: {e}"))?;
+    let key: [u8; 32] = key
+        .try_into()
+        .map_err(|_| "公開鍵の長さが違います".to_string())?;
+    let verifying = VerifyingKey::from_bytes(&key).map_err(|e| format!("公開鍵が不正です: {e}"))?;
+    let signature = base64::engine::general_purpose::STANDARD
+        .decode(signature.trim())
+        .map_err(|e| format!("署名を読めません: {e}"))?;
+    let signature: [u8; 64] = signature
+        .try_into()
+        .map_err(|_| "署名の長さが違います".to_string())?;
+    verifying
+        .verify_strict(data, &Signature::from_bytes(&signature))
+        .map_err(|_| "署名が一致しません".to_string())
+}
+
+/// Checks the downloaded file's size and SHA-256. With a signed manifest, the
+/// manifest's hash is the trust anchor; otherwise the GitHub API digest is used.
+fn verify_asset(asset: &Asset, path: &Path, manifest: Option<&Manifest>) -> Result<(), String> {
+    let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    if asset.size != 0 && size != asset.size {
+        return Err(format!(
+            "ダウンロードしたファイルのサイズが違います({size} / {} バイト)",
+            asset.size
+        ));
+    }
+    let want = if let Some(manifest) = manifest {
+        manifest
+            .hashes
+            .get(&asset.name)
+            .cloned()
+            .ok_or_else(|| "署名マニフェストにこのファイルがありません".to_string())?
+    } else if manifest_key().is_some() {
+        return Err("このリリースには署名マニフェストがないため検証できません".into());
+    } else {
+        asset.sha256.clone().ok_or_else(|| {
+            "このリリースはハッシュが公開されていないため検証できません".to_string()
+        })?
+    };
+    let got = sha256_file(path).map_err(|e| e.to_string())?;
+    if got != want {
+        return Err("ダウンロードしたファイルのハッシュが一致しません".into());
+    }
+    Ok(())
+}
+
 /// Downloads the installer into the temporary directory and checks it.
-fn download(asset: &Asset, dest: &Path) -> Result<PathBuf, String> {
+fn download(asset: &Asset, dest: &Path, manifest: Option<&Manifest>) -> Result<PathBuf, String> {
     let _ = std::fs::remove_file(dest);
     run(curl()
         .args([
-            "-q", "-fsSL", "--proto", "=https", "--proto-redir", "=https", "--max-time", "900", "-o",
+            "-q",
+            "-fsSL",
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
+            "--max-time",
+            "900",
+            "-o",
         ])
         .arg(dest)
         .arg(&asset.url))?;
-    let size = std::fs::metadata(dest).map(|m| m.len()).unwrap_or(0);
-    if asset.size != 0 && size != asset.size {
+    if let Err(e) = verify_asset(asset, dest, manifest) {
         let _ = std::fs::remove_file(dest);
-        return Err(format!("ダウンロードしたファイルのサイズが違います({size} / {} バイト)", asset.size));
-    }
-    if let Some(want) = &asset.sha256 {
-        let got = sha256_file(dest).map_err(|e| e.to_string())?;
-        if &got != want {
-            let _ = std::fs::remove_file(dest);
-            return Err("ダウンロードしたファイルのハッシュが一致しません".into());
-        }
+        return Err(e);
     }
     Ok(dest.to_path_buf())
 }
@@ -336,10 +471,10 @@ fn prepare_work_dir(asset: &Asset, archive: &Path) -> Result<(), String> {
 }
 
 #[cfg(target_os = "macos")]
-fn install_macos(asset: &Asset, archive: &Path) -> Result<(), String> {
+fn install_macos(asset: &Asset, archive: &Path, manifest: Option<&Manifest>) -> Result<(), String> {
     prepare_work_dir(asset, archive)?;
     let work = archive.parent().unwrap();
-    let result = download(asset, archive).and_then(|archive| {
+    let result = download(asset, archive, manifest).and_then(|archive| {
         let output = std::process::Command::new("/bin/bash")
             .arg("-c")
             .arg(include_str!("../../../macos/install.sh"))
@@ -407,20 +542,36 @@ fn linux_install_from(
             Err(MANUAL.into())
         };
     };
-    let mut args = Vec::new();
+    let mut prefix_value: Option<&str> = None;
+    let mut addon_value: Option<&str> = None;
     for line in record.lines() {
-        let (option, value) = match line.split_once('=') {
-            Some(("PREFIX", value)) => ("--prefix", value),
-            Some(("ADDON_DIR", value)) => ("--addon-dir", value),
-            _ => continue,
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
         };
+        let value = value.trim();
         if !value.starts_with('/') {
             return Err(MANUAL.into());
         }
-        args.extend([option.to_string(), value.to_string()]);
+        match key.trim() {
+            "PREFIX" if prefix_value.is_none() => prefix_value = Some(value),
+            "ADDON_DIR" if addon_value.is_none() => addon_value = Some(value),
+            "PREFIX" | "ADDON_DIR" => {
+                // install.sh takes the last value, so a duplicate would let it
+                // install somewhere other than the copy this app checked.
+                return Err(MANUAL.into());
+            }
+            _ => {}
+        }
     }
-    if args.first().map(String::as_str) != Some("--prefix") || Path::new(&args[1]) != prefix {
+    let Some(prefix_value) = prefix_value else {
         return Err(MANUAL.into());
+    };
+    if Path::new(prefix_value) != prefix {
+        return Err(MANUAL.into());
+    }
+    let mut args = vec!["--prefix".to_string(), prefix_value.to_string()];
+    if let Some(addon) = addon_value {
+        args.extend(["--addon-dir".to_string(), addon.to_string()]);
     }
     Ok(LinuxInstall { args })
 }
@@ -428,22 +579,32 @@ fn linux_install_from(
 /// Downloads the release archive, runs its install.sh as root through
 /// polkit, and restarts fcitx5 so it loads the new addon.
 #[cfg(not(any(windows, target_os = "macos")))]
-fn install_linux(asset: &Asset, archive: &Path) -> Result<(), String> {
-    run_linux_install(asset, archive, false)
+fn install_linux(asset: &Asset, archive: &Path, manifest: Option<&Manifest>) -> Result<(), String> {
+    run_linux_install(asset, archive, false, manifest)
 }
 
 /// Does everything [`install_linux`] does up to polkit, but runs
 /// `install.sh --help` instead of installing and leaves fcitx5 running.
 #[cfg(not(any(windows, target_os = "macos")))]
-pub fn rehearse_linux_install(asset: &Asset) -> Result<(), String> {
+pub fn rehearse_linux_install(asset: &Asset, tag: &str) -> Result<(), String> {
     let archive = std::env::temp_dir()
-        .join(format!("sweet-ime-rehearsal-{}-{}", std::process::id(), now()))
+        .join(format!(
+            "sweet-ime-rehearsal-{}-{}",
+            std::process::id(),
+            now()
+        ))
         .join(installer());
-    run_linux_install(asset, &archive, true)
+    let manifest = fetch_manifest(tag);
+    run_linux_install(asset, &archive, true, manifest.as_ref())
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
-fn run_linux_install(asset: &Asset, archive: &Path, rehearse: bool) -> Result<(), String> {
+fn run_linux_install(
+    asset: &Asset,
+    archive: &Path,
+    rehearse: bool,
+    manifest: Option<&Manifest>,
+) -> Result<(), String> {
     let args = if rehearse {
         vec!["--help".to_string()]
     } else {
@@ -451,8 +612,8 @@ fn run_linux_install(asset: &Asset, archive: &Path, rehearse: bool) -> Result<()
     };
     prepare_work_dir(asset, archive)?;
     let work = archive.parent().unwrap();
-    let result = download(asset, archive).and_then(|archive| {
-        let status = std::process::Command::new("tar")
+    let result = download(asset, archive, manifest).and_then(|archive| {
+        let status = system_command("tar")
             .arg("-xzf")
             .arg(&archive)
             .arg("-C")
@@ -462,13 +623,27 @@ fn run_linux_install(asset: &Asset, archive: &Path, rehearse: bool) -> Result<()
         if !status.success() {
             return Err("ダウンロードしたファイルを展開できません".into());
         }
-        let script = work
-            .join(format!("sweet-ime-linux-{}", std::env::consts::ARCH))
-            .join("install.sh");
+        let dir = format!("sweet-ime-linux-{}", std::env::consts::ARCH);
+        let script = work.join(&dir).join("install.sh");
         if !script.is_file() {
             return Err("ダウンロードしたファイルに install.sh がありません".into());
         }
-        let output = std::process::Command::new("pkexec")
+        // The unpacked script sits in a directory this user can write to.
+        // Compare it with the archive copy here and again before pkexec.
+        let packed = system_command("tar")
+            .args(["-xOf"])
+            .arg(&archive)
+            .arg(format!("{dir}/install.sh"))
+            .output()
+            .map_err(|e| format!("tar を実行できません: {e}"))?;
+        let on_disk = std::fs::read(&script).map_err(|e| e.to_string())?;
+        if !packed.status.success() || sha256_bytes(&packed.stdout) != sha256_bytes(&on_disk) {
+            return Err("展開した install.sh がアーカイブと一致しません".into());
+        }
+        if std::fs::read(&script).map_err(|e| e.to_string())? != on_disk {
+            return Err("展開した install.sh が変更されました".into());
+        }
+        let output = system_command("pkexec")
             .arg(&script)
             .args(&args)
             .stdin(std::process::Stdio::null())
@@ -489,7 +664,7 @@ fn run_linux_install(asset: &Asset, archive: &Path, rehearse: bool) -> Result<()
             return Ok(());
         }
         // Replace the running fcitx5 so it loads the new addon.
-        let _ = std::process::Command::new("fcitx5")
+        let _ = system_command("fcitx5")
             .args(["-r", "-d"])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
@@ -525,7 +700,7 @@ pub fn try_pkexec() -> Result<(), String> {
 #[cfg(not(any(windows, target_os = "macos")))]
 pub fn linux_diagnostics() -> Vec<(&'static str, Result<String, String>)> {
     let version = |program: &str| {
-        std::process::Command::new(program)
+        system_command(program)
             .arg("--version")
             .stdin(std::process::Stdio::null())
             .output()
@@ -547,7 +722,8 @@ pub fn linux_diagnostics() -> Vec<(&'static str, Result<String, String>)> {
             format!("tar.gz 版(install.sh {})", install.args.join(" "))
         }
     });
-    let work = std::env::temp_dir().join(format!("sweet-ime-check-{}-{}", std::process::id(), now()));
+    let work =
+        std::env::temp_dir().join(format!("sweet-ime-check-{}-{}", std::process::id(), now()));
     let temp = {
         use std::os::unix::fs::DirBuilderExt;
         std::fs::DirBuilder::new()
@@ -590,7 +766,7 @@ pub fn notify(r: &Release) -> Option<NotifyChoice> {
         current()
     );
     let base = || {
-        let mut c = std::process::Command::new("notify-send");
+        let mut c = system_command("notify-send");
         c.args(["--app-name=Sweet IME", "--icon=sweet-ime"]);
         c.stdin(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
@@ -639,13 +815,18 @@ pub struct Remembered {
 }
 
 fn now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 impl Remembered {
     pub fn load() -> Self {
         let mut r = Self::default();
-        let text = state_file().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+        let text = state_file()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .unwrap_or_default();
         for line in text.lines() {
             match line.split_once('=').map(|(k, v)| (k.trim(), v.trim())) {
                 Some(("last_check", v)) => r.last_check = v.parse().unwrap_or(0),
@@ -679,7 +860,8 @@ impl Remembered {
     /// The channel to check: by default the one of the running build, so a
     /// beta updates to the next beta and a release stays on releases.
     pub fn channel(&self) -> Channel {
-        self.channel.unwrap_or_else(|| Channel::of(env!("CARGO_PKG_VERSION")))
+        self.channel
+            .unwrap_or_else(|| Channel::of(env!("CARGO_PKG_VERSION")))
     }
 
     pub fn checked(&mut self) {
@@ -707,7 +889,7 @@ pub enum State {
 enum Event {
     Checked(Result<Release, String>),
     #[cfg(windows)]
-    Downloaded(Result<PathBuf, String>),
+    Downloaded(Result<(PathBuf, Option<Manifest>), String>),
     #[cfg(not(windows))]
     Installed(Result<(), String>),
 }
@@ -722,13 +904,23 @@ pub struct Updater {
 
 impl Updater {
     pub fn new() -> Self {
-        Self { state: State::Idle, channel: Remembered::load().channel(), rx: None, download_path: None }
+        Self {
+            state: State::Idle,
+            channel: Remembered::load().channel(),
+            rx: None,
+            download_path: None,
+        }
     }
 
     /// Starts with a known release (from a check done before the window opened).
     #[cfg(not(target_os = "macos"))]
     pub fn with_release(r: Release) -> Self {
-        Self { state: State::Available(r), channel: Remembered::load().channel(), rx: None, download_path: None }
+        Self {
+            state: State::Available(r),
+            channel: Remembered::load().channel(),
+            rx: None,
+            download_path: None,
+        }
     }
 
     pub fn busy(&self) -> bool {
@@ -765,12 +957,15 @@ impl Updater {
 
     /// Downloads and launches the installer of the available release.
     pub fn install(&mut self, ctx: &egui::Context) {
-        let State::Available(r) = &self.state else { return };
+        let State::Available(r) = &self.state else {
+            return;
+        };
         let Some(asset) = r.installer.clone() else {
             self.state = State::Failed("このリリースにはインストーラーがありません".into());
             return;
         };
         let r = r.clone();
+        let tag = format!("v{}", r.version);
         #[cfg(windows)]
         let dest = std::env::temp_dir().join(format!("SweetIME-Setup-{}.exe", r.version));
         #[cfg(not(windows))]
@@ -781,12 +976,23 @@ impl Updater {
         let (tx, rx) = channel();
         let ctx2 = ctx.clone();
         std::thread::spawn(move || {
+            let manifest = fetch_manifest(&tag);
             #[cfg(windows)]
-            let _ = tx.send(Event::Downloaded(download(&asset, &dest)));
+            let _ = tx.send(Event::Downloaded(
+                download(&asset, &dest, manifest.as_ref()).map(|path| (path, manifest)),
+            ));
             #[cfg(target_os = "macos")]
-            let _ = tx.send(Event::Installed(install_macos(&asset, &dest)));
+            let _ = tx.send(Event::Installed(install_macos(
+                &asset,
+                &dest,
+                manifest.as_ref(),
+            )));
             #[cfg(not(any(windows, target_os = "macos")))]
-            let _ = tx.send(Event::Installed(install_linux(&asset, &dest)));
+            let _ = tx.send(Event::Installed(install_linux(
+                &asset,
+                &dest,
+                manifest.as_ref(),
+            )));
             ctx2.request_repaint();
         });
         self.rx = Some(rx);
@@ -821,16 +1027,32 @@ impl Updater {
             Event::Checked(Ok(r)) => {
                 let mut m = Remembered::load();
                 m.checked();
-                if is_newer(&r.version, &current()) { State::Available(r) } else { State::UpToDate }
+                if is_newer(&r.version, &current()) {
+                    State::Available(r)
+                } else {
+                    State::UpToDate
+                }
             }
             Event::Checked(Err(e)) => State::Failed(e),
             #[cfg(windows)]
             Event::Downloaded(Err(e)) => State::Failed(e),
             #[cfg(windows)]
-            Event::Downloaded(Ok(path)) => match launch(&path) {
-                Ok(()) => State::Launched,
-                Err(e) => State::Failed(e),
-            },
+            Event::Downloaded(Ok((path, manifest))) => {
+                // The file may have been replaced after the download verified
+                // it; check it once more right before launching it.
+                let verified = match &self.state {
+                    State::Downloading(r) => r
+                        .installer
+                        .as_ref()
+                        .ok_or_else(|| "このリリースにはインストーラーがありません".to_string())
+                        .and_then(|asset| verify_asset(asset, &path, manifest.as_ref())),
+                    _ => Ok(()),
+                };
+                match verified.and_then(|()| launch(&path)) {
+                    Ok(()) => State::Launched,
+                    Err(e) => State::Failed(e),
+                }
+            }
             #[cfg(not(windows))]
             Event::Installed(Ok(())) => State::Installed,
             #[cfg(not(windows))]
@@ -908,7 +1130,12 @@ mod tests {
         assert_eq!(newest(Channel::Beta), "1.0.0-beta.8");
         assert_eq!(newest(Channel::Stable), "0.9.0");
         let json = format!("[{}]", release("v1.0.0-beta.9", false, false));
-        assert_eq!(newest_release(json.as_bytes(), Channel::Beta).unwrap().version, "1.0.0-beta.9");
+        assert_eq!(
+            newest_release(json.as_bytes(), Channel::Beta)
+                .unwrap()
+                .version,
+            "1.0.0-beta.9"
+        );
         assert!(newest_release(json.as_bytes(), Channel::Stable).is_err());
     }
 
@@ -972,11 +1199,51 @@ mod tests {
     fn downloads_and_verifies_installer() {
         let a = fetch_latest(Channel::Stable).unwrap().installer.unwrap();
         let dest = std::env::temp_dir().join(format!("sweet-update-test-{}", installer()));
-        download(&a, &dest).unwrap();
+        download(&a, &dest, None).unwrap();
         let _ = std::fs::remove_file(&dest);
-        let bad = Asset { sha256: Some("0".repeat(64)), ..a };
-        assert!(download(&bad, &dest).is_err());
+        let bad = Asset {
+            sha256: Some("0".repeat(64)),
+            ..a
+        };
+        assert!(download(&bad, &dest, None).is_err());
         assert!(!dest.exists());
+    }
+
+    #[test]
+    fn refuses_installs_without_a_published_hash() {
+        let path = std::env::temp_dir().join(format!("sweet-verify-{}", std::process::id()));
+        std::fs::write(&path, b"installer").unwrap();
+        let asset = Asset {
+            url: "https://example.com/installer".into(),
+            name: "installer".into(),
+            size: 9,
+            sha256: None,
+        };
+        assert!(verify_asset(&asset, &path, None).is_err());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn verifies_an_ed25519_manifest_signature() {
+        use base64::Engine as _;
+        // RFC 8032 test vector for an empty message.
+        let public_key: [u8; 32] = [
+            0xd7, 0x5a, 0x98, 0x01, 0x82, 0xb1, 0x0a, 0xb7, 0xd5, 0x4b, 0xfe, 0xd3, 0xc9, 0x64,
+            0x07, 0x3a, 0x0e, 0xe1, 0x72, 0xf3, 0xda, 0xa6, 0x23, 0x25, 0xaf, 0x02, 0x1a, 0x68,
+            0xf7, 0x07, 0x51, 0x1a,
+        ];
+        let signature: [u8; 64] = [
+            0xe5, 0x56, 0x43, 0x00, 0xc3, 0x60, 0xac, 0x72, 0x90, 0x86, 0xe2, 0xcc, 0x80, 0x6e,
+            0x82, 0x8a, 0x84, 0x87, 0x7f, 0x1e, 0xb8, 0xe5, 0xd9, 0x74, 0xd8, 0x73, 0xe0, 0x65,
+            0x22, 0x49, 0x01, 0x55, 0x5f, 0xb8, 0x82, 0x15, 0x90, 0xa3, 0x3b, 0xac, 0xc6, 0x1e,
+            0x39, 0x70, 0x1c, 0xf9, 0xb4, 0x6b, 0xd2, 0x5b, 0xf5, 0xf0, 0x59, 0x5b, 0xbe, 0x24,
+            0x65, 0x51, 0x41, 0x43, 0x8e, 0x7a, 0x10, 0x0b,
+        ];
+        let engine = base64::engine::general_purpose::STANDARD;
+        let public_key = engine.encode(public_key);
+        let signature = engine.encode(signature);
+        assert!(verify_manifest(&public_key, b"", &signature).is_ok());
+        assert!(verify_manifest(&public_key, b"x", &signature).is_err());
     }
 
     #[cfg(not(any(windows, target_os = "macos")))]
@@ -1003,6 +1270,16 @@ mod tests {
         // The record must describe this copy.
         assert!(linux_install_from(opt, Some(record), false).is_err());
         assert!(linux_install_from(exe, Some("PREFIX=relative\n"), false).is_err());
+        // A duplicate would let install.sh use a different prefix.
+        assert!(linux_install_from(exe, Some("PREFIX=/usr/local\nPREFIX=/etc\n"), false).is_err());
+        assert!(
+            linux_install_from(
+                exe,
+                Some("PREFIX=/usr/local\nADDON_DIR=/usr/lib/fcitx5\nADDON_DIR=/etc\n"),
+                false
+            )
+            .is_err()
+        );
         let nix = Path::new("/nix/store/abc-sweet-ime/bin/.sweet-settings-wrapped");
         assert!(
             linux_install_from(nix, None, false)

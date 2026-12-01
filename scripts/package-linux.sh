@@ -27,9 +27,20 @@ if [ ! -f data/system.dict ]; then
     SUDACHI_DIR="$STAGE_DIR/sudachidict"
     mkdir -p "$SUDACHI_DIR"
     for name in small_lex core_lex notcore_lex; do
-        curl -fsSL "https://sudachi.s3.ap-northeast-1.amazonaws.com/sudachidict-raw/v1/${SUDACHI_VER}/${name}.zip" \
+        case "$name" in
+            small_lex) want=981b78cdc532ce058b34c76cd9acd3c9a6c771cc0ce528d7de92424b21172125 ;;
+            core_lex) want=e9ac06222f0ce401a0fef9b129e61e93d59e3ff395a1b037f498962ee5b8ad8b ;;
+            notcore_lex) want=16072d75abe6a048947aacbcecfe1ab65a200965a9f1ddb7ceab366348fa21f2 ;;
+        esac
+        curl -q -fsSL --proto '=https' --proto-redir '=https' \
+            "https://sudachi.s3.ap-northeast-1.amazonaws.com/sudachidict-raw/v1/${SUDACHI_VER}/${name}.zip" \
             -o "$STAGE_DIR/${name}.zip"
-        unzip -q "$STAGE_DIR/${name}.zip" -d "$SUDACHI_DIR"
+        got=$(/usr/bin/sha256sum "$STAGE_DIR/${name}.zip" | /usr/bin/cut -d' ' -f1)
+        if [ "$got" != "$want" ]; then
+            echo "ERROR: ${name}.zip has SHA-256 $got, expected $want" >&2
+            exit 1
+        fi
+        /usr/bin/unzip -q "$STAGE_DIR/${name}.zip" -d "$SUDACHI_DIR"
     done
     mkdir -p data
     "$CARGO_TARGET_DIR/release/sweet-dictc" \
@@ -125,10 +136,10 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+SCRIPT_DIR="$(cd "$(/usr/bin/dirname "$0")" && pwd)"
 if [ -z "$ADDON_DIR" ] && [ "$CUSTOM_PREFIX" -eq 0 ]; then
-    if command -v pkg-config >/dev/null 2>&1; then
-        FCITX_LIBDIR="$(pkg-config --variable=libdir Fcitx5Core 2>/dev/null || true)"
+    if [ -x /usr/bin/pkg-config ]; then
+        FCITX_LIBDIR="$(/usr/bin/pkg-config --variable=libdir Fcitx5Core 2>/dev/null || true)"
         if [ -n "$FCITX_LIBDIR" ]; then
             ADDON_DIR="${FCITX_LIBDIR}/fcitx5"
         fi
@@ -151,7 +162,7 @@ if [ -z "$ADDON_DIR" ]; then
 fi
 
 if [ "$UNINSTALL" -eq 1 ]; then
-    rm -f "${ADDON_DIR}/sweetime.so" \
+    /usr/bin/rm -f "${ADDON_DIR}/sweetime.so" \
         "${ADDON_DIR}/sweetui.so" \
         "${PREFIX}/bin/sweet-settings" \
         "${PREFIX}/bin/sweet-zenz-pack" \
@@ -159,19 +170,19 @@ if [ "$UNINSTALL" -eq 1 ]; then
         "${PREFIX}/share/fcitx5/addon/sweetui.conf" \
         "${PREFIX}/share/fcitx5/inputmethod/sweetime.conf" \
         "${PREFIX}/share/applications/sweet-settings.desktop"
-    rm -rf "${PREFIX}/share/sweet-ime" "${PREFIX}/share/fcitx5/themes"/sweet-ime-*
+    /usr/bin/rm -rf "${PREFIX}/share/sweet-ime" "${PREFIX}/share/fcitx5/themes"/sweet-ime-*
     echo "Sweet IME uninstalled from ${PREFIX} (addon dir: ${ADDON_DIR})."
     exit 0
 fi
 
-install -Dm755 "$SCRIPT_DIR/files/lib/fcitx5/sweetime.so" "${ADDON_DIR}/sweetime.so"
+/usr/bin/install -Dm755 "$SCRIPT_DIR/files/lib/fcitx5/sweetime.so" "${ADDON_DIR}/sweetime.so"
 if [ -f "$SCRIPT_DIR/files/lib/fcitx5/sweetui.so" ]; then
-    install -Dm755 "$SCRIPT_DIR/files/lib/fcitx5/sweetui.so" "${ADDON_DIR}/sweetui.so"
+    /usr/bin/install -Dm755 "$SCRIPT_DIR/files/lib/fcitx5/sweetui.so" "${ADDON_DIR}/sweetui.so"
 fi
-install -Dm755 "$SCRIPT_DIR/files/bin/sweet-settings" "${PREFIX}/bin/sweet-settings"
-install -Dm755 "$SCRIPT_DIR/files/bin/sweet-zenz-pack" "${PREFIX}/bin/sweet-zenz-pack"
-mkdir -p "${PREFIX}/share"
-cp -a "$SCRIPT_DIR/files/share/." "${PREFIX}/share/"
+/usr/bin/install -Dm755 "$SCRIPT_DIR/files/bin/sweet-settings" "${PREFIX}/bin/sweet-settings"
+/usr/bin/install -Dm755 "$SCRIPT_DIR/files/bin/sweet-zenz-pack" "${PREFIX}/bin/sweet-zenz-pack"
+/bin/mkdir -p "${PREFIX}/share"
+/bin/cp -a "$SCRIPT_DIR/files/share/." "${PREFIX}/share/"
 # The settings app reads this to update with the same locations.
 printf 'PREFIX=%s\nADDON_DIR=%s\n' "$PREFIX" "$ADDON_DIR" > "${PREFIX}/share/sweet-ime/install.conf"
 

@@ -23,8 +23,8 @@ use std::sync::atomic::{AtomicI32, AtomicIsize, Ordering};
 
 use sweet_engine::{Converter, Dictionary};
 use windows::Win32::Foundation::{
-    CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, E_POINTER, HINSTANCE, HMODULE, MAX_PATH,
-    S_FALSE, S_OK,
+    CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, E_POINTER, E_UNEXPECTED, HINSTANCE, HMODULE,
+    MAX_PATH, S_FALSE, S_OK,
 };
 use windows::Win32::System::Com::{IClassFactory, IClassFactory_Impl};
 use windows::Win32::System::LibraryLoader::{DisableThreadLibraryCalls, GetModuleFileNameW};
@@ -87,15 +87,23 @@ pub(crate) fn converter() -> Option<&'static Converter> {
 /// Opens the settings app (`sweet-settings.exe` in the install root, or
 /// next to the DLL during development).
 pub(crate) fn launch_settings() {
-    let Some(dir) = dll_path().parent().map(|d| d.to_path_buf()) else { return };
+    let Some(dir) = dll_path().parent().map(|d| d.to_path_buf()) else {
+        return;
+    };
     let mut candidates = vec![dir.join("sweet-settings.exe")];
     if let Some(root) = dir.parent() {
         candidates.insert(0, root.join("sweet-settings.exe"));
     }
     match candidates.into_iter().find(|p| p.exists()) {
         Some(exe) => {
-            // Don't hand the host's standard handles to the new process.
-            let r = std::process::Command::new(exe)
+            // Open through the shell so an elevated host does not hand its
+            // administrator token to the settings app.
+            let explorer = std::env::var_os("SystemRoot")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+                .join("explorer.exe");
+            let r = std::process::Command::new(explorer)
+                .arg(&exe)
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
@@ -124,7 +132,10 @@ pub(crate) fn load_options() -> sweet_engine::Options {
 static THEME: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
 fn set_theme(t: sweet_engine::Theme) {
-    let i = sweet_engine::Theme::ALL.iter().position(|&x| x == t).unwrap_or(0);
+    let i = sweet_engine::Theme::ALL
+        .iter()
+        .position(|&x| x == t)
+        .unwrap_or(0);
     THEME.store(i as u8, std::sync::atomic::Ordering::Relaxed);
 }
 
@@ -156,7 +167,11 @@ pub(crate) fn settings_stamp() -> SettingsStamp {
 /// service runs inside the application's process).
 pub(crate) fn app_mode() -> sweet_engine::app_modes::AppMode {
     let exe = std::env::current_exe().ok();
-    let exe = exe.as_ref().and_then(|p| p.file_name()).and_then(|n| n.to_str()).unwrap_or("");
+    let exe = exe
+        .as_ref()
+        .and_then(|p| p.file_name())
+        .and_then(|n| n.to_str())
+        .unwrap_or("");
     sweet_engine::paths::load_app_modes().mode_for(exe)
 }
 
@@ -191,11 +206,15 @@ fn load_zenz() -> Option<sweet_zenz::ZenzReranker> {
 }
 
 pub(crate) fn lock_module(lock: bool) {
-    if lock {
-        LOCKS.fetch_add(1, Ordering::SeqCst);
-    } else {
-        LOCKS.fetch_sub(1, Ordering::SeqCst);
-    }
+    // Never let an unbalanced LockServer make the count negative, which
+    // would keep the module from ever unloading.
+    let _ = LOCKS.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+        Some(if lock {
+            n.saturating_add(1)
+        } else {
+            n.saturating_sub(1)
+        })
+    });
 }
 
 #[unsafe(no_mangle)]
@@ -222,12 +241,14 @@ impl IClassFactory_Impl for ClassFactory_Impl {
         if ppv.is_null() {
             return Err(E_POINTER.into());
         }
-        unsafe { *ppv = std::ptr::null_mut() };
-        if outer.is_some() {
-            return Err(CLASS_E_NOAGGREGATION.into());
-        }
-        let unk: IUnknown = service::TextService::new().into();
-        unsafe { unk.query(riid, ppv).ok() }
+        crate::guard(|| {
+            unsafe { *ppv = std::ptr::null_mut() };
+            if outer.is_some() {
+                return Err(CLASS_E_NOAGGREGATION.into());
+            }
+            let unk: IUnknown = service::TextService::new().into();
+            unsafe { unk.query(riid, ppv).ok() }
+        })
     }
 
     fn LockServer(&self, lock: BOOL) -> Result<()> {
@@ -245,19 +266,26 @@ unsafe extern "system" fn DllGetClassObject(
     if ppv.is_null() || rclsid.is_null() {
         return E_POINTER;
     }
-    unsafe {
-        *ppv = std::ptr::null_mut();
-        if *rclsid != CLSID_SWEET_IME {
-            return CLASS_E_CLASSNOTAVAILABLE;
-        }
-        let factory: IClassFactory = ClassFactory.into();
-        factory.query(riid, ppv)
-    }
+    guard_hr(
+        || unsafe {
+            *ppv = std::ptr::null_mut();
+            if *rclsid != CLSID_SWEET_IME {
+                return CLASS_E_CLASSNOTAVAILABLE;
+            }
+            let factory: IClassFactory = ClassFactory.into();
+            factory.query(riid, ppv)
+        },
+        E_UNEXPECTED,
+    )
 }
 
 #[unsafe(no_mangle)]
 extern "system" fn DllCanUnloadNow() -> HRESULT {
-    if LOCKS.load(Ordering::SeqCst) == 0 { S_OK } else { S_FALSE }
+    if LOCKS.load(Ordering::SeqCst) == 0 {
+        S_OK
+    } else {
+        S_FALSE
+    }
 }
 
 thread_local! {
@@ -332,13 +360,17 @@ pub(crate) fn debug_write(message: std::fmt::Arguments) {
         "[sweet-ime] {secs:.3} {process} {message}
 "
     );
-    eprint!("{line}");
-    let w: Vec<u16> = line.encode_utf16().chain(Some(0)).collect();
-    unsafe {
-        windows::Win32::System::Diagnostics::Debug::OutputDebugStringW(windows_core::PCWSTR(
-            w.as_ptr(),
-        ))
-    };
+    // `eprint!` panics when stderr is unavailable, which is common in GUI
+    // host processes launched without console handles.
+    let _ = std::io::stderr().write_all(line.as_bytes());
+    if cfg!(debug_assertions) {
+        let w: Vec<u16> = line.encode_utf16().chain(Some(0)).collect();
+        unsafe {
+            windows::Win32::System::Diagnostics::Debug::OutputDebugStringW(windows_core::PCWSTR(
+                w.as_ptr(),
+            ))
+        };
+    }
     let Some(path) = debug_log_dir().map(|d| d.join(sweet_engine::paths::TSF_DEBUG_LOG)) else {
         return;
     };
@@ -392,7 +424,7 @@ pub(crate) fn window_text(hwnd: Option<windows::Win32::Foundation::HWND>) -> Str
 /// the key codes spell out what the user types.
 pub(crate) fn key_debug_enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("SWEET_IME_DEBUG").is_some())
+    *ON.get_or_init(|| cfg!(debug_assertions) && std::env::var_os("SWEET_IME_DEBUG").is_some())
 }
 
 /// Debug log of keys, only with `SWEET_IME_DEBUG`. See [`key_debug_enabled`].
@@ -412,4 +444,10 @@ pub(crate) fn guard<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
         Ok(r) => r,
         Err(_) => Err(windows::Win32::Foundation::E_UNEXPECTED.into()),
     }
+}
+
+/// Runs `f`, turning panics into `fallback`, for entry points that return a
+/// raw `HRESULT` instead of `Result`.
+pub(crate) fn guard_hr(f: impl FnOnce() -> HRESULT, fallback: HRESULT) -> HRESULT {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or(fallback)
 }

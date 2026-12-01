@@ -37,19 +37,33 @@ pub struct UserHistory {
 
 /// A history line: `reading \t surface \t lid \t rid \t count \t last`.
 fn parse_line(line: &str) -> Option<(&str, Learned)> {
-    let f: Vec<&str> = line.split('\t').collect();
+    let f: Vec<&str> = line.splitn(6, '\t').collect();
     if f.len() < 6 {
         return None;
     }
-    let (Ok(lid), Ok(rid), Ok(count), Ok(last)) = (f[2].parse(), f[3].parse(), f[4].parse(), f[5].parse()) else {
+    let (Ok(lid), Ok(rid), Ok(count), Ok(last)) =
+        (f[2].parse(), f[3].parse(), f[4].parse(), f[5].parse())
+    else {
         return None;
     };
-    Some((f[0], Learned { surface: f[1].to_string(), lid, rid, count, last }))
+    Some((
+        f[0],
+        Learned {
+            surface: f[1].to_string(),
+            lid,
+            rid,
+            count,
+            last,
+        },
+    ))
 }
 
 /// Milliseconds since the Unix epoch.
 fn now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 impl UserHistory {
@@ -60,7 +74,10 @@ impl UserHistory {
 
     /// History persisted at `path` (created on first write).
     pub fn with_file(path: impl Into<PathBuf>) -> Self {
-        let mut h = Self { path: Some(path.into()), ..Self::default() };
+        let mut h = Self {
+            path: Some(path.into()),
+            ..Self::default()
+        };
         h.reload_if_changed();
         h
     }
@@ -96,7 +113,9 @@ impl UserHistory {
     }
 
     fn reload_main(&mut self) {
-        let Some(path) = self.path.clone() else { return };
+        let Some(path) = self.path.clone() else {
+            return;
+        };
         let mtime = match std::fs::metadata(&path).and_then(|metadata| metadata.modified()) {
             Ok(mtime) => Some(mtime),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -126,21 +145,35 @@ impl UserHistory {
         self.entries.clear();
         self.max_reading_len = 0;
         for (reading, e) in text.lines().filter_map(parse_line) {
-            self.insert(reading, e);
+            let v = self.entries.entry(reading.to_string()).or_default();
+            v.retain(|x| x.surface != e.surface);
+            v.push(e);
+            self.max_reading_len = self.max_reading_len.max(reading.len());
         }
+        for v in self.entries.values_mut() {
+            v.sort_by(|a, b| b.last.cmp(&a.last));
+        }
+        self.evict();
         self.unreadable = false;
         self.mtime = mtime;
     }
 
     fn merge_legacy(&mut self) {
-        let (Some(legacy), Some(_)) = (self.legacy.clone(), &self.path) else { return };
+        let (Some(legacy), Some(_)) = (self.legacy.clone(), &self.path) else {
+            return;
+        };
         let mtime = Self::file_mtime(&legacy);
         if self.unreadable || mtime.is_none() || mtime == self.legacy_mtime {
             return;
         }
-        let Ok(text) = crate::user_file::read(&legacy) else { return };
+        let Ok(text) = crate::user_file::read(&legacy) else {
+            return;
+        };
         for (reading, e) in text.lines().filter_map(parse_line) {
-            let known = self.entries.get_mut(reading).and_then(|v| v.iter_mut().find(|x| x.surface == e.surface));
+            let known = self
+                .entries
+                .get_mut(reading)
+                .and_then(|v| v.iter_mut().find(|x| x.surface == e.surface));
             match known {
                 Some(x) if x.last >= e.last => x.count = x.count.max(e.count),
                 Some(x) => {
@@ -177,7 +210,11 @@ impl UserHistory {
 
     /// Records that the user chose `surface` for `reading`.
     pub fn learn(&mut self, reading: &str, surface: &str, lid: u16, rid: u16) {
-        if reading.is_empty() || surface.is_empty() || reading.contains(['\t', '\n']) || surface.contains(['\t', '\n']) {
+        if reading.is_empty()
+            || surface.is_empty()
+            || reading.contains(['\t', '\n'])
+            || surface.contains(['\t', '\n'])
+        {
             return;
         }
         self.reload_if_changed();
@@ -186,7 +223,16 @@ impl UserHistory {
             .get(reading)
             .and_then(|v| v.iter().find(|x| x.surface == surface))
             .map_or(0, |x| x.count);
-        self.insert(reading, Learned { surface: surface.to_string(), lid, rid, count: count.saturating_add(1), last: now() });
+        self.insert(
+            reading,
+            Learned {
+                surface: surface.to_string(),
+                lid,
+                rid,
+                count: count.saturating_add(1),
+                last: now(),
+            },
+        );
         self.evict();
         if let Err(_e) = self.save() {
             // Learning is best-effort; conversion keeps working without it.
@@ -217,18 +263,48 @@ impl UserHistory {
             v.retain(|e| e.last >= cutoff);
         }
         self.entries.retain(|_, v| !v.is_empty());
+        // Entries with the same timestamp all survive the cutoff above; trim
+        // whole readings until the count fits.
+        let mut n = self.len();
+        if n <= MAX_ENTRIES {
+            return;
+        }
+        let mut keys: Vec<(u64, String)> = self
+            .entries
+            .iter()
+            .map(|(reading, v)| (v.first().map_or(0, |e| e.last), reading.clone()))
+            .collect();
+        keys.sort_unstable();
+        for (_, reading) in keys {
+            if n <= MAX_ENTRIES {
+                break;
+            }
+            if let Some(v) = self.entries.get(&reading) {
+                n -= v.len();
+                self.entries.remove(&reading);
+            }
+        }
     }
 
     fn save(&mut self) -> io::Result<()> {
-        let Some(path) = self.path.clone() else { return Ok(()) };
+        let Some(path) = self.path.clone() else {
+            return Ok(());
+        };
         if self.unreadable {
-            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "the learning history could not be read"));
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "the learning history could not be read",
+            ));
         }
         let mut text = String::new();
         for (reading, v) in &self.entries {
             for e in v {
-                writeln!(text, "{reading}\t{}\t{}\t{}\t{}\t{}", e.surface, e.lid, e.rid, e.count, e.last)
-                    .expect("writing to a String cannot fail");
+                writeln!(
+                    text,
+                    "{reading}\t{}\t{}\t{}\t{}\t{}",
+                    e.surface, e.lid, e.rid, e.count, e.last
+                )
+                .expect("writing to a String cannot fail");
             }
         }
         crate::user_file::write(&path, &text)?;
@@ -341,7 +417,9 @@ mod tests {
         assert_eq!(v.len(), 2);
         assert_eq!(v.iter().find(|e| e.surface == "汽車").unwrap().count, 2);
         let mut seen = Vec::new();
-        h2.common_prefix("きしゃのきしゃ", |l, e| seen.push((l, e.surface.clone())));
+        h2.common_prefix("きしゃのきしゃ", |l, e| {
+            seen.push((l, e.surface.clone()))
+        });
         assert_eq!(seen.len(), 2);
         assert!(seen.iter().all(|(l, _)| *l == "きしゃ".len()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -351,10 +429,23 @@ mod tests {
     fn forget_recent_keeps_older_entries() {
         let mut h = UserHistory::new();
         let day_ago = now() - 24 * 3600 * 1000;
-        h.insert("きしゃ", Learned { surface: "汽車".into(), lid: 1, rid: 1, count: 3, last: day_ago });
+        h.insert(
+            "きしゃ",
+            Learned {
+                surface: "汽車".into(),
+                lid: 1,
+                rid: 1,
+                count: 3,
+                last: day_ago,
+            },
+        );
         h.learn("きしゃ", "帰社", 2, 2);
         h.learn("かんじ", "幹事", 2, 2);
-        assert_eq!(h.forget_recent(std::time::Duration::from_secs(3600)).unwrap(), 2);
+        assert_eq!(
+            h.forget_recent(std::time::Duration::from_secs(3600))
+                .unwrap(),
+            2
+        );
         assert_eq!(h.lookup("きしゃ").len(), 1);
         assert_eq!(h.lookup("きしゃ")[0].surface, "汽車");
         assert!(h.lookup("かんじ").is_empty());
@@ -362,13 +453,18 @@ mod tests {
 
     #[test]
     fn merges_and_removes_the_beta_8_history() {
-        let dir = std::env::temp_dir().join(format!("sweet-ime-legacy-history-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("sweet-ime-legacy-history-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let (path, legacy) = (dir.join("history.tsv"), dir.join("history.dat"));
         let mut h = UserHistory::with_file(&path);
         h.learn("きしゃ", "汽車", 1, 1);
         let newer = now() + 1000;
-        std::fs::write(&legacy, format!("きしゃ\t汽車\t1\t1\t5\t1\nかんじ\t漢字\t2\t2\t1\t{newer}\n")).unwrap();
+        std::fs::write(
+            &legacy,
+            format!("きしゃ\t汽車\t1\t1\t5\t1\nかんじ\t漢字\t2\t2\t1\t{newer}\n"),
+        )
+        .unwrap();
         let original_mtime = std::fs::metadata(&legacy).unwrap().modified().unwrap();
         let mut h = UserHistory::with_file(&path).with_legacy_file(&legacy);
         assert!(!legacy.exists());
@@ -397,10 +493,8 @@ mod tests {
 
     #[test]
     fn retries_legacy_migration_after_a_failed_save() {
-        let dir = std::env::temp_dir().join(format!(
-            "sweet-ime-legacy-retry-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("sweet-ime-legacy-retry-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("history.tsv");
         let legacy = dir.join("history.dat");
@@ -422,10 +516,8 @@ mod tests {
 
     #[test]
     fn reload_drops_entries_when_the_history_file_is_deleted() {
-        let dir = std::env::temp_dir().join(format!(
-            "sweet-ime-history-deleted-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("sweet-ime-history-deleted-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("history.tsv");
         let mut history = UserHistory::with_file(&path);
@@ -454,13 +546,20 @@ mod tests {
 
         history.clear().unwrap();
         assert!(!legacy.exists());
-        assert!(UserHistory::with_file(&path).with_legacy_file(&legacy).is_empty());
+        assert!(
+            UserHistory::with_file(&path)
+                .with_legacy_file(&legacy)
+                .is_empty()
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn keeps_a_file_it_cannot_read() {
-        let dir = std::env::temp_dir().join(format!("sweet-ime-unreadable-history-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "sweet-ime-unreadable-history-{}",
+            std::process::id()
+        ));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("history.tsv");
         // Encrypted with a scheme that no platform here can open.

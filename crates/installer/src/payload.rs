@@ -79,7 +79,9 @@ fn locate(f: &mut std::fs::File) -> io::Result<Option<(u64, u64)>> {
         return Ok(None);
     }
     let plen = u64::from_le_bytes(tail[..8].try_into().unwrap());
-    let start = len.checked_sub(16 + plen).ok_or_else(|| invalid("payload length"))?;
+    let start = len
+        .checked_sub(16 + plen)
+        .ok_or_else(|| invalid("payload length"))?;
     Ok(Some((start, plen)))
 }
 
@@ -104,6 +106,16 @@ pub fn has_payload() -> bool {
         .is_ok_and(|p| p.is_some())
 }
 
+/// A payload name must be a plain relative path: no absolute paths, `..`,
+/// drive letters, alternate data streams or NUL.
+fn valid_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.contains('\0')
+        && Path::new(name)
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)))
+}
+
 /// Reads and decompresses the payload.
 pub fn read() -> io::Result<Vec<Entry>> {
     let mut f = std::fs::File::open(std::env::current_exe()?)?;
@@ -117,7 +129,9 @@ pub fn read() -> io::Result<Vec<Entry>> {
     let count = u32::from_le_bytes(p[8..12].try_into().unwrap()) as usize;
     let mut pos = 12;
     let mut take = |n: usize| -> io::Result<&[u8]> {
-        let s = p.get(pos..pos + n).ok_or_else(|| invalid("truncated payload"))?;
+        let s = p
+            .get(pos..pos + n)
+            .ok_or_else(|| invalid("truncated payload"))?;
         pos += n;
         Ok(s)
     };
@@ -129,7 +143,7 @@ pub fn read() -> io::Result<Vec<Entry>> {
         let clen = u64::from_le_bytes(take(8)?.try_into().unwrap()) as usize;
         let data = miniz_oxide::inflate::decompress_to_vec_with_limit(take(clen)?, size)
             .map_err(|_| invalid("corrupt file data"))?;
-        if data.len() != size || name.contains("..") {
+        if data.len() != size || !valid_name(&name) {
             return Err(invalid("corrupt payload entry"));
         }
         out.push(Entry { name, data });
