@@ -32,6 +32,13 @@ use sweet_engine::{Options, UserHistory, paths};
 use sweet_ui::eframe;
 use sweet_ui::{card, card_frame, card_group, section_header, setting_divider, setting_row, toggle};
 
+/// GNOME leaves the title bar to winit, which draws the title with a single
+/// system font that may lack Japanese glyphs.
+#[cfg(target_os = "linux")]
+const WINDOW_TITLE: &str = "Sweet IME";
+#[cfg(not(target_os = "linux"))]
+const WINDOW_TITLE: &str = "Sweet IME の設定";
+
 fn main() -> eframe::Result<()> {
     #[cfg(not(target_os = "macos"))]
     if std::env::args().any(|a| a == "--check-update") {
@@ -56,7 +63,7 @@ fn main() -> eframe::Result<()> {
     };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("Sweet IME の設定")
+            .with_title(WINDOW_TITLE)
             .with_icon(sweet_ui::app_icon())
             // Matches sweet-settings.desktop (Wayland uses it to find the icon).
             .with_app_id("sweet-settings")
@@ -155,6 +162,8 @@ struct App {
     dict: dict_page::DictPage,
     reports: reports_page::ReportsSection,
     updater: update::Updater,
+    #[cfg(not(any(windows, target_os = "macos")))]
+    notify_debug: update_ui::NotifyDebug,
 }
 
 impl App {
@@ -163,7 +172,12 @@ impl App {
         page: Page,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         sweet_ui::setup(&cc.egui_ctx);
-        let history = paths::history_file().map(UserHistory::with_file);
+        paths::unprotect_user_files();
+        #[cfg(windows)]
+        if let Err(error) = paths::sync_app_container_settings() {
+            eprintln!("AppContainer settings: {error}");
+        }
+        let history = paths::user_history();
         let opts = paths::load_options();
         let user_theme = paths::load_user_theme();
         #[cfg(not(target_os = "macos"))]
@@ -191,7 +205,8 @@ impl App {
             #[cfg(not(target_os = "macos"))]
             user_theme_name: String::new(),
             #[cfg(not(target_os = "macos"))]
-            font_picker: None,
+            // Start listing the installed fonts before the page opens.
+            font_picker: Some(font_picker::FontPicker::new()),
             status: None,
             history,
             learned: Vec::new(),
@@ -206,6 +221,8 @@ impl App {
             dict: dict_page::DictPage::new(),
             reports: reports_page::ReportsSection::new(),
             updater,
+            #[cfg(not(any(windows, target_os = "macos")))]
+            notify_debug: Default::default(),
         };
         app.reload_history();
         Ok(app)
@@ -235,11 +252,20 @@ impl App {
 /// Opens a folder in the file manager.
 fn open_folder(dir: &std::path::Path) {
     #[cfg(windows)]
-    let opener = "explorer.exe";
+    let opener = std::env::var_os("SystemRoot")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"))
+        .join("explorer.exe");
     #[cfg(target_os = "macos")]
-    let opener = "open";
+    let opener = std::path::PathBuf::from("/usr/bin/open");
     #[cfg(not(any(windows, target_os = "macos")))]
-    let opener = "xdg-open";
+    let opener = ["/usr/bin/xdg-open", "/bin/xdg-open"]
+        .into_iter()
+        .map(std::path::PathBuf::from)
+        .find(|path| path.exists())
+        // NixOS keeps xdg-open outside /usr/bin (the package wrapper puts it
+        // on PATH), so fall back to the PATH entry when no system copy exists.
+        .unwrap_or_else(|| std::path::PathBuf::from("xdg-open"));
     let _ = std::process::Command::new(opener).arg(dir).spawn();
 }
 
@@ -258,10 +284,16 @@ impl eframe::App for App {
         self.poll_download();
 
         let theme = appearance::apply(ui, self.opts.theme, &self.user_theme);
+        // Animate the app's own controls only when the candidate window fades.
+        ui.style_mut().animation_time = if self.opts.window_fade {
+            self.opts.animation_speed.seconds()
+        } else {
+            0.0
+        };
         let nav_frame = egui::Frame::new()
             .fill(theme.sidebar)
             .stroke(egui::Stroke::new(1.0, theme.border))
-            .inner_margin(egui::Margin::symmetric(12, 16));
+            .inner_margin(sweet_ui::margin(sweet_ui::metrics::M, sweet_ui::metrics::L));
         egui::Panel::left("nav")
             .resizable(false)
             .exact_size(168.0)
@@ -282,7 +314,7 @@ impl eframe::App for App {
                                     .weak(),
                             );
                         });
-                    ui.add_space(10.0);
+                    ui.add_space(sweet_ui::metrics::M);
                     ui.spacing_mut().item_spacing.y = 4.0;
                     for &p in Page::ALL {
                         #[cfg(not(target_os = "macos"))]
@@ -290,9 +322,9 @@ impl eframe::App for App {
                         #[cfg(target_os = "macos")]
                         let split_before = matches!(p, Page::Neural | Page::About);
                         if split_before {
-                            ui.add_space(6.0);
+                            ui.add_space(sweet_ui::metrics::S);
                             setting_divider(ui);
-                            ui.add_space(6.0);
+                            ui.add_space(sweet_ui::metrics::S);
                         }
                         if theme.navigation_item(ui, p.label(), self.page == p).clicked() {
                             self.select_page(p);
@@ -303,12 +335,29 @@ impl eframe::App for App {
 
         let content_frame = egui::Frame::new()
             .fill(theme.background)
-            .inner_margin(egui::Margin::symmetric(22, 16));
+            .inner_margin(egui::Margin {
+                left: sweet_ui::metrics::XL as i8,
+                right: SCROLL_GAP as i8,
+                top: sweet_ui::metrics::L as i8,
+                bottom: sweet_ui::metrics::L as i8,
+            });
         egui::CentralPanel::default().frame(content_frame).show(ui, |ui| {
-            egui::ScrollArea::vertical()
-                .id_salt("page_scroll")
+            // As much room between the page and the scroll bar as between the
+            // scroll bar and the window edge.
+            let bar_inner_margin = ui.spacing().scroll.bar_inner_margin;
+            ui.spacing_mut().scroll.bar_inner_margin = SCROLL_GAP;
+            let bar_width = ui.spacing().scroll.allocated_width();
+            let outer_width = ui.available_width();
+            // One scroll state per page, so a page never starts out with
+            // another page's scroll bar.
+            let scroll = egui::ScrollArea::vertical()
+                .id_salt(("page_scroll", self.page.label()))
                 .auto_shrink(false)
                 .show(ui, |ui| {
+                ui.spacing_mut().scroll.bar_inner_margin = bar_inner_margin;
+                // Always leave the scroll bar's room, so the page keeps its
+                // width while egui slides the bar in and on pages that fit.
+                centered_column(ui, outer_width - bar_width, MAX_PAGE_WIDTH, |ui| {
                 sweet_ui::title(ui, self.page.label());
                 ui.add_space(4.0);
                 if self.page != Page::About {
@@ -337,6 +386,31 @@ impl eframe::App for App {
                                         toggle(ui, &mut self.opts.window_fade).changed();
                                 },
                             );
+                            if self.opts.window_fade {
+                                setting_divider(ui);
+                                setting_row(
+                                    ui,
+                                    "アニメーションの速度",
+                                    "この設定画面でボタンなどが動く速さを選びます。",
+                                    |ui| {
+                                        use sweet_engine::AnimationSpeed;
+                                        let options = AnimationSpeed::ALL.map(|s| {
+                                            let label = match s {
+                                                AnimationSpeed::Fast => "速い",
+                                                AnimationSpeed::Normal => "標準",
+                                                AnimationSpeed::Slow => "ゆっくり",
+                                            };
+                                            (s, label)
+                                        });
+                                        display_changed |= sweet_ui::segmented(
+                                            ui,
+                                            &mut self.opts.animation_speed,
+                                            &options,
+                                        )
+                                        .changed();
+                                    },
+                                );
+                            }
                             setting_divider(ui);
                             setting_row(
                                 ui,
@@ -424,9 +498,52 @@ impl eframe::App for App {
                     let color = if *ok { ui.visuals().weak_text_color() } else { ui.visuals().error_fg_color };
                     ui.label(RichText::new(msg).small().color(color));
                 }
+                });
             });
+            // egui slides the scroll bar in when a scroll area first finds
+            // its content too tall. On a page's first frame, show the bar as
+            // it ends up, and draw the frame again with it.
+            let shown = scroll.id.with("sweet_shown");
+            if !ui.ctx().data(|d| d.get_temp::<bool>(shown).unwrap_or(false)) {
+                ui.ctx().data_mut(|d| d.insert_temp(shown, true));
+                let overflows = scroll.content_size.y > scroll.inner_rect.height();
+                ui.ctx().animate_bool_with_time(scroll.id.with("v"), overflows, 0.0);
+                if overflows {
+                    ui.ctx().request_discard("page scroll bar shown");
+                }
+            }
         });
     }
+}
+
+/// Gap on each side of the page's scroll bar.
+const SCROLL_GAP: f32 = sweet_ui::metrics::M;
+/// Pages wider than this look sparse in a maximized window.
+const MAX_PAGE_WIDTH: f32 = 920.0;
+
+/// Lays out `add_contents` in a column at most `max_width` wide, centered in
+/// the first `width` of the available space.
+fn centered_column(
+    ui: &mut egui::Ui,
+    width: f32,
+    max_width: f32,
+    add_contents: impl FnOnce(&mut egui::Ui),
+) {
+    let mut available = ui.available_rect_before_wrap();
+    available.max.x = available.min.x + width;
+    let width = available.width().min(max_width);
+    let rect = egui::Rect::from_min_size(
+        egui::pos2(available.center().x - width / 2.0, available.top()),
+        egui::vec2(width, available.height()),
+    );
+    let mut column = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    column.set_width(width);
+    add_contents(&mut column);
+    // Report the column's width, not what its contents took: a vertical
+    // scroll area grows to fit wider content, which would push its scroll
+    // bar toward the window edge when a row does not quite fit.
+    let used = egui::Rect::from_min_size(rect.min, egui::vec2(width, column.min_rect().height()));
+    ui.advance_cursor_after_rect(used);
 }
 
 impl App {
@@ -607,36 +724,117 @@ impl App {
     }
 }
 
-impl App {
-fn about_page(&mut self, ui: &mut egui::Ui) {
-    card(ui, "Sweet IME", concat!("バージョン ", env!("CARGO_PKG_VERSION")), |_| {});
-    if update_ui::section(ui, &mut self.updater, &mut self.opts.update_check) {
-        self.save();
+/// Creates the diagnostic log folder and lets app containers (UWP apps such
+/// as Sticky Notes) write to it. They cannot reach the rest of the data
+/// folder, and the files they create there inherit this permission.
+#[cfg(windows)]
+fn prepare_debug_dir(dir: &std::path::Path) -> std::io::Result<()> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    std::fs::create_dir_all(dir)?;
+    // S-1-15-2-1 is ALL APPLICATION PACKAGES; W grants write and append but
+    // not delete, so an app container cannot rewrite or remove the log.
+    let icacls = std::env::var_os("SystemRoot")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"))
+        .join(r"System32\icacls.exe");
+    let status = std::process::Command::new(icacls)
+        .arg(dir)
+        .args(["/grant", "*S-1-15-2-1:(OI)(CI)W", "/Q"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .status()?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(std::io::Error::other(format!("icacls failed: {status}")))
     }
-    card_frame(ui).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.label(RichText::new("ライセンス").size(15.5));
-        ui.label("Sweet IME 本体: MIT License");
-        ui.label("システム辞書: Mozc OSS 辞書(IPAdic・沖縄辞書を含む)。それぞれのライセンスに従います。");
-        ui.label("追加語彙: SudachiDict (Works Applications Co., Ltd.、Apache License 2.0)");
-        ui.label("AI 変換モデル(任意・別途ダウンロード): zenz by Miwa Keita, CC BY-SA 4.0");
-        let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf()));
-        let licenses = exe_dir.and_then(|d| {
-            [d.join("licenses"), d.join("../share/sweet-ime/licenses"), d.join("../Resources/licenses")].into_iter().find(|p| p.exists())
-        });
-        if let Some(dir) = licenses {
-            if ui.button("ライセンス文書を開く").clicked() {
-                open_folder(&dir);
+}
+
+/// The switch for the text service's diagnostic log, which records where
+/// the candidate window is placed in each app (never the typed text).
+#[cfg(windows)]
+fn diagnostic_log_card(ui: &mut egui::Ui) {
+    let Some(dir) = paths::tsf_debug_dir() else {
+        return;
+    };
+    let flag = dir.join(paths::TSF_DEBUG_FLAG);
+    let log = dir.join(paths::TSF_DEBUG_LOG);
+    let mut on = flag.exists();
+    card(
+        ui,
+        "診断ログ",
+        "候補欄が出ないなどの不具合を調べるために、候補欄の位置を決めた経過を記録します。入力した文字やキーは記録しません。",
+        |ui| {
+            if toggle(ui, &mut on).changed() {
+                let result = if on {
+                    prepare_debug_dir(&dir).and_then(|_| std::fs::write(&flag, b""))
+                } else {
+                    std::fs::remove_file(&flag)
+                };
+                if let Err(e) = result {
+                    eprintln!("diagnostic log switch: {e}");
+                }
             }
-        }
-    });
-    if let Some(dir) = paths::config_dir() {
-        card(ui, "設定フォルダー", &dir.to_string_lossy(), |ui| {
-            if ui.button("開く").clicked() {
-                let _ = std::fs::create_dir_all(&dir);
+        },
+    );
+    if log.exists() {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(log.to_string_lossy()).small().weak());
+            if ui.button("フォルダーを開く").clicked() {
                 open_folder(&dir);
             }
         });
     }
 }
+
+impl App {
+    fn about_page(&mut self, ui: &mut egui::Ui) {
+        card(
+            ui,
+            "Sweet IME",
+            concat!("バージョン ", env!("CARGO_PKG_VERSION")),
+            |ui| {
+                ui.hyperlink_to("GitHub リポジトリ", "https://github.com/frost-1256/sweet-ime");
+            },
+        );
+        if update_ui::section(ui, &mut self.updater, &mut self.opts.update_check) {
+            self.save();
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
+        update_ui::debug_section(ui, &mut self.notify_debug);
+        card_frame(ui).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(RichText::new("ライセンス").size(15.5));
+        // Set like the notes on other cards.
+        ui.spacing_mut().item_spacing.y = sweet_ui::metrics::XS;
+        for line in [
+            "Sweet IME 本体: MIT License",
+            "システム辞書: Mozc OSS 辞書(IPAdic・沖縄辞書を含む)。それぞれのライセンスに従います。",
+            "追加語彙: SudachiDict (Works Applications Co., Ltd.、Apache License 2.0)",
+            "AI 変換モデル(任意・別途ダウンロード): zenz by Miwa Keita, CC BY-SA 4.0",
+        ] {
+            ui.label(RichText::new(line).small().weak());
+        }
+        let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf()));
+        let licenses = exe_dir.and_then(|d| {
+            [d.join("licenses"), d.join("../share/sweet-ime/licenses"), d.join("../Resources/licenses")].into_iter().find(|p| p.exists())
+        });
+        if let Some(dir) = licenses {
+            ui.add_space(sweet_ui::metrics::XS);
+            if ui.button("ライセンス文書を開く").clicked() {
+                open_folder(&dir);
+            }
+        }
+    });
+        #[cfg(windows)]
+        diagnostic_log_card(ui);
+        if let Some(dir) = paths::config_dir() {
+            card(ui, "設定フォルダー", &dir.to_string_lossy(), |ui| {
+                if ui.button("開く").clicked() {
+                    let _ = std::fs::create_dir_all(&dir);
+                    open_folder(&dir);
+                }
+            });
+        }
+    }
 }

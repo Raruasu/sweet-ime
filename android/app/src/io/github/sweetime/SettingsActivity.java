@@ -84,6 +84,8 @@ public final class SettingsActivity extends Activity {
     /** Handles back on a category page (Android 13 and later). */
     private Object backCallback;
     private boolean fontImporting;
+    /** The PackageInstaller session this app started, to check results. */
+    private volatile int installingSession = -1;
 
     @Override
     protected void onCreate(Bundle saved) {
@@ -428,6 +430,7 @@ public final class SettingsActivity extends Activity {
         engineToggle(learn, "private_fields");
         learningSection();
         reportsSection();
+        alphaFeedbackSection();
     }
 
     private void keyboardPage() {
@@ -450,7 +453,7 @@ public final class SettingsActivity extends Activity {
         LinearLayout help = card("使い方");
         for (String tip : new String[] {
             "Shift で始めた英字は英単語になり、日本語が続くと日本語入力に戻ります。",
-            "QWERTYの地球儀キーや12キーの英数／かなキーで、日本語と英字入力を切り替えます。",
+            "地球儀または英数／かなキーで、日本語と英字入力を切り替えます。",
             "かなフリックでは、あのキーをタップすると「あ」、左・上・右・下にはじくと「い・う・え・お」が入力できます。",
             "英数フリックでは、abc のキーをタップすると「a」、左・上・下にはじくと「b・c・2」が入力できます。",
             "小゛゜キーで、カーソルの直前のかなを小文字・濁音・半濁音に切り替えます。",
@@ -642,7 +645,7 @@ public final class SettingsActivity extends Activity {
             {"プログラム", "MIT License"},
             {"変換辞書", "Mozc OSS 辞書(IPAdic・沖縄辞書を含む)と SudachiDict (Works Applications Co., Ltd.、Apache License 2.0) から作成。"},
             {"英単語リスト", "SCOWL / ESDB(Kevin Atkinson)から作成。"},
-            {"AI モデル(別途ダウンロード)", "zenz(作者: Miwa Keita)、CC BY-SA 4.0。アプリには含まれていません。"},
+            {"AI モデル(別途ダウンロード)", "zenz(作者: Miwa Keita)と、zenz を追加学習した sweet-zenz。どちらも CC BY-SA 4.0。アプリには含まれていません。"},
         }) {
             TextView h = text(l[0], 15, theme.text);
             h.setPadding(0, dp(8), 0, 0);
@@ -746,6 +749,12 @@ public final class SettingsActivity extends Activity {
                     Updater.schedule(this);
                     if (on) askNotifications();
                 }));
+        c.addView(choice("受け取るバージョン", new String[] {"正式版", "ベータ版", "アルファ版"},
+                Updater.UPDATE_CHANNEL, Updater.channel(this), () -> checkUpdate(true)));
+        TextView channelNote = text("ベータ版を選ぶと、正式版より前に公開するベータ版も知らせます。"
+                + "アルファ版を選ぶと、さらに早い試験版も知らせます。早い版ほど不具合が残っていることがあります。",
+                13, theme.subText);
+        c.addView(channelNote);
     }
 
     private boolean newer() {
@@ -795,7 +804,7 @@ public final class SettingsActivity extends Activity {
             Updater.Release found = null;
             String error = null;
             try {
-                found = Updater.fetchLatest();
+                found = Updater.fetchLatest(Updater.channel(this));
                 Updater.checked(this);
             } catch (Exception e) {
                 error = Updater.describe(e);
@@ -854,7 +863,7 @@ public final class SettingsActivity extends Activity {
                     updateProgress = "インストールしています…";
                     updateUpdate();
                 });
-                Updater.install(this, apk);
+                installingSession = Updater.install(this, apk);
             } catch (Exception e) {
                 error = Updater.describe(e);
             }
@@ -873,6 +882,10 @@ public final class SettingsActivity extends Activity {
     @SuppressWarnings("deprecation")
     private boolean handleInstallStatus(Intent intent) {
         if (intent == null || !Updater.ACTION_INSTALL_STATUS.equals(intent.getAction())) return false;
+        // Only accept the result of a session this app started: any app can
+        // send an explicit intent to this exported activity.
+        int session = intent.getIntExtra(android.content.pm.PackageInstaller.EXTRA_SESSION_ID, -1);
+        if (installingSession == -1 || session != installingSession) return false;
         // Not again when the activity is recreated.
         setIntent(new Intent(this, SettingsActivity.class));
         int s = intent.getIntExtra(android.content.pm.PackageInstaller.EXTRA_STATUS,
@@ -1030,6 +1043,102 @@ public final class SettingsActivity extends Activity {
         refreshReports();
     }
 
+    // ---- Alpha feedback ----
+
+    /** Read by the engine as config_dir()/alpha-feedback-consent.txt. */
+    private String feedbackConsentFile() {
+        return new File(new File(getFilesDir(), "sweet-ime"), "alpha-feedback-consent.txt").getAbsolutePath();
+    }
+
+    /** Opt-in sending of confirmed conversions; only Alpha builds with a destination show it. */
+    private void alphaFeedbackSection() {
+        String endpoint = Native.feedbackEndpoint();
+        if (endpoint == null) return;
+        LinearLayout c = card("Alpha 版の変換データ提供");
+        for (String line : new String[] {
+                "同意すると、確定した日本語の読みと変換結果、候補を選び直した場合は最初の候補を、自動でまとめて開発者に送ります。",
+                "パスワード欄、メールアドレスや URL、氏名などの入力欄、学習しないよう求める欄(シークレットタブなど)は対象外です。ブラウザの Web ページの入力欄は対象になり、サイトが種類を指定していない氏名・住所欄も含まれることがあります。送信対象には日本語の氏名や内容が含まれることがあります。",
+                "送信先では報告を非公開で保存し、30日で削除対象になります。同意を取り消すと以後の収集と送信が止まります。送信中・送信済みのデータは取り消せません。"}) {
+            TextView t = text(line, 13, theme.subText);
+            t.setPadding(0, 0, 0, dp(6));
+            c.addView(t);
+        }
+        c.addView(text(endpoint, 12, theme.subText));
+        TextView status = text("", 15, theme.text);
+        status.setPadding(0, dp(8), 0, dp(4));
+        c.addView(status);
+        EditText invite = reportField("招待コード");
+        invite.setInputType(android.text.InputType.TYPE_CLASS_TEXT
+                | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        invite.setFilters(new android.text.InputFilter[] {new android.text.InputFilter.LengthFilter(128)});
+        c.addView(invite);
+        Button enable = button("同意して提供を開始");
+        Button disable = tonalButton("同意を取り消す");
+        c.addView(enable);
+        c.addView(disable);
+        Runnable refresh = () -> {
+            boolean on = Native.feedbackConsented(feedbackConsentFile());
+            status.setText(on ? "データ提供に同意済み" : "データ提供はオフです");
+            invite.setVisibility(on ? View.GONE : View.VISIBLE);
+            enable.setVisibility(on ? View.GONE : View.VISIBLE);
+            disable.setVisibility(on ? View.VISIBLE : View.GONE);
+        };
+        enable.setOnClickListener(v -> {
+            String code = invite.getText().toString().trim();
+            if (code.isEmpty() || !Native.feedbackEnable(feedbackConsentFile(), code)) {
+                Toast.makeText(this, "招待コードを確認してください。設定を保存できませんでした。", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            invite.setText("");
+            Toast.makeText(this, "データ提供を開始しました。", Toast.LENGTH_SHORT).show();
+            refresh.run();
+        });
+        disable.setOnClickListener(v -> {
+            boolean ok = Native.feedbackDisable(feedbackConsentFile());
+            Toast.makeText(this, ok ? "データ提供を停止しました。" : "データ提供を停止できませんでした。",
+                    Toast.LENGTH_SHORT).show();
+            refresh.run();
+        });
+        refresh.run();
+        feedbackDebugMenu(c);
+    }
+
+    /** Alpha only: what the keyboard has queued and sent in this process. */
+    private void feedbackDebugMenu(LinearLayout c) {
+        TextView title = text("送信のデバッグ", 15, theme.text);
+        title.setPadding(0, dp(16), 0, dp(4));
+        c.addView(title);
+        TextView report = text("", 13, theme.subText);
+        report.setTextIsSelectable(true);
+        c.addView(report);
+        Runnable update = () -> {
+            String s = Native.feedbackDebug(feedbackConsentFile());
+            report.setText(s == null ? "状態を取得できませんでした" : s);
+        };
+        Button reload = tonalButton("状態を更新");
+        reload.setOnClickListener(v -> update.run());
+        c.addView(reload);
+        Button flush = tonalButton("今すぐ送信");
+        flush.setOnClickListener(v -> {
+            Native.feedbackFlush();
+            Toast.makeText(this, "送信待ちのデータを送ります。数秒後に「状態を更新」を押してください。",
+                    Toast.LENGTH_SHORT).show();
+            report.postDelayed(update, 3000);
+        });
+        c.addView(flush);
+        Button test = tonalButton("テスト値を送信");
+        test.setOnClickListener(v -> {
+            if (!Native.feedbackSendTest(feedbackConsentFile())) {
+                Toast.makeText(this, "先にデータ提供に同意してください", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            Toast.makeText(this, "「そうしんてすと → 送信テスト」を送ります", Toast.LENGTH_SHORT).show();
+            report.postDelayed(update, 3000);
+        });
+        c.addView(test);
+        update.run();
+    }
+
     private EditText reportField(String hint) {
         EditText field = new EditText(this);
         field.setHint(hint);
@@ -1146,10 +1255,16 @@ public final class SettingsActivity extends Activity {
 
     // ---- AI conversion ----
 
-    /** zenz models offered for download: Hugging Face id and label. */
+    /**
+     * zenz models offered for download: Hugging Face id, label, the .gguf file
+     * to convert (empty for the safetensors model), and the name to show.
+     */
     private static final String[][] MODELS = {
-        {"Miwa-Keita/zenz-v3.1-xsmall", "xsmall(約 100 MB・速い)"},
-        {"Miwa-Keita/zenz-v3.1-small", "small(約 380 MB・高精度・遅い)"},
+        {"Miwa-Keita/zenz-v3.1-xsmall", "xsmall(約 100 MB・速い)", "", "Miwa-Keita/zenz-v3.1-xsmall"},
+        {"Miwa-Keita/zenz-v3.1-small", "small(約 380 MB・高精度・遅い)", "", "Miwa-Keita/zenz-v3.1-small"},
+        {"haruuuuu-1256/sweet-zenz-v1-small-gguf",
+                "sweet-zenz v1 small【アルファ版】(約 380 MB・small を追加学習・同音異義語や VRChat・技術用語に強い)",
+                "ggml-model-Q8_0.gguf", "haruuuuu-1256/sweet-zenz-v1-small (アルファ版)"},
     };
     private TextView aiStatus;
     private Button aiDownload;
@@ -1191,7 +1306,7 @@ public final class SettingsActivity extends Activity {
         }
         model.addView(group);
         aiDownload = button("モデルをダウンロード");
-        aiDownload.setOnClickListener(v -> startDownload(MODELS[aiModel][0]));
+        aiDownload.setOnClickListener(v -> startDownload(MODELS[aiModel]));
         LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) aiDownload.getLayoutParams();
         lp.topMargin = dp(8);
         model.addView(aiDownload);
@@ -1201,10 +1316,18 @@ public final class SettingsActivity extends Activity {
                 Toast.makeText(this, "削除できませんでした", Toast.LENGTH_LONG).show();
             }
             zenzNameFile().delete();
+            // The model's quantized weights (XDG_CACHE_HOME set by the engine).
+            File[] caches = new File(new File(getFilesDir(), "cache"), "sweet-ime").listFiles();
+            if (caches != null) {
+                for (File f : caches) {
+                    if (f.getName().endsWith(".q8")) f.delete();
+                }
+            }
             updateAi(null);
         });
         model.addView(aiRemove);
-        model.addView(text("zenz モデル(作者: Miwa Keita、ライセンス: CC BY-SA 4.0)を Hugging Face から"
+        model.addView(text("zenz モデル(作者: Miwa Keita、ライセンス: CC BY-SA 4.0)、または zenz を追加学習した"
+                + " sweet-zenz モデル(アルファ版、ライセンス: CC BY-SA 4.0)を Hugging Face から"
                 + "ダウンロードして、この端末の中で変換します。モデルはアプリに含まれていません。"
                 + "変換が正確になる代わりに、電池と処理時間を使います。", 13, theme.subText));
         updateAi(null);
@@ -1227,8 +1350,10 @@ public final class SettingsActivity extends Activity {
         aiRemove.setVisibility(f.exists() && !downloading ? View.VISIBLE : View.GONE);
     }
 
-    /** Downloads `model` from Hugging Face and converts it on a background thread. */
-    private void startDownload(String model) {
+    /** Downloads `spec` (a MODELS row) from Hugging Face and converts it on a background thread. */
+    private void startDownload(String[] spec) {
+        String model = spec[0];
+        String gguf = spec[2];
         if (downloading) return;
         downloading = true;
         updateAi("ダウンロードを準備しています…");
@@ -1237,12 +1362,17 @@ public final class SettingsActivity extends Activity {
             String error = null;
             try {
                 if (!dir.exists() && !dir.mkdirs()) throw new IOException("mkdir " + dir);
-                for (String name : new String[] {"config.json", "vocab.json", "merges.txt", "model.safetensors"}) {
+                String[] names = gguf.isEmpty()
+                        ? new String[] {"config.json", "vocab.json", "merges.txt", "model.safetensors"}
+                        : new String[] {gguf};
+                for (String name : names) {
                     download("https://huggingface.co/" + model + "/resolve/main/" + name, new File(dir, name), name);
                 }
                 runOnUiThread(() -> updateAi("モデルを変換しています…"));
-                error = Native.packZenz(dir.getAbsolutePath(), zenzFile().getAbsolutePath());
-                if (error == null) Files.write(zenzNameFile().toPath(), model.getBytes(StandardCharsets.UTF_8));
+                // A .gguf file is converted directly; otherwise the whole directory.
+                File source = gguf.isEmpty() ? dir : new File(dir, gguf);
+                error = Native.packZenz(source.getAbsolutePath(), zenzFile().getAbsolutePath());
+                if (error == null) Files.write(zenzNameFile().toPath(), spec[3].getBytes(StandardCharsets.UTF_8));
             } catch (java.net.UnknownHostException e) {
                 error = "サーバーに接続できません。インターネット接続と、このアプリのネットワークアクセスが"
                         + "許可されているかを確認してください。";
@@ -1578,6 +1708,10 @@ public final class SettingsActivity extends Activity {
     }
 
     private View choice(String title, String[] labels, String key, int def) {
+        return choice(title, labels, key, def, null);
+    }
+
+    private View choice(String title, String[] labels, String key, int def, Runnable onChange) {
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
         col.setPadding(0, dp(10), 0, dp(6));
@@ -1595,7 +1729,9 @@ public final class SettingsActivity extends Activity {
             group.addView(rb, new RadioGroup.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
             if (i == current) rb.setChecked(true);
             rb.setOnCheckedChangeListener((b, checked) -> {
-                if (checked) Prefs.keyboard(this).edit().putInt(key, value).apply();
+                if (!checked) return;
+                Prefs.keyboard(this).edit().putInt(key, value).apply();
+                if (onChange != null) onChange.run();
             });
         }
         col.addView(group);

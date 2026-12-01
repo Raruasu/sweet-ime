@@ -12,7 +12,8 @@ use std::time::Instant;
 use sweet_engine::theme::{AcrylicBlur, Rgb};
 use sweet_engine::{CandidateList, ListKind};
 use windows::Win32::Foundation::{
-    COLORREF, E_FAIL, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM,
+    COLORREF, E_FAIL, ERROR_SUCCESS, GetLastError, HWND, LPARAM, LRESULT, POINT, RECT, SIZE,
+    SetLastError, WPARAM,
 };
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_IGNORE, D2D1_ALPHA_MODE_PREMULTIPLIED,
@@ -34,7 +35,7 @@ use windows::Win32::Graphics::DirectWrite::{
     IDWriteFactory, IDWriteFontCollection, IDWriteTextFormat, IDWriteTextLayout,
 };
 use windows::Win32::Graphics::Dwm::{
-    DWMWA_BORDER_COLOR, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
+    DWMWA_BORDER_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
     DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmExtendFrameIntoClientArea,
     DwmSetWindowAttribute,
 };
@@ -56,7 +57,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     HTTRANSPARENT, HWND_TOPMOST, IDC_ARROW, KillTimer, LWA_ALPHA, LoadCursorW, MA_NOACTIVATE,
     PostMessageW, RegisterClassExW, SW_HIDE, SWP_NOACTIVATE, SWP_NOREDRAW, SWP_NOZORDER,
     SWP_SHOWWINDOW, SetLayeredWindowAttributes, SetTimer, SetWindowLongPtrW, SetWindowLongW,
-    SetWindowPos, ShowWindow, ULW_ALPHA, ULW_OPAQUE, UpdateLayeredWindow, WM_APP, WM_LBUTTONUP,
+    SetWindowPos, ShowWindow, ULW_ALPHA, ULW_OPAQUE, UpdateLayeredWindow, WM_APP, WM_LBUTTONUP, WM_NCDESTROY,
     WM_MOUSEACTIVATE, WM_NCHITTEST, WM_PAINT, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED,
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
@@ -269,6 +270,7 @@ struct State {
     rainbow_border: Option<RainbowBorder>,
     items: Vec<String>,
     rows: Vec<Option<(IDWriteTextLayout, f32)>>,
+    row_text_limit: f32,
     input: Option<(IDWriteTextLayout, DWRITE_TEXT_METRICS)>,
     selected: usize,
     page_start: usize,
@@ -285,8 +287,7 @@ struct State {
     size_from: (f32, f32),
     size_to: (f32, f32),
     size_anim_start: Instant,
-    /// Horizontal offset from anchor.left to window left (physical px).
-    last_text_x: f32,
+    placement: Option<Placement>,
     /// Last window rect applied via SetWindowPos (x, y, w, h in physical px).
     last_rect: Option<(i32, i32, i32, i32)>,
     shown_at: Instant,
@@ -427,10 +428,49 @@ fn interpolate_size(from: (f32, f32), to: (f32, f32), elapsed_ms: f32) -> (f32, 
     (from.0 + (to.0 - from.0) * e, from.1 + (to.1 - from.1) * e)
 }
 
-unsafe fn compute_window_rect(anchor: RECT, w: i32, h: i32, text_x: f32) -> (i32, i32, i32, i32) {
-    // Align candidate text with the composition text.
-    let mut x = anchor.left - text_x as i32;
-    let mut y = anchor.bottom + 4;
+#[derive(Clone, Copy)]
+struct Placement {
+    x: i32,
+    edge: i32,
+    above: bool,
+    work_top: i32,
+}
+
+impl Placement {
+    fn rect(self, w: i32, h: i32) -> (i32, i32, i32, i32) {
+        let y = if self.above { self.edge - h } else { self.edge };
+        (self.x, y.max(self.work_top), w, h)
+    }
+}
+
+fn choose_placement(
+    anchor: RECT,
+    work: RECT,
+    w: i32,
+    h: i32,
+    text_x: f32,
+    previous: Option<Placement>,
+) -> Placement {
+    let below = work.bottom - anchor.bottom - 4;
+    let above = anchor.top - work.top - 4;
+    let place_above = match previous {
+        Some(p) if p.above && (above >= h || below < h) => true,
+        Some(p) if !p.above && (below >= h || above < h) => false,
+        _ => below < h && (above >= h || above > below),
+    };
+    let aligned_x = anchor.left - text_x as i32;
+    // Beside the right edge, growing may need more room to the left. Keep
+    // that position while the anchor stays put and the popup shrinks again.
+    let x = previous.map_or(aligned_x, |p| p.x.min(aligned_x));
+    Placement {
+        x: x.clamp(work.left, (work.right - w).max(work.left)),
+        edge: if place_above { anchor.top - 4 } else { anchor.bottom + 4 },
+        above: place_above,
+        work_top: work.top,
+    }
+}
+
+unsafe fn monitor_work_area(anchor: RECT) -> RECT {
     let mut mi = MONITORINFO {
         cbSize: std::mem::size_of::<MONITORINFO>() as u32,
         ..Default::default()
@@ -445,19 +485,19 @@ unsafe fn compute_window_rect(anchor: RECT, w: i32, h: i32, text_x: f32) -> (i32
         )
     };
     if unsafe { GetMonitorInfoW(mon, &mut mi).as_bool() } {
-        let wa = mi.rcWork;
-        if y + h > wa.bottom {
-            y = anchor.top - h - 4;
-        }
-        x = x.clamp(wa.left, (wa.right - w).max(wa.left));
-        y = y.max(wa.top);
+        return mi.rcWork;
     }
-    (x, y, w, h)
+    // An unavailable work area should not constrain a valid host anchor.
+    RECT { left: i32::MIN / 2, top: i32::MIN / 2, right: i32::MAX / 2, bottom: i32::MAX / 2 }
 }
 
 thread_local! {
     // The window lives on the host's UI thread; state is per-thread.
-    static STATES: RefCell<Vec<(isize, Box<State>)>> = const { RefCell::new(Vec::new()) };
+    // Never dropped with the thread: when a host exits with a candidate
+    // window left, the destructor runs during process shutdown, and
+    // releasing Direct2D objects there raises an exception in dxgi.
+    static STATES: std::mem::ManuallyDrop<RefCell<Vec<(isize, Box<State>)>>> =
+        const { std::mem::ManuallyDrop::new(RefCell::new(Vec::new())) };
 }
 
 fn with_state<R>(hwnd: HWND, f: impl FnOnce(&mut State) -> R) -> Option<R> {
@@ -474,6 +514,7 @@ fn wide(s: &str) -> Vec<u16> {
 }
 
 pub struct CandidateWindow {
+    alive: Rc<std::cell::Cell<bool>>,
     hwnd: HWND,
     owner: std::cell::Cell<isize>,
     blur_queue: RefCell<Option<Rc<BlurQueue>>>,
@@ -509,6 +550,14 @@ unsafe extern "system" fn backdrop_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
+        WM_NCDESTROY => unsafe {
+            let alive = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const std::cell::Cell<bool>;
+            if let Some(alive) = alive.as_ref() {
+                alive.set(false);
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        },
         WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize),
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
@@ -518,6 +567,7 @@ unsafe extern "system" fn backdrop_proc(
 // DWM backdrops require a redirected window. Keep the material directly below
 // the layered candidate surface, which is also used in immersive hosts.
 struct Backdrop {
+    alive: Rc<std::cell::Cell<bool>>,
     hwnd: HWND,
     appearance: (bool, AcrylicBlur),
     composition: Option<BlurComposition>,
@@ -527,7 +577,9 @@ impl Drop for Backdrop {
     fn drop(&mut self) {
         drop(self.composition.take());
         unsafe {
-            let _ = DestroyWindow(self.hwnd);
+            if self.alive.get() {
+                let _ = DestroyWindow(self.hwnd);
+            }
         }
     }
 }
@@ -547,7 +599,10 @@ fn create_backdrop(owner: Option<HWND>, dark: bool, blur: AcrylicBlur) -> Result
             None,
             Some(crate::dll_instance()),
             None,
-        )?;
+        )
+        .inspect_err(|error| {
+            crate::debug_log!("acrylic: create backdrop window for {}: {error}", crate::window_text(owner));
+        })?;
         let margins = MARGINS {
             cxLeftWidth: -1,
             cxRightWidth: -1,
@@ -568,32 +623,24 @@ fn create_backdrop(owner: Option<HWND>, dark: bool, blur: AcrylicBlur) -> Result
             (&raw const corner).cast(),
             4,
         );
+        let alive = Rc::new(std::cell::Cell::new(true));
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, Rc::as_ptr(&alive) as _);
         let mut backdrop = Backdrop {
+            alive,
             hwnd,
             appearance: (dark, blur),
             composition: None,
         };
-        DwmExtendFrameIntoClientArea(hwnd, &margins)?;
+        DwmExtendFrameIntoClientArea(hwnd, &margins)
+            .inspect_err(|error| crate::debug_log!("acrylic: extend window frame: {error}"))?;
         let deviation = match blur {
             AcrylicBlur::Fine => 4.0,
             AcrylicBlur::Standard => 24.0,
             AcrylicBlur::Coarse => 48.0,
         };
-        match crate::acrylic::custom_blur(hwnd, deviation) {
-            Ok(composition) => {
-                backdrop.composition = Some(composition);
-                return Ok(backdrop);
-            }
-            Err(error) => crate::debug_log!("custom acrylic blur: {error}"),
-        }
-        // DWMSBT_TRANSIENTWINDOW selects Desktop Acrylic on Windows 11.
-        let acrylic = 3i32;
-        DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_SYSTEMBACKDROP_TYPE,
-            (&raw const acrylic).cast(),
-            4,
-        )?;
+        // Desktop Acrylic can substitute a solid fill. Let the candidate
+        // window use its plain opacity if custom blur is unavailable.
+        backdrop.composition = Some(crate::acrylic::custom_blur(hwnd, deviation)?);
         Ok(backdrop)
     }
 }
@@ -634,22 +681,57 @@ impl CandidateWindow {
     /// window would end up behind the host's UI.
     pub fn new(owner: Option<HWND>, bitmap_popup: bool) -> Result<Self> {
         register_class();
-        let owner = owner.map(root_owner);
+        // UWP apps such as Sticky Notes run in an app container, where the
+        // top-level window of the text may belong to another process and
+        // cannot own our window (access denied). Fall back to the text's own
+        // window, then to no owner.
+        let mut owners = vec![];
+        if let Some(owner) = owner {
+            owners.push(Some(root_owner(owner)));
+            owners.push(Some(owner));
+        }
+        owners.push(None);
+        owners.dedup();
+        let mut created = None;
+        let mut error = None;
+        for candidate in owners {
+            match unsafe {
+                CreateWindowExW(
+                    WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
+                    CLASS_NAME,
+                    PCWSTR::null(),
+                    WS_POPUP,
+                    0,
+                    0,
+                    1,
+                    1,
+                    candidate,
+                    None,
+                    Some(crate::dll_instance()),
+                    None,
+                )
+            } {
+                Ok(hwnd) => {
+                    crate::debug_log!(
+                        "candidate window: CreateWindowExW with owner {}",
+                        crate::window_text(candidate)
+                    );
+                    created = Some((hwnd, candidate));
+                    break;
+                }
+                Err(e) => {
+                    crate::debug_log!(
+                        "candidate window: CreateWindowExW with owner {} failed: {e}",
+                        crate::window_text(candidate)
+                    );
+                    error = Some(e);
+                }
+            }
+        }
+        let Some((hwnd, owner)) = created else {
+            return Err(error.unwrap_or_else(windows_core::Error::from_thread));
+        };
         unsafe {
-            let hwnd = CreateWindowExW(
-                WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
-                CLASS_NAME,
-                PCWSTR::null(),
-                WS_POPUP,
-                0,
-                0,
-                1,
-                1,
-                owner,
-                None,
-                Some(crate::dll_instance()),
-                None,
-            )?;
             let pref = DWMWCP_ROUND;
             let _ = DwmSetWindowAttribute(
                 hwnd,
@@ -686,6 +768,7 @@ impl CandidateWindow {
                 rainbow_border: None,
                 items: Vec::new(),
                 rows: Vec::new(),
+                row_text_limit: 0.0,
                 input: None,
                 selected: 0,
                 page_start: 0,
@@ -699,7 +782,7 @@ impl CandidateWindow {
                 size_from: (MIN_W, 0.0),
                 size_to: (MIN_W, 0.0),
                 size_anim_start: Instant::now(),
-                last_text_x: 0.0,
+                placement: None,
                 last_rect: None,
                 shown_at: Instant::now(),
                 hidden_at: None,
@@ -711,8 +794,10 @@ impl CandidateWindow {
                 last_anchor: None,
             };
             STATES.with(|s| s.borrow_mut().push((hwnd.0 as isize, Box::new(state))));
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 1);
+            let alive = Rc::new(std::cell::Cell::new(true));
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, Rc::as_ptr(&alive) as _);
             Ok(Self {
+                alive,
                 hwnd,
                 owner: std::cell::Cell::new(owner.map_or(0, |h| h.0 as isize)),
                 blur_queue: RefCell::new(None),
@@ -723,17 +808,30 @@ impl CandidateWindow {
     /// Changes the owner window (e.g. focus moved to another window of the
     /// same thread).
     pub fn set_owner(&self, owner: HWND) {
-        let owner = root_owner(owner);
-        if self.owner.get() != owner.0 as isize {
-            self.owner.set(owner.0 as isize);
+        let root = root_owner(owner);
+        let current = self.owner.get();
+        if current == root.0 as isize || current == owner.0 as isize {
+            return;
+        }
+        for candidate in [root, owner] {
             unsafe {
-                SetWindowLongPtrW(self.hwnd, GWLP_HWNDPARENT, owner.0 as _);
-                if let Some(backdrop) =
-                    with_state(self.hwnd, |st| st.backdrop.as_ref().map(|b| b.hwnd)).flatten()
-                {
-                    SetWindowLongPtrW(backdrop, GWLP_HWNDPARENT, owner.0 as _);
+                SetLastError(ERROR_SUCCESS);
+                let previous = SetWindowLongPtrW(self.hwnd, GWLP_HWNDPARENT, candidate.0 as _);
+                if previous == 0 && GetLastError() != ERROR_SUCCESS {
+                    if candidate == owner {
+                        return;
+                    }
+                    continue;
                 }
             }
+            self.owner.set(candidate.0 as isize);
+            with_state(self.hwnd, |st| st.placement = None);
+            if let Some(backdrop) =
+                with_state(self.hwnd, |st| st.backdrop.as_ref().map(|b| b.hwnd)).flatten()
+            {
+                unsafe { SetWindowLongPtrW(backdrop, GWLP_HWNDPARENT, candidate.0 as _) };
+            }
+            return;
         }
     }
 
@@ -753,9 +851,16 @@ impl CandidateWindow {
             let _ = KillTimer(Some(hwnd), RELAYOUT_TIMER_ID);
         }
         let geom = with_state(hwnd, |st| unsafe {
+            let previous = st.placement.filter(|_| {
+                st.visible && st.last_anchor.is_some_and(|last| {
+                    (last.left, last.top, last.bottom) == (anchor.left, anchor.top, anchor.bottom)
+                })
+            });
             st.last_anchor = Some(anchor);
             let dpi = GetDpiForWindow(hwnd);
             st.scale = if dpi == 0 { 1.0 } else { dpi as f32 / 96.0 };
+            let work = monitor_work_area(anchor);
+            let width_limit = (work.right.saturating_sub(work.left) as f32 / st.scale).max(1.0);
             let (page_start, items, selected, total, suggest) =
                 list.map_or((0, &[][..], 0, 0, false), |list| {
                     let start = list.page_start();
@@ -796,36 +901,47 @@ impl CandidateWindow {
                 st.format = format;
                 font_changed = true;
             }
-            if font_changed || st.items != items || st.rows.iter().any(Option::is_none) {
-                let prev_width = st.width;
+            let row_text_limit = (width_limit - st.padding() * 2.0 - INDEX_W - TEXT_PAD_R).max(1.0);
+            if font_changed || st.items != items || st.row_text_limit != row_text_limit
+                || st.rows.iter().any(Option::is_none)
+            {
                 st.items = items.to_vec();
+                st.row_text_limit = row_text_limit;
                 let mut max_width: f32 = 0.0;
+                let ellipsis = st.dwrite.CreateEllipsisTrimmingSign(&st.format).ok();
+                let trim = DWRITE_TRIMMING {
+                    granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                    ..Default::default()
+                };
                 st.rows = items
                     .iter()
                     .map(|item| {
                         let layout = st
                             .dwrite
-                            .CreateTextLayout(&wide(item), &st.format, 2000.0, ROW_H)
+                            .CreateTextLayout(&wide(item), &st.format, row_text_limit, ROW_H)
                             .ok()?;
+                        layout.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP).ok()?;
+                        if let Some(ellipsis) = &ellipsis {
+                            layout.SetTrimming(&trim, ellipsis).ok()?;
+                        }
                         let mut metrics = DWRITE_TEXT_METRICS::default();
                         let _ = layout.GetMetrics(&mut metrics);
                         max_width = max_width.max(metrics.widthIncludingTrailingWhitespace);
-                        Some((layout, metrics.height))
+                        Some((layout, metrics.height.min(ROW_H)))
                     })
                     .collect();
                 st.width = (PAD * 2.0 + INDEX_W + max_width + TEXT_PAD_R)
                     .max(MIN_W)
                     .ceil();
-                // Predictions change on every keystroke: don't let the
-                // window shrink and grow with them.
-                if !font_changed && was_visible && suggest && st.suggest {
-                    st.width = st.width.max(prev_width);
-                }
             }
             st.input = input.and_then(|text| {
                 let layout = st
                     .dwrite
-                    .CreateTextLayout(&wide(text), &st.small, INPUT_MAX_W, INPUT_H)
+                    .CreateTextLayout(
+                        &wide(text), &st.small,
+                        (width_limit - 2.0 * (st.padding() + INPUT_PAD)).clamp(1.0, INPUT_MAX_W),
+                        INPUT_H,
+                    )
                     .ok()?;
                 layout.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP).ok()?;
                 let ellipsis = st.dwrite.CreateEllipsisTrimmingSign(&st.small).ok()?;
@@ -871,7 +987,7 @@ impl CandidateWindow {
                 );
             }
             let padding = st.padding();
-            let target_size = (st.window_width(), st.target_height());
+            let target_size = (st.window_width().min(width_limit), st.target_height());
             if !was_visible {
                 st.size_from = target_size;
                 st.size_to = target_size;
@@ -885,18 +1001,28 @@ impl CandidateWindow {
                 st.size_to = target_size;
                 st.size_anim_start = Instant::now();
             }
+            st.size_from.0 = st.size_from.0.min(width_limit);
             let (cur_w, cur_h) = st.animated_size();
             let text_offset = if st.page_len > 0 { INDEX_W } else { INPUT_PAD };
             let text_x = (padding + text_offset) * st.scale;
-            st.last_text_x = text_x;
             st.visible = true;
             let w_px = (cur_w * st.scale).round().max(1.0) as i32;
             let h_px = (cur_h * st.scale).round().max(1.0) as i32;
-            let rect = compute_window_rect(anchor, w_px, h_px, text_x);
+            let placement = choose_placement(
+                anchor,
+                work,
+                w_px.max((target_size.0 * st.scale).round() as i32),
+                (target_size.1 * st.scale).round() as i32,
+                text_x,
+                previous,
+            );
+            st.placement = Some(placement);
+            let rect = placement.rect(w_px, h_px);
             st.last_rect = Some(rect);
             (rect, was_visible, fade, st.bitmap_popup, st.pal)
         });
         let Some(((x, y, w, h), was_visible, fade, bitmap_popup, pal)) = geom else {
+            crate::debug_log!("candidate window: no state for {:#x}", hwnd.0 as usize);
             return;
         };
         if !was_visible
@@ -915,12 +1041,14 @@ impl CandidateWindow {
                 }
                 let owner = HWND(self.owner.get() as _);
                 let backdrop =
-                    create_backdrop((!owner.is_invalid()).then_some(owner), dark, blur).ok();
+                    create_backdrop((!owner.is_invalid()).then_some(owner), dark, blur)
+                        .inspect_err(|error| crate::debug_log!("candidate acrylic: {error}"))
+                        .ok();
                 with_state(self.hwnd, |st| st.backdrop = backdrop);
             }
         }
         let (per_pixel_alpha, changed) = with_state(self.hwnd, |st| {
-            let per_pixel_alpha = st.backdrop.is_some();
+            let per_pixel_alpha = st.pal.bg_alpha < 1.0;
             let changed = st.per_pixel_alpha != per_pixel_alpha;
             if changed {
                 st.per_pixel_alpha = per_pixel_alpha;
@@ -947,7 +1075,7 @@ impl CandidateWindow {
                 };
                 let _ = SetLayeredWindowAttributes(self.hwnd, COLORREF(0), alpha, LWA_ALPHA);
             }
-            let _ = SetWindowPos(
+            let placed = SetWindowPos(
                 self.hwnd,
                 Some(HWND_TOPMOST),
                 x,
@@ -955,6 +1083,11 @@ impl CandidateWindow {
                 w,
                 h,
                 SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+            crate::debug_log!(
+                "candidate window: show at ({x}, {y}) {w}x{h}, anchor {}, was visible {was_visible}, bitmap {bitmap_popup}, per-pixel alpha {per_pixel_alpha}, result {placed:?}, visible {}",
+                crate::rect_text(anchor),
+                windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(self.hwnd).as_bool()
             );
             position_backdrop(self.hwnd, (x, y, w, h));
             SetTimer(Some(self.hwnd), TIMER_ID, 8, None);
@@ -990,6 +1123,10 @@ impl CandidateWindow {
     }
 
     /// Raw window handle, for [`post_live`] from other threads.
+    pub fn is_alive(&self) -> bool {
+        self.alive.get()
+    }
+
     pub fn raw(&self) -> isize {
         self.hwnd.0 as isize
     }
@@ -1076,7 +1213,9 @@ impl Drop for CandidateWindow {
         destroy_backdrop(self.hwnd);
         STATES.with(|s| s.borrow_mut().retain(|(h, _)| *h != self.hwnd.0 as isize));
         unsafe {
-            let _ = DestroyWindow(self.hwnd);
+            if self.is_alive() {
+                let _ = DestroyWindow(self.hwnd);
+            }
         }
         LIVE_MAILBOX
             .lock()
@@ -1378,7 +1517,12 @@ fn render(hwnd: HWND, st: &mut State) -> Result<()> {
                 X: pad + INPUT_PAD,
                 Y: pad + (INPUT_H - metrics.height) / 2.0,
             };
-            rt.DrawTextLayout(origin, layout, &sub, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            rt.DrawTextLayout(
+                origin,
+                layout,
+                &sub,
+                D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+            );
         }
 
         // Clip candidate rows above the footer so shrinking smoothly never overlaps it.
@@ -1451,7 +1595,7 @@ fn render(hwnd: HWND, st: &mut State) -> Result<()> {
                     origin,
                     layout,
                     &brush,
-                    D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
                 );
             }
         }
@@ -1520,6 +1664,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
 unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     unsafe {
         match msg {
+            WM_NCDESTROY => {
+                let alive = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const std::cell::Cell<bool>;
+                if let Some(alive) = alive.as_ref() {
+                    alive.set(false);
+                    SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                }
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
             WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
             WM_PAINT => {
                 let mut ps = PAINTSTRUCT::default();
@@ -1621,11 +1773,11 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
                     if !st.visible {
                         return None;
                     }
-                    let anchor = st.last_anchor?;
+                    let placement = st.placement?;
                     let (cur_w, cur_h) = st.animated_size();
                     let w_px = (cur_w * st.scale).round().max(1.0) as i32;
                     let h_px = (cur_h * st.scale).round().max(1.0) as i32;
-                    let rect = compute_window_rect(anchor, w_px, h_px, st.last_text_x);
+                    let rect = placement.rect(w_px, h_px);
                     if st.last_rect != Some(rect) {
                         st.last_rect = Some(rect);
                         Some(rect)
@@ -1672,6 +1824,81 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resize_keeps_its_anchor_at_the_screen_edge() {
+        let work = RECT { left: 0, top: 0, right: 800, bottom: 600 };
+        let anchor = RECT { left: 760, top: 520, right: 780, bottom: 540 };
+        let small = choose_placement(anchor, work, 100, 40, 20.0, None);
+        assert_eq!(small.rect(100, 40), (700, 544, 100, 40));
+
+        let growing = choose_placement(anchor, work, 250, 160, 20.0, Some(small));
+        assert_eq!(growing.rect(100, 40), (550, 476, 100, 40));
+        assert_eq!(growing.rect(250, 160), (550, 356, 250, 160));
+
+        let shrinking = choose_placement(anchor, work, 250, 40, 20.0, Some(growing));
+        let settled = choose_placement(anchor, work, 100, 40, 20.0, Some(shrinking));
+        assert_eq!(settled.rect(100, 40), (550, 476, 100, 40));
+    }
+
+    #[test]
+    fn detects_when_owner_destroys_candidate_window() {
+        register_class();
+        let owner = unsafe {
+            CreateWindowExW(
+                WS_EX_TOOLWINDOW, CLASS_NAME, PCWSTR::null(), WS_POPUP,
+                0, 0, 1, 1, None, None, Some(crate::dll_instance()), None,
+            ).unwrap()
+        };
+        let popup = CandidateWindow::new(Some(owner), true).unwrap();
+        assert!(popup.is_alive());
+        unsafe { DestroyWindow(owner).unwrap() };
+        assert!(!popup.is_alive());
+        drop(popup);
+        let replacement = CandidateWindow::new(None, true).unwrap();
+        assert!(replacement.is_alive());
+    }
+
+    #[test]
+    fn long_suggestions_stay_on_one_line_within_the_monitor() {
+        let popup = CandidateWindow::new(None, true).unwrap();
+        let candidates = CandidateList {
+            items: vec!["あ".repeat(2000), "短い候補".into()],
+            selected: 0,
+            page_size: 9,
+            kind: ListKind::Suggestion,
+        };
+        let anchor = RECT { left: 80, top: 80, right: 120, bottom: 100 };
+        popup.show(Some(&candidates), None, anchor, false, false, "");
+        let work = unsafe { monitor_work_area(anchor) };
+        with_state(popup.hwnd, |state| {
+            let (layout, _) = state.rows[0].as_ref().unwrap();
+            let mut metrics = DWRITE_TEXT_METRICS::default();
+            unsafe { layout.GetMetrics(&mut metrics).unwrap() };
+            assert_eq!(metrics.lineCount, 1);
+            let (left, _, width, _) = state.last_rect.unwrap();
+            assert!(left >= work.left && left + width <= work.right);
+        }).unwrap();
+    }
+
+    #[test]
+    fn visible_suggestions_shrink_after_text_is_deleted() {
+        let popup = CandidateWindow::new(None, true).unwrap();
+        let mut candidates = CandidateList {
+            items: vec!["あ".repeat(28)],
+            selected: 0,
+            page_size: 9,
+            kind: ListKind::Suggestion,
+        };
+        let anchor = RECT { left: 80, top: 80, right: 120, bottom: 100 };
+        popup.show(Some(&candidates), None, anchor, false, false, "");
+        let wide = with_state(popup.hwnd, |state| state.size_to.0).unwrap();
+
+        candidates.items[0] = "ああ".into();
+        popup.show(Some(&candidates), None, anchor, false, false, "");
+        let narrow = with_state(popup.hwnd, |state| state.size_to.0).unwrap();
+        assert!(narrow < wide, "candidate width stayed at {wide}");
+    }
 
     #[test]
     fn bitmap_popup_draws_candidate_text_and_presents_it() {

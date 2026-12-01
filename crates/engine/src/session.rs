@@ -14,7 +14,7 @@ mod url;
 
 use conversion::{Converting, SegState};
 use live::{LiveConversion, LiveTypo};
-pub use options::Options;
+pub use options::{AnimationSpeed, Options};
 
 const MIN_KANA_TYPO_KEYS: usize = 8;
 const KANA_TYPO_MARGIN: i32 = 3200;
@@ -381,6 +381,8 @@ pub struct Session {
     /// The text field is private (a password, a private browser window):
     /// nothing typed there is learned. Set by the frontend.
     pub private: bool,
+    /// Set by frontends after opt-in and a positive field privacy check.
+    pub capture_feedback: bool,
     /// Text before the composition (for context-aware conversion).
     left_context: String,
     /// The last commit, while the next key may still take it back.
@@ -389,6 +391,11 @@ pub struct Session {
     undo: Option<String>,
     /// A commit just reported (see [`Session::take_report`]).
     report: Option<crate::reports::Report>,
+    /// First-candidate text captured after a pick changed the selection.
+    /// `Some(None)` means the pick explicitly cleared it.
+    pending_original: Option<Option<String>>,
+    /// Feedback eligibility captured after a pick changed the selection.
+    pending_feedback_eligible: Option<bool>,
     simeji_request: Option<u64>,
 }
 
@@ -398,6 +405,9 @@ struct LastCommit {
     kana: String,
     raw: String,
     literal: bool,
+    reportable: bool,
+    feedback_eligible: bool,
+    original_candidate: Option<String>,
 }
 
 impl Default for Session {
@@ -415,10 +425,13 @@ impl Session {
             page_size: 9,
             options: Options::default(),
             private: false,
+            capture_feedback: false,
             left_context: String::new(),
             last_commit: None,
             undo: None,
             report: None,
+            pending_original: None,
+            pending_feedback_eligible: None,
             simeji_request: None,
         }
     }
@@ -553,6 +566,9 @@ impl Session {
                     self.learn_selected_typo(conv, &text);
                     self.commit.push_str(&text);
                     self.reset();
+                    // A prediction/suggestion pick is not a confirmed
+                    // conversion; do not report it as feedback.
+                    self.pending_feedback_eligible = Some(false);
                     true
                 }
                 None => false,
@@ -598,6 +614,22 @@ impl Session {
         }
         s.selected = idx;
         cv.window = false;
+        // The pick has changed the selection, so the first-candidate snapshot
+        // taken before this call is stale. Capture it now, while the
+        // conversion still exists, for the commit this call is about to make.
+        let predicted = cv
+            .segs
+            .iter()
+            .any(|seg| seg.predicted || seg.cloud.contains(&seg.selected));
+        self.pending_original = Some(
+            (self.capture_feedback
+                && !self.private
+                && !predicted
+                && cv.segs.iter().any(|seg| seg.selected != 0))
+            .then(|| cv.segs.iter().map(|seg| seg.cands[0].as_str()).collect()),
+        );
+        self.pending_feedback_eligible =
+            Some(self.capture_feedback && !self.private && !predicted);
         if cv.focus + 1 < cv.segs.len() {
             cv.focus += 1;
         } else {
@@ -645,14 +677,33 @@ impl Session {
     pub fn reportable_commit(&self) -> Option<&str> {
         self.last_commit
             .as_ref()
-            .filter(|last| !self.private && !self.is_active() && !last.kana.is_empty())
+            .filter(|last| last.reportable && !self.private && !self.is_active())
             .map(|last| last.text.as_str())
     }
 
     /// The commit that [`Key::ReportCommit`] reported, for the frontend to
     /// store (see [`crate::reports::add`]).
     pub fn take_report(&mut self) -> Option<crate::reports::Report> {
-        self.report.take()
+        self.report.take().filter(|_| !self.private)
+    }
+
+    /// Prevents the frontend from reporting the last commit when the host
+    /// identifies a sensitive field or its privacy check fails.
+    pub fn suppress_commit_report(&mut self) {
+        if let Some(last) = &mut self.last_commit {
+            last.reportable = false;
+        }
+        self.report = None;
+    }
+
+    /// A confirmed Japanese conversion, with the original first candidate
+    /// when the user chose an alternative.
+    pub fn conversion_feedback(&self, committed: &str) -> Option<(&str, &str, Option<&str>)> {
+        let last = self.last_commit.as_ref()?;
+        (self.capture_feedback && last.feedback_eligible && last.reportable && !last.literal
+            && last.text == committed
+            && (last.text != last.kana || last.original_candidate.is_some()))
+        .then_some((&last.kana, &last.text, last.original_candidate.as_deref()))
     }
 
     /// Text to remove before the caret: the commit that
@@ -701,22 +752,59 @@ impl Session {
         consumed
     }
 
-    fn commit_state(&self) -> (String, String, bool, usize) {
+    fn commit_state(&self) -> (String, String, bool, usize, Option<String>, bool) {
+        let predicted = self.conv.as_ref().is_some_and(|cv| {
+            cv.segs
+                .iter()
+                .any(|seg| seg.predicted || seg.cloud.contains(&seg.selected))
+        });
+        let original_candidate = self.conv.as_ref().filter(|cv| {
+            self.capture_feedback
+                && !cv.segs.iter().any(|seg| seg.predicted || seg.cloud.contains(&seg.selected))
+                && cv.segs.iter().any(|seg| seg.selected != 0)
+        }).map(|cv| cv.segs.iter().map(|seg| seg.cands[0].as_str()).collect());
         (
-            self.comp.kana(),
+            // A live typo correction commits the corrected reading, so use
+            // that reading for feedback rather than the raw composition.
+            self.comp.live_kana(),
             self.comp.raw.clone(),
             self.comp.literal,
             self.commit.len(),
+            original_candidate,
+            self.capture_feedback && !self.private && !predicted,
         )
     }
 
-    fn remember_commit(&mut self, (kana, raw, literal, commit_start): (String, String, bool, usize)) {
+    fn remember_commit(
+        &mut self,
+        (kana, raw, literal, commit_start, mut original_candidate, state_eligible): (
+            String,
+            String,
+            bool,
+            usize,
+            Option<String>,
+            bool,
+        ),
+    ) {
+        // A click or number-key pick captured the first candidates and the
+        // final eligibility after changing the selection; it supersedes the
+        // pre-key snapshot. `Some(None)` explicitly clears an earlier value.
+        if let Some(pending) = self.pending_original.take() {
+            original_candidate = pending;
+        }
+        let feedback_eligible = self
+            .pending_feedback_eligible
+            .take()
+            .unwrap_or(state_eligible);
         if self.commit.len() > commit_start && !self.is_active() && !kana.is_empty() {
             self.last_commit = Some(LastCommit {
                 text: self.commit[commit_start..].to_string(),
                 kana,
                 raw,
                 literal,
+                reportable: !self.private,
+                feedback_eligible,
+                original_candidate,
             });
         }
     }

@@ -1,11 +1,13 @@
 //! TSF composition ranges, document edits, and caret geometry.
 
-use sweet_engine::SpanAttr;
+use sweet_engine::{SpanAttr, alpha_feedback};
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
 use windows::Win32::UI::TextServices::{
-    GUID_PROP_ATTRIBUTE, GUID_PROP_INPUTSCOPE, IS_PASSWORD, IS_PRIVATE, ITfComposition,
+    GUID_PROP_ATTRIBUTE, GUID_PROP_INPUTSCOPE, IS_ALPHANUMERIC_PIN, IS_ALPHANUMERIC_PIN_SET,
+    IS_DEFAULT, IS_HIRAGANA, IS_KATAKANA_FULLWIDTH, IS_NUMERIC_PASSWORD, IS_NUMERIC_PIN,
+    IS_PASSWORD, IS_PRIVATE, ITfComposition,
     ITfCompositionSink, ITfContext, ITfContextComposition, ITfContextView, ITfInputScope,
     ITfInsertAtSelection, ITfRange, InputScope, TF_AE_NONE, TF_ANCHOR_END, TF_ANCHOR_START,
     TF_DEFAULT_SELECTION, TF_IAS_QUERYONLY, TF_SELECTION, TF_SELECTIONSTYLE,
@@ -130,6 +132,25 @@ fn delete_before_caret(ctx: &ITfContext, ec: u32, text: &str) -> Result<bool> {
 /// Whether the field at the selection is a password or a private browser
 /// window (input scopes IS_PASSWORD, IS_PRIVATE).
 pub(super) fn private_field(ctx: &ITfContext, ec: u32) -> Result<bool> {
+    input_scopes(ctx, ec, |scopes| scopes.iter().any(|s| {
+        matches!(
+            *s,
+            IS_PASSWORD | IS_PRIVATE | IS_NUMERIC_PASSWORD | IS_NUMERIC_PIN
+                | IS_ALPHANUMERIC_PIN | IS_ALPHANUMERIC_PIN_SET
+        )
+    }))
+}
+
+pub(super) fn feedback_field(ctx: &ITfContext, ec: u32) -> bool {
+    input_scopes(ctx, ec, feedback_scopes).unwrap_or(false)
+}
+
+fn feedback_scopes(scopes: &[InputScope]) -> bool {
+    !scopes.is_empty()
+        && scopes.iter().all(|s| matches!(*s, IS_DEFAULT | IS_HIRAGANA | IS_KATAKANA_FULLWIDTH))
+}
+
+fn input_scopes(ctx: &ITfContext, ec: u32, classify: impl FnOnce(&[InputScope]) -> bool) -> Result<bool> {
     unsafe {
         let ins: ITfInsertAtSelection = ctx.cast()?;
         let range = ins.InsertTextAtSelection(ec, TF_IAS_QUERYONLY, &[])?;
@@ -138,21 +159,30 @@ pub(super) fn private_field(ctx: &ITfContext, ec: u32) -> Result<bool> {
             .GetValue(ec, &range)?;
         // Ordinary editors often have no input scope set on the range.
         if value.is_empty() {
-            return Ok(false);
+            return Ok(classify(&[]));
         }
         let scope: ITfInputScope = IUnknown::try_from(&value)?.cast()?;
         let mut list: *mut InputScope = std::ptr::null_mut();
         let mut n = 0u32;
         scope.GetInputScopes(&mut list, &mut n)?;
         if list.is_null() {
-            return Ok(false);
+            return Ok(classify(&[]));
         }
-        let private = std::slice::from_raw_parts(list, n as usize)
-            .iter()
-            .any(|s| *s == IS_PASSWORD || *s == IS_PRIVATE);
+        let value = classify(std::slice::from_raw_parts(list, n as usize));
         windows::Win32::System::Com::CoTaskMemFree(Some(list as *const std::ffi::c_void));
-        Ok(private)
+        Ok(value)
     }
+}
+
+#[cfg(test)]
+#[test]
+fn feedback_requires_explicit_non_sensitive_input_scopes() {
+    assert!(feedback_scopes(&[IS_DEFAULT]));
+    assert!(feedback_scopes(&[IS_HIRAGANA]));
+    assert!(!feedback_scopes(&[]));
+    assert!(!feedback_scopes(&[IS_DEFAULT, IS_PASSWORD]));
+    assert!(!feedback_scopes(&[IS_PRIVATE]));
+    assert!(!feedback_scopes(&[IS_ALPHANUMERIC_PIN_SET]));
 }
 
 fn update_document_inner(
@@ -171,7 +201,20 @@ fn update_document_inner(
         // A settings reload can enable the preview during an existing
         // composition. Only allow it if we checked at composition start.
         st.typed_input_allowed = opts.show_typed_input && private == Some(false);
+        let consent = alpha_feedback::consent();
+        let eligible = consent.is_some() && feedback_field(ctx, ec);
+        if consent.is_some() {
+            alpha_feedback::note_field(if eligible {
+                "対象"
+            } else {
+                "対象外(パスワード・PIN・プライベート欄か、種類を確認できない欄)"
+            });
+        }
+        st.feedback_consent = consent.filter(|_| eligible);
+    } else if st.feedback_consent.is_some() && !feedback_field(ctx, ec) {
+        st.feedback_consent = None;
     }
+    st.session.capture_feedback = st.feedback_consent.is_some();
     if let Some(undo) = st.session.take_undo() {
         // The caret moved or the text changed since: keep the document.
         if st.composition.is_some() || !delete_before_caret(ctx, ec, &undo).unwrap_or(false) {
@@ -183,6 +226,9 @@ fn update_document_inner(
     unsafe {
         let attr_prop = ctx.GetProperty(&GUID_PROP_ATTRIBUTE)?;
         if !commit.is_empty() {
+            if st.session.reportable_commit().is_some() && private_field(ctx, ec).ok() != Some(false) {
+                st.session.suppress_commit_report();
+            }
             let comp = ensure_composition(this, st, ec, ctx)?;
             let range = comp.GetRange()?;
             let text: Vec<u16> = commit.encode_utf16().collect();
@@ -192,8 +238,22 @@ fn update_document_inner(
             set_selection(ctx, ec, &range)?;
             comp.EndComposition(ec)?;
             st.composition = None;
+            if let Some(consent) = st.feedback_consent.take() {
+                if alpha_feedback::consent().as_ref() != Some(&consent) {
+                    alpha_feedback::note_skip("入力を始めた後に同意が変わったため記録しませんでした");
+                } else if let Some((reading, text, original)) = st.session.conversion_feedback(&commit) {
+                    alpha_feedback::enqueue(consent, reading, text, original);
+                } else {
+                    alpha_feedback::note_skip(
+                        "変換を伴わない確定(ひらがなのまま・予測候補など)か、入力欄を確認できなかったため記録しませんでした",
+                    );
+                }
+            }
+            st.session.capture_feedback = false;
         }
         if pre.text.is_empty() {
+            st.feedback_consent = None;
+            st.session.capture_feedback = false;
             if let Some(comp) = st.composition.take() {
                 let range = comp.GetRange()?;
                 range.SetText(ec, 0, &[])?;
@@ -243,6 +303,11 @@ pub(super) fn refresh_candidates(
     if !retry {
         st.relayout_tries = 0;
     }
+    if st.window.as_ref().is_some_and(|window| !window.is_alive()) {
+        crate::debug_log!("candidate window: destroyed; creating a replacement");
+        this.window_hwnd.set(0);
+        st.window = None;
+    }
     let list = st.session.candidates();
     let input = (st.session.options.show_typed_input && st.typed_input_allowed)
         .then(|| st.session.typed_input());
@@ -270,28 +335,50 @@ pub(super) fn refresh_candidates(
     };
     let range = unsafe { comp.GetRange()? };
     let pre = st.session.preedit();
-    let target = pre
+    let focused = pre
         .spans
         .iter()
         .find(|span| span.2 == SpanAttr::Focused)
-        .and_then(|&(start, end, _)| {
-            sub_range(&range, ec, u16_at(&pre.text, start), u16_at(&pre.text, end)).ok()
-        });
+        .copied();
+    let start = focused.map_or(0, |(start, _, _)| start);
+    // Multi-line ranges describe the bounding box of several lines. Anchor
+    // to the first character so wrapping a growing preedit cannot shift it.
+    let leading = pre.text.get(start..).and_then(|tail| {
+        let end = start + tail.chars().next()?.len_utf8();
+        sub_range(&range, ec, u16_at(&pre.text, start), u16_at(&pre.text, end)).ok()
+    });
+    let target = focused.and_then(|(start, end, _)| {
+        sub_range(&range, ec, u16_at(&pre.text, start), u16_at(&pre.text, end)).ok()
+    });
     let caret = u16_at(&pre.text, pre.caret);
     let anchor = unsafe {
         ctx.GetActiveView()
             .ok()
             .and_then(|view| {
                 let owner = view.GetWnd().ok().filter(|h| !h.is_invalid());
-                let bounds = range_bounds(&view, ec, target.as_ref().unwrap_or(&range), owner)
+                let bounds = leading.as_ref().and_then(|r| range_bounds(&view, ec, r, owner))
+                    .or_else(|| range_bounds(&view, ec, target.as_ref().unwrap_or(&range), owner))
                     .or_else(|| {
                         let selection = sub_range(&range, ec, caret, caret).ok()?;
                         range_bounds(&view, ec, &selection, owner)
                     });
                 bounds.map(|rc| (rc, owner))
             })
-            .or_else(gui_caret)
+            .or_else(|| {
+                let caret = gui_caret();
+                crate::debug_log!(
+                    "caret: no TSF text rect; Win32 caret {:?}",
+                    caret.map(|(rc, w)| (crate::rect_text(rc), crate::window_text(w)))
+                );
+                caret
+            })
     };
+    crate::debug_log!(
+        "caret: anchor {:?}, retry {retry}, tries {}, focus {}",
+        anchor.map(|(rc, w)| (crate::rect_text(rc), crate::window_text(w))),
+        st.relayout_tries,
+        crate::window_text(Some(unsafe { GetFocus() }).filter(|h| !h.is_invalid()))
+    );
     let Some((rc, owner)) = anchor else {
         // The host has not laid out the composition yet, and may not say
         // when it has: keep a showing list where it is and look again
@@ -359,25 +446,56 @@ fn range_bounds(
     unsafe {
         let mut rc = RECT::default();
         let mut clipped = BOOL(0);
-        view.GetTextExt(ec, range, &mut rc, &mut clipped).ok()?;
+        if let Err(e) = view.GetTextExt(ec, range, &mut rc, &mut clipped) {
+            crate::debug_log!("caret: GetTextExt failed: {e}");
+            return None;
+        }
         // A clipped range (partly scrolled out of view) still places the list.
         if rc.bottom <= rc.top || rc.right < rc.left {
+            crate::debug_log!(
+                "caret: GetTextExt gave an empty rect {} (clipped {})",
+                crate::rect_text(rc),
+                clipped.as_bool()
+            );
             return None;
         }
         // Ignore bogus coordinates from hosts that have not laid out the text.
-        if let Some(w) = owner {
-            let mut wr = RECT::default();
-            if windows::Win32::UI::WindowsAndMessaging::GetWindowRect(w, &mut wr).is_ok()
-                && (rc.left < wr.left - 8
-                    || rc.left > wr.right + 8
-                    || rc.bottom < wr.top - 8
-                    || rc.top > wr.bottom + 8)
-            {
-                return None;
-            }
+        if let Some((w, wr)) = owner.and_then(view_bounds)
+            && (rc.left < wr.left - 8
+                || rc.left > wr.right + 8
+                || rc.bottom < wr.top - 8
+                || rc.top > wr.bottom + 8)
+        {
+            crate::debug_log!(
+                "caret: GetTextExt rect {} is outside the view window {} {}",
+                crate::rect_text(rc),
+                crate::rect_text(wr),
+                crate::window_text(Some(w))
+            );
+            return None;
         }
         Some(rc)
     }
+}
+
+/// The screen rectangle that text in the view window `w` should fall in,
+/// and the window it belongs to. UWP apps such as Sticky Notes report an
+/// empty input-site window, so the top-level window is used instead; with
+/// no usable rectangle, nothing is checked.
+fn view_bounds(w: HWND) -> Option<(HWND, RECT)> {
+    use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, GetWindowRect};
+    let usable = |w: HWND| {
+        let mut wr = RECT::default();
+        unsafe { GetWindowRect(w, &mut wr) }
+            .is_ok()
+            .then_some(wr)
+            .filter(|wr| wr.right > wr.left && wr.bottom > wr.top)
+            .map(|wr| (w, wr))
+    };
+    usable(w).or_else(|| {
+        let root = unsafe { GetAncestor(w, GA_ROOT) };
+        (!root.is_invalid() && root != w).then_some(root).and_then(usable)
+    })
 }
 
 /// The Win32 caret of this thread (apps without TSF text ranges).

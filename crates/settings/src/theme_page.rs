@@ -10,8 +10,19 @@ use sweet_ui::eframe::egui::{
     self, Align2, Color32, CornerRadius, FontId, RichText, Sense, Stroke, StrokeKind, Vec2, pos2,
     vec2,
 };
+use sweet_ui::metrics::{L, M, RADIUS_CARD, RADIUS_CONTROL, RADIUS_SMALL, S, XS};
 
+/// The smallest theme tile; tiles grow to fill each row of the gallery.
 const TILE: Vec2 = Vec2::new(176.0, 150.0);
+
+/// The width of theme tiles that fill rows of `available` width evenly.
+fn tile_width(available: f32) -> f32 {
+    let columns = ((available + M) / (TILE.x + M)).floor().max(1.0);
+    // Stay just under the row width, so rounding never wraps a tile.
+    ((available - M * (columns - 1.0)) / columns - 0.5)
+        .floor()
+        .max(TILE.x)
+}
 
 fn c32(v: Rgb) -> Color32 {
     Color32::from_rgb(v.0, v.1, v.2)
@@ -51,12 +62,15 @@ pub fn ui(
         let note = "fcitx5 の候補ウィンドウのテーマとして書き込みます (ほかの入力メソッドにも使われます)。デフォルトはデスクトップのライト/ダークに合わせます。";
         ui.label(RichText::new(note).small().weak());
         ui.add_space(4.0);
+        let tile_w = tile_width(ui.available_width());
         ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(12.0, 12.0);
+            ui.spacing_mut().item_spacing = vec2(M, M);
             for t in Theme::BUILTINS {
                 let colors = t.colors(sys_light);
                 let name = if t == Theme::Default { "デフォルト" } else { t.label() };
-                if tile(ui, name, t.label(), colors, *current == t).clicked() && *current != t {
+                if tile(ui, tile_w, name, t.label(), colors, *current == t).clicked()
+                    && *current != t
+                {
                     *current = t;
                     change.theme_selected = true;
                 }
@@ -70,25 +84,12 @@ pub fn ui(
     card_frame(ui).show(ui, |ui| {
         let card_w = ui.available_width();
         ui.set_width(card_w);
-        ui.allocate_ui_with_layout(
-            vec2(card_w, ui.spacing().interact_size.y),
-            egui::Layout::right_to_left(egui::Align::Center),
-            |ui| {
-                let selected = *current == Theme::Custom;
-                if selected {
-                    let accent = ui.visuals().selection.bg_fill;
-                    egui::Frame::new()
-                        .fill(accent)
-                        .corner_radius(CornerRadius::same(10))
-                        .inner_margin(egui::Margin::symmetric(8, 2))
-                        .show(ui, |ui| {
-                            ui.label(
-                                RichText::new("使用中")
-                                    .size(11.5)
-                                    .strong()
-                                    .color(sweet_ui::contrasting_ink(accent)),
-                            );
-                        });
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("ユーザーテーマ").size(15.5));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if *current == Theme::Custom {
+                    let fill = sweet_ui::accent_button_fill(ui.visuals().selection.bg_fill);
+                    sweet_ui::badge(ui, "使用中", fill, Color32::WHITE);
                 } else if ui
                     .add(sweet_ui::accent_button(ui, "ユーザーテーマを使う"))
                     .clicked()
@@ -96,18 +97,8 @@ pub fn ui(
                     *current = Theme::Custom;
                     change.theme_selected = true;
                 }
-                ui.add_space(12.0);
-                let title_w = ui.available_width().max(0.0);
-                ui.allocate_ui_with_layout(
-                    vec2(title_w, 0.0),
-                    egui::Layout::top_down(egui::Align::LEFT),
-                    |ui| {
-                        ui.set_max_width(title_w);
-                        ui.label(RichText::new("ユーザーテーマ").size(15.5));
-                    },
-                );
-            },
-        );
+            });
+        });
         ui.label(
             RichText::new(
                 "既存テーマとは別に、色や背景の透過度を自由に設定して保存できます。",
@@ -115,14 +106,15 @@ pub fn ui(
             .small()
             .weak(),
         );
-        ui.add_space(10.0);
+        ui.add_space(M);
 
         let mut edited = false;
         ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing = vec2(20.0, 10.0);
+            ui.spacing_mut().item_spacing = vec2(L, S);
             let colors = user_theme.colors();
             if tile(
                 ui,
+                tile_width(ui.available_width()),
                 "ユーザーテーマ",
                 "ユーザーテーマ (背景透過・カスタム配色)",
                 colors,
@@ -136,12 +128,11 @@ pub fn ui(
             }
 
             ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing = vec2(10.0, 8.0);
+                ui.spacing_mut().item_spacing = vec2(S, S);
                 ui.spacing_mut().slider_width = 180.0;
 
                 ui.horizontal_wrapped(|ui| {
-                    egui::ComboBox::from_id_salt("user_theme_preset")
-                        .selected_text("既存テーマからコピー")
+                    sweet_ui::dropdown(ui, "user_theme_preset", "既存テーマからコピー")
                         .show_ui(ui, |ui| {
                             for preset in Theme::BUILTINS {
                                 if ui.selectable_label(false, preset.label()).clicked() {
@@ -164,12 +155,14 @@ pub fn ui(
 
                 #[cfg(windows)]
                 {
-                    edited |= ui
-                        .checkbox(&mut user_theme.acrylic, "アクリルエフェクトを使う")
-                        .on_hover_text(
-                            "Windows 11 22H2以降で、背景の不透明度が100%未満のときに適用されます。",
-                        )
-                        .changed();
+                    ui.horizontal(|ui| {
+                        ui.label("アクリルエフェクトを使う");
+                        edited |= sweet_ui::toggle(ui, &mut user_theme.acrylic)
+                            .on_hover_text(
+                                "Windows 11 22H2以降で、背景の不透明度が100%未満のときに適用されます。",
+                            )
+                            .changed();
+                    });
                 }
 
                 #[cfg(windows)]
@@ -184,9 +177,7 @@ pub fn ui(
                     ];
                     ui.horizontal(|ui| {
                         ui.label("ぼかしの粒度");
-                        for (blur, label) in choices {
-                            ui.selectable_value(&mut user_theme.acrylic_blur, blur, label);
-                        }
+                        sweet_ui::segmented(ui, &mut user_theme.acrylic_blur, &choices);
                     });
                     edited |= user_theme.acrylic_blur != previous;
                 }
@@ -248,7 +239,7 @@ pub fn ui(
                         }
                     });
 
-                ui.add_space(2.0);
+                ui.add_space(XS);
                 egui::Grid::new("user_theme_colors")
                     .num_columns(2)
                     .spacing(vec2(24.0, 8.0))
@@ -304,20 +295,21 @@ pub fn ui(
         });
 
         if !saved_themes.is_empty() {
-            ui.add_space(10.0);
+            ui.add_space(M);
             ui.separator();
-            ui.add_space(6.0);
+            ui.add_space(S);
             ui.label(RichText::new("保存したユーザーテーマ").size(14.5));
-            ui.add_space(6.0);
+            ui.add_space(S);
             let mut remove_idx = None;
+            let tile_w = tile_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = vec2(12.0, 12.0);
+                ui.spacing_mut().item_spacing = vec2(M, M);
                 for (i, saved) in saved_themes.iter().enumerate() {
                     ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+                        ui.spacing_mut().item_spacing = vec2(XS, XS);
                         let is_active =
                             *current == Theme::Custom && saved.theme.colors() == user_theme.colors();
-                        if tile(ui, &saved.name, &saved.name, saved.theme.colors(), is_active)
+                        if tile(ui, tile_w, &saved.name, &saved.name, saved.theme.colors(), is_active)
                             .clicked()
                         {
                             *user_theme = saved.theme;
@@ -326,7 +318,7 @@ pub fn ui(
                         }
                         if ui
                             .add_sized(
-                                [TILE.x, 24.0],
+                                [tile_w, 24.0],
                                 egui::Button::new(RichText::new("削除").small()),
                             )
                             .clicked()
@@ -357,7 +349,7 @@ pub fn ui(
 fn color_field(ui: &mut egui::Ui, label: &str, rgb: &mut [u8; 3]) -> bool {
     let mut changed = false;
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
+        ui.spacing_mut().item_spacing.x = S;
         ui.allocate_ui_with_layout(
             vec2(72.0, 22.0),
             egui::Layout::left_to_right(egui::Align::Center),
@@ -372,14 +364,65 @@ fn color_field(ui: &mut egui::Ui, label: &str, rgb: &mut [u8; 3]) -> bool {
     changed
 }
 
+/// The outline of `rect` with corners of `radius`, clockwise from the top left.
+fn rounded_outline(rect: egui::Rect, radius: f32) -> Vec<egui::Pos2> {
+    const STEPS: usize = 6;
+    let corners = [
+        (pos2(rect.right() - radius, rect.top() + radius), -90.0f32),
+        (pos2(rect.right() - radius, rect.bottom() - radius), 0.0),
+        (pos2(rect.left() + radius, rect.bottom() - radius), 90.0),
+        (pos2(rect.left() + radius, rect.top() + radius), 180.0),
+    ];
+    let mut points = Vec::with_capacity(4 * (STEPS + 1));
+    for (center, start) in corners {
+        for step in 0..=STEPS {
+            let angle = (start + 90.0 * step as f32 / STEPS as f32).to_radians();
+            points.push(center + radius * vec2(angle.cos(), angle.sin()));
+        }
+    }
+    points
+}
+
+/// Clips the convex polygon `subject` to the convex polygon `clip`; both wind
+/// clockwise on screen (y down).
+fn clip_convex(subject: &[egui::Pos2], clip: &[egui::Pos2]) -> Vec<egui::Pos2> {
+    let mut output = subject.to_vec();
+    for (i, &a) in clip.iter().enumerate() {
+        let b = clip[(i + 1) % clip.len()];
+        let inside = |p: egui::Pos2| (b - a).x * (p - a).y - (b - a).y * (p - a).x >= 0.0;
+        let input = std::mem::take(&mut output);
+        for (j, &p) in input.iter().enumerate() {
+            let q = input[(j + 1) % input.len()];
+            let (p_in, q_in) = (inside(p), inside(q));
+            if p_in {
+                output.push(p);
+            }
+            if p_in != q_in {
+                let d = q - p;
+                let e = b - a;
+                let denom = e.x * d.y - e.y * d.x;
+                if denom != 0.0 {
+                    let t = (e.x * (a - p).y - e.y * (a - p).x) / denom;
+                    output.push(p + d * t);
+                }
+            }
+        }
+        if output.is_empty() {
+            break;
+        }
+    }
+    output
+}
+
 fn tile(
     ui: &mut egui::Ui,
+    width: f32,
     name: &str,
     hover_text: &str,
     c: Colors,
     selected: bool,
 ) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(TILE, Sense::click());
+    let (rect, response) = ui.allocate_exact_size(vec2(width, TILE.y), Sense::click());
     let visuals = ui.visuals();
     let accent_ui = visuals.selection.bg_fill;
     let outline = if selected {
@@ -393,14 +436,14 @@ fn tile(
     let painter = ui.painter_at(rect);
     painter.rect(
         rect,
-        CornerRadius::same(8),
+        CornerRadius::same(RADIUS_CARD),
         visuals.extreme_bg_color,
         outline,
         StrokeKind::Inside,
     );
 
     // Mini candidate window.
-    let win = egui::Rect::from_min_size(rect.min + vec2(14.0, 12.0), vec2(TILE.x - 28.0, 98.0));
+    let win = egui::Rect::from_min_size(rect.min + vec2(14.0, 12.0), vec2(width - 28.0, 98.0));
     let bg_alpha = c.bg_alpha.clamp(MIN_BG_ALPHA, 1.0);
     if bg_alpha < 0.99 {
         // Subtle checkerboard behind translucent previews so opacity is visible.
@@ -409,16 +452,21 @@ fn tile(
         let dark_sq = Color32::from_gray(120);
         let cols = (win.width() / cell).ceil() as usize;
         let rows = (win.height() / cell).ceil() as usize;
+        // Keep the squares inside the window's rounded corners.
+        let outline = rounded_outline(win, RADIUS_CONTROL as f32);
         for row in 0..rows {
             for col in 0..cols {
                 let min = pos2(win.left() + col as f32 * cell, win.top() + row as f32 * cell);
                 let max = pos2((min.x + cell).min(win.right()), (min.y + cell).min(win.bottom()));
-                let sq = egui::Rect::from_min_max(min, max);
-                painter.rect_filled(
-                    sq,
-                    CornerRadius::ZERO,
-                    if (row + col) % 2 == 0 { light_sq } else { dark_sq },
-                );
+                let square = [min, pos2(max.x, min.y), max, pos2(min.x, max.y)];
+                let clipped = clip_convex(&square, &outline);
+                if clipped.len() >= 3 {
+                    painter.add(egui::Shape::convex_polygon(
+                        clipped,
+                        if (row + col) % 2 == 0 { light_sq } else { dark_sq },
+                        Stroke::NONE,
+                    ));
+                }
             }
         }
     }
@@ -430,7 +478,7 @@ fn tile(
     );
     painter.rect(
         win,
-        CornerRadius::same(6),
+        CornerRadius::same(RADIUS_CONTROL),
         bg_fill,
         Stroke::new(1.0, c32(c.border)),
         StrokeKind::Inside,
@@ -451,25 +499,25 @@ fn tile(
             let a = (c.hover_alpha * 255.0).round() as u8;
             painter.rect_filled(
                 pill,
-                CornerRadius::same(4),
+                CornerRadius::same(RADIUS_SMALL),
                 Color32::from_rgba_unmultiplied(h.0, h.1, h.2, a),
             );
             let bar = egui::Rect::from_min_max(
-                pos2(win.left() + 4.0, top + 8.0),
-                pos2(win.left() + 7.0, top + row_h - 8.0),
+                pos2(win.left() + 7.0, top + 8.0),
+                pos2(win.left() + 10.0, top + row_h - 8.0),
             );
             painter.rect_filled(bar, CornerRadius::same(1), accent);
         }
         let y = top + row_h / 2.0;
         painter.text(
-            pos2(win.left() + 16.0, y),
+            pos2(win.left() + 18.0, y),
             Align2::LEFT_CENTER,
             (i + 1).to_string(),
             FontId::proportional(11.0),
             c32(c.sub),
         );
         painter.text(
-            pos2(win.left() + 32.0, y),
+            pos2(win.left() + 34.0, y),
             Align2::LEFT_CENTER,
             *word,
             FontId::proportional(14.0),
@@ -491,5 +539,42 @@ fn tile(
         FontId::proportional(14.0),
         label_color,
     );
-    response.on_hover_text(hover_text)
+    if hover_text == name {
+        response
+    } else {
+        response.on_hover_text(hover_text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn checkerboard_squares_stay_inside_rounded_corners() {
+        let win = egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(100.0, 50.0));
+        let outline = rounded_outline(win, 6.0);
+        let square = |x: f32, y: f32| {
+            [
+                pos2(x, y),
+                pos2(x + 10.0, y),
+                pos2(x + 10.0, y + 10.0),
+                pos2(x, y + 10.0),
+            ]
+        };
+        // A square away from the corners is kept whole.
+        assert_eq!(
+            clip_convex(&square(40.0, 20.0), &outline),
+            square(40.0, 20.0).to_vec()
+        );
+        // A corner square loses its corner but keeps the rest.
+        let corner = clip_convex(&square(0.0, 0.0), &outline);
+        assert!(corner.len() > 4);
+        assert!(
+            corner
+                .iter()
+                .all(|p| p.distance(pos2(6.0, 6.0)) <= 6.01 || p.x >= 6.0 || p.y >= 6.0)
+        );
+        assert!(!corner.contains(&pos2(0.0, 0.0)));
+    }
 }

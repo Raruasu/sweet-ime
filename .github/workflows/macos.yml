@@ -10,6 +10,7 @@ permissions:
 env:
   RUSTUP_TOOLCHAIN: stable
   MOZC_REF: 1527a4cd1217cec4611cd4bc8d46f8c66ea79e6a
+  SWEET_IME_MANIFEST_PUBKEY: ${{ vars.SWEET_IME_MANIFEST_PUBKEY }}
 
 jobs:
   package:
@@ -17,10 +18,10 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: google/mozc
           ref: ${{ env.MOZC_REF }}
@@ -28,14 +29,14 @@ jobs:
           sparse-checkout: src/data/dictionary_oss
           persist-credentials: false
       - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
         with:
           # Only main saves: tag and PR runs restore its caches instead of
           # filling the 10 GB quota with copies that evict them.
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Cache the system dictionary
         id: dict-cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: data/system.dict
           key: dict-v1-${{ env.MOZC_REF }}-${{ hashFiles('scripts/build-dictionary.ps1', 'scripts/fetch-sudachidict.ps1', 'crates/dictc/**', 'crates/engine/src/dict.rs', 'crates/engine/src/romaji.rs', 'crates/engine/src/*.tsv') }}
@@ -101,12 +102,12 @@ jobs:
           bash macos/install.sh --archive out/SweetIME-macOS.zip
           test ! -e "$work"
           codesign --verify --deep --strict "$target"
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: SweetIME-macOS
           path: out/SweetIME-macOS.zip
           if-no-files-found: error
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: macOS-candidate-panel
           path: macOS-candidates.png
@@ -120,16 +121,16 @@ jobs:
     runs-on: macos-15-intel
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
         with:
           # Only main saves: tag and PR runs restore its caches instead of
           # filling the 10 GB quota with copies that evict them.
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo test --locked -p sweet-zenz --lib
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: SweetIME-macOS
       - run: |

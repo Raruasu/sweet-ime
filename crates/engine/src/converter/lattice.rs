@@ -182,27 +182,11 @@ fn standalone_penalty(input: &str, surface: &str) -> i32 {
 /// Auxiliary verbs and adjectives (the くる of 持ってくる) follow another word,
 /// but Mozc connects them to the sentence start more cheaply than the main
 /// verb, so くるじゃん stayed in kana instead of 来るじゃん.
-fn bos_auxiliary_penalty(feature: Option<&str>) -> i32 {
-    if feature.is_some_and(|f| f.starts_with("動詞,非自立,") || f.starts_with("形容詞,非自立,"))
-    {
-        2_000
-    } else {
-        0
-    }
-}
-
-fn bos_particle_penalty(
-    pos: usize,
-    reading: &str,
-    text: &str,
-    surface: &str,
-    class: PosClass,
-) -> i32 {
-    if pos == 0
-        && reading.len() < text.len()
+fn bos_particle_penalty(reading: &str, text: &str, surface: &str, class: PosClass) -> i32 {
+    if reading.len() < text.len()
         && class == PosClass::Functional
         && surface == reading
-        && matches!(surface, "は" | "が" | "を" | "に" | "の" | "へ" | "で" | "も")
+        && matches!(surface, "は" | "が" | "を" | "に" | "の" | "へ" | "で" | "も" | "て")
     {
         2_000
     } else {
@@ -213,7 +197,9 @@ fn bos_particle_penalty(
 /// Prefer common homophones where the surrounding reading already supplies
 /// unambiguous collocation context.
 fn context_bonus(before: &str, reading: &str, after: &str, surface: &str) -> i32 {
-    if surface == "円"
+    if surface == "元" && reading == "もと" && after.starts_with("にもど") {
+        1800
+    } else if surface == "円"
         && reading == "えん"
         && before.ends_with(|ch: char| ch.is_ascii_digit() || ('０'..='９').contains(&ch))
     {
@@ -301,7 +287,9 @@ fn context_bonus(before: &str, reading: &str, after: &str, surface: &str) -> i32
         1200
     } else if surface == "開設"
         && reading == "かいせつ"
-        && before.ends_with("こうざを")
+        && (before.ends_with("こうざを")
+            || before.ends_with("ぎんこうこうざの")
+            || before.ends_with("ふつうこうざの"))
     {
         1200
     } else if surface == "漢字"
@@ -361,6 +349,19 @@ fn context_bonus(before: &str, reading: &str, after: &str, surface: &str) -> i32
             || after.starts_with("がある"))
     {
         1500
+    } else if reading == "ほうてい"
+        && surface == "法廷"
+        && (after.starts_with("のはんけつ") || after.starts_with("でしんり"))
+    {
+        1500
+    } else if reading == "じ"
+        && surface == "字"
+        && (after.starts_with("をかく")
+            || after.starts_with("をかい")
+            || after.starts_with("をかき"))
+        && (before.ends_with("よみにくい") || before.ends_with("よみやすい"))
+    {
+        1500
     } else {
         0
     }
@@ -376,8 +377,7 @@ impl Converter {
             _ => return None,
         };
         self.dict
-            .lookup(key)
-            .into_iter()
+            .lookup_entries(key)
             .filter(|entry| entry.surface == key)
             .min_by_key(|entry| entry.cost)
             .map(|entry| (entry.lid, entry.rid, i32::from(entry.cost)))
@@ -437,6 +437,11 @@ impl Converter {
         let unk = self.dict.unknown_id();
 
         let mut seen_counters: Vec<(usize, &'static str)> = Vec::new();
+        let trailing_vowel_start = text
+            .chars()
+            .next_back()
+            .filter(|c| matches!(c, 'あ' | 'い' | 'う' | 'え' | 'お'))
+            .map_or(text.len(), |c| text.trim_end_matches(c).len());
         let mut pos = 0;
         while pos < len {
             let rest = &text[pos..];
@@ -500,8 +505,40 @@ impl Converter {
             }
             seen_counters.clear();
             let emit_arabic_counters = self.number_pos.is_some();
+            // A trailing run of identical vowels often represents emphasis.
+            // Keep a one-kana homophone from consuming the start of the run.
+            let cl = c.len_utf8();
+            let repeated_vowel = pos >= trailing_vowel_start && rest.len() >= 3 * cl;
+            // Check the reading once here instead of scanning the collocation
+            // rules for each dictionary entry at an unrelated position.
+            let has_context_rule = match c {
+                'え' => rest.starts_with("えん"),
+                'か' => {
+                    rest.starts_with("かみ")
+                        || rest.starts_with("かぜ")
+                        || rest.starts_with("かいせつ")
+                        || rest.starts_with("かんじ")
+                }
+                'は' => rest.starts_with("はし"),
+                'わ' => rest.starts_with("わた"),
+                'つ' => rest.starts_with("つく") || rest.starts_with("つい"),
+                'い' => rest.starts_with("いれ") || rest.starts_with("いじょう"),
+                'き' => rest.starts_with("きかい"),
+                'ま' => rest.starts_with("まんしゃ"),
+                'こ' => rest.starts_with("こうざ"),
+                'し' => rest.starts_with("しよう"),
+                'ほ' => rest.starts_with("ほうてい"),
+                'も' => rest.starts_with("もと"),
+                'ふ' | 'や' | 'と' | 'じ' => true,
+                _ => false,
+            };
             self.dict.common_prefix(rest, |l, e| {
                 if crosses(pos, pos + l) {
+                    return;
+                }
+                // A dictionary compound beginning with the particle hides the
+                // boundary in 元に|戻して and prevents editing either clause.
+                if pos > 0 && rest[..l].starts_with("にもど") && e.surface.starts_with("に戻") {
                     return;
                 }
                 push(
@@ -512,17 +549,24 @@ impl Converter {
                         lid: e.lid,
                         rid: e.rid,
                         wcost: i32::from(e.cost)
-                            - context_bonus(&text[..pos], &rest[..l], &rest[l..], e.surface)
+                            - if has_context_rule {
+                                context_bonus(&text[..pos], &rest[..l], &rest[l..], e.surface)
+                            } else {
+                                0
+                            }
                             + standalone_penalty(text, e.surface)
-                            + bos_particle_penalty(
-                                pos,
-                                &rest[..l],
-                                text,
-                                e.surface,
-                                self.dict.pos_class(e.lid),
-                            )
+                            + if repeated_vowel && l == cl && !e.surface.chars().all(is_kana) {
+                                1_200
+                            } else {
+                                0
+                            }
                             + if pos == 0 {
-                                bos_auxiliary_penalty(self.dict.feature(e.lid))
+                                bos_particle_penalty(
+                                    &rest[..l],
+                                    text,
+                                    e.surface,
+                                    self.dict.pos_class(e.lid),
+                                ) + if self.dict.is_bos_auxiliary(e.lid) { 2_000 } else { 0 }
                             } else {
                                 0
                             },
@@ -554,7 +598,6 @@ impl Converter {
                 }
             });
             // Always allow a single-character fallback to keep the lattice connected.
-            let cl = c.len_utf8();
             push(
                 &mut lat,
                 Node {
@@ -638,6 +681,23 @@ impl Converter {
                 id = lat.end_next[id as usize];
             }
             if predecessors.is_empty() {
+                continue;
+            }
+            if let &[(rid, cost)] = predecessors.as_slice()
+                && let Some(row) = self.dict.connection_row_le(rid)
+            {
+                // With one incoming POS, each node can read the row directly.
+                let mut id = lat.begin_head[pos];
+                while id != NONE {
+                    let node = &mut lat.nodes[id as usize];
+                    let best = cost + i32::from(row[node.lid as usize]);
+                    node.best = if best == i32::MAX {
+                        best
+                    } else {
+                        best + node.wcost
+                    };
+                    id = lat.begin_next[id as usize];
+                }
                 continue;
             }
             // Collect unique successor left-POS ids so we can stream each
@@ -863,10 +923,11 @@ impl Converter {
         lat: &'a Lattice<'_>,
         n: usize,
     ) -> impl Iterator<Item = (i32, Vec<u32>)> + 'a {
-        // arena entries: (node, parent arena index, g = cost after node)
+        // Store the path separately from the heap priority. The suffix cost
+        // is the priority minus the Viterbi cost of reaching this node.
         let cap = n.saturating_mul(4).clamp(64, 4096);
-        let mut arena: Vec<(u32, u32, i32)> = Vec::with_capacity(cap);
-        arena.push((EOS, u32::MAX, 0));
+        let mut arena: Vec<(u32, u32)> = Vec::with_capacity(cap);
+        arena.push((EOS, NONE));
         let mut heap = BinaryHeap::with_capacity(cap);
         heap.push((Reverse(lat.nodes[EOS as usize].best), Reverse(0u32)));
         let mut pops = 0;
@@ -874,12 +935,12 @@ impl Converter {
             while pops < 20_000 {
                 let (Reverse(f), Reverse(ai)) = heap.pop()?;
                 pops += 1;
-                let (node, _, g) = arena[ai as usize];
+                let (node, parent) = arena[ai as usize];
                 if node == BOS {
                     let mut path = Vec::new();
-                    let mut cur = arena[ai as usize].1;
-                    while cur != u32::MAX {
-                        let (nd, parent, _) = arena[cur as usize];
+                    let mut cur = parent;
+                    while cur != NONE {
+                        let (nd, parent) = arena[cur as usize];
                         if nd != EOS {
                             path.push(nd);
                         }
@@ -888,14 +949,14 @@ impl Converter {
                     return Some((f, path));
                 }
                 let nd = &lat.nodes[node as usize];
-                let g2 = g + nd.wcost;
+                let g2 = (f - nd.best) + nd.wcost;
                 for p in lat.ends_at(nd.start) {
                     let prev = &lat.nodes[p as usize];
                     if prev.best == i32::MAX {
                         continue;
                     }
                     let g3 = g2 + self.dict.connection(prev.rid, nd.lid);
-                    arena.push((p, ai, g3));
+                    arena.push((p, ai));
                     heap.push((Reverse(prev.best + g3), Reverse((arena.len() - 1) as u32)));
                 }
             }
@@ -905,20 +966,100 @@ impl Converter {
     }
 
     fn to_words(&self, lat: &Lattice<'_>, text: &str, path: &[u32]) -> Vec<Word> {
-        path.iter()
-            .map(|&i| {
-                let n = &lat.nodes[i as usize];
-                Word {
-                    reading: text[n.start..n.end].to_string(),
-                    surface: n.surface.to_string(),
-                    lid: n.lid,
-                    rid: n.rid,
-                    cost: n.wcost,
-                    learned: n.origin == Some(Origin::Learned),
-                    user: n.origin == Some(Origin::User),
+        let mut words = Vec::with_capacity(path.len());
+        for &i in path {
+            let n = &lat.nodes[i as usize];
+            let word = Word {
+                reading: text[n.start..n.end].to_string(),
+                surface: n.surface.to_string(),
+                lid: n.lid,
+                rid: n.rid,
+                cost: n.wcost,
+                learned: n.origin == Some(Origin::Learned),
+                user: n.origin == Some(Origin::User),
+            };
+            if let Some(parts) = self.split_motion_compound(&word) {
+                words.extend(parts);
+            } else {
+                words.push(word);
+            }
+        }
+        words
+    }
+
+    /// Recover the clause boundary hidden inside dictionary entries such as
+    /// 見に行く. Only split when both verb forms independently exist in the
+    /// dictionary and their readings and surfaces match the compound exactly.
+    fn split_motion_compound(&self, word: &Word) -> Option<Vec<Word>> {
+        if word.learned || word.user || !word.surface.contains('に') {
+            return None;
+        }
+        for (reading_at, _) in word.reading.match_indices('に') {
+            let suffix_reading = &word.reading[reading_at + 'に'.len_utf8()..];
+            if !(suffix_reading.starts_with("いき")
+                || suffix_reading.starts_with("いく")
+                || suffix_reading.starts_with("いっ")
+                || suffix_reading.starts_with("くる")
+                || suffix_reading.starts_with("きた")
+                || suffix_reading.starts_with("きま"))
+            {
+                continue;
+            }
+            for (surface_at, _) in word.surface.match_indices('に') {
+                let left_reading = &word.reading[..reading_at];
+                let left_surface = &word.surface[..surface_at];
+                let right_surface = &word.surface[surface_at + 'に'.len_utf8()..];
+                if !right_surface.starts_with(['行', '来']) {
+                    continue;
                 }
-            })
-            .collect()
+                let left = self.dict.lookup_entries(left_reading).find(|e| {
+                    e.surface == left_surface
+                        && self.dict.feature(e.rid).is_some_and(|f| {
+                            f.starts_with("動詞,自立,") && f.contains(",連用")
+                        })
+                });
+                let right = self.dict.lookup_entries(suffix_reading).find(|e| {
+                    e.surface == right_surface
+                        && self.dict.feature(e.lid).is_some_and(|f| f.starts_with("動詞,自立,"))
+                });
+                let particle = self.dict.lookup_entries("に").find(|e| {
+                    e.surface == "に"
+                        && self.dict.feature(e.lid).is_some_and(|f| f.starts_with("助詞,格助詞,"))
+                });
+                if let (Some(left), Some(particle), Some(right)) = (left, particle, right) {
+                    return Some(vec![
+                        Word {
+                            reading: left_reading.into(),
+                            surface: left_surface.into(),
+                            lid: left.lid,
+                            rid: left.rid,
+                            cost: word.cost,
+                            learned: false,
+                            user: false,
+                        },
+                        Word {
+                            reading: "に".into(),
+                            surface: "に".into(),
+                            lid: particle.lid,
+                            rid: particle.rid,
+                            cost: 0,
+                            learned: false,
+                            user: false,
+                        },
+                        Word {
+                            reading: suffix_reading.into(),
+                            surface: right_surface.into(),
+                            lid: right.lid,
+                            rid: right.rid,
+                            cost: 0,
+                            learned: false,
+                            user: false,
+                        },
+                    ]);
+                }
+            }
+        }
+        None
     }
 
     /// Group words into bunsetsu. If `boundaries` is non-empty the segments
@@ -1087,6 +1228,72 @@ impl Converter {
         res
     }
 
+    /// The cheapest lattice path for `text` whose words spell `surface`, or
+    /// `None` when no path does.
+    pub(super) fn spell(&self, text: &str, surface: &str) -> Option<Conversion> {
+        if text.is_empty() || surface.is_empty() {
+            return None;
+        }
+        let extras = self.extras(text);
+        let lat = self.build_lattice(text, &[], &extras);
+        // A state is a node and the length of `surface` spelled through it.
+        let mut best: std::collections::HashMap<(u32, usize), (i32, (u32, usize))> =
+            std::collections::HashMap::new();
+        let mut ending: Vec<Vec<(u32, usize)>> = vec![Vec::new(); text.len() + 1];
+        best.insert((BOS, 0), (0, (NONE, 0)));
+        ending[0].push((BOS, 0));
+        let mut end: Option<(i32, (u32, usize))> = None;
+        for pos in 0..=text.len() {
+            for (prev, spelled) in std::mem::take(&mut ending[pos]) {
+                let cost = best[&(prev, spelled)].0;
+                let rid = lat.nodes[prev as usize].rid;
+                if pos == text.len() {
+                    if spelled == surface.len() {
+                        let c = cost + self.dict.connection(rid, lat.nodes[EOS as usize].lid);
+                        if end.is_none_or(|(e, _)| c < e) {
+                            end = Some((c, (prev, spelled)));
+                        }
+                    }
+                    continue;
+                }
+                let mut id = lat.begin_head[pos];
+                while id != NONE {
+                    let node_id = id;
+                    let node = &lat.nodes[id as usize];
+                    id = lat.begin_next[id as usize];
+                    if node.end <= node.start
+                        || node.surface.is_empty()
+                        || !surface[spelled..].starts_with(node.surface)
+                    {
+                        continue;
+                    }
+                    let key = (node_id, spelled + node.surface.len());
+                    let c = cost + self.dict.connection(rid, node.lid) + node.wcost;
+                    match best.entry(key) {
+                        std::collections::hash_map::Entry::Occupied(mut e) => {
+                            if c < e.get().0 {
+                                e.insert((c, (prev, spelled)));
+                            }
+                        }
+                        std::collections::hash_map::Entry::Vacant(e) => {
+                            e.insert((c, (prev, spelled)));
+                            ending[node.end].push(key);
+                        }
+                    }
+                }
+            }
+        }
+        let (cost, mut back) = end?;
+        let mut path = Vec::new();
+        while back.0 != BOS {
+            path.push(back.0);
+            back = best[&back].1;
+        }
+        path.reverse();
+        let segments = self.segment(self.to_words(&lat, text, &path), &[]);
+        Some(Conversion { segments, cost })
+    }
+
     /// Remembers that the user chose `surface` for `reading`.
     pub fn learn(&self, reading: &str, surface: &str) {
         if reading == surface
@@ -1113,8 +1320,7 @@ impl Converter {
         if !found {
             if let Some(e) = self
                 .dict
-                .lookup(reading)
-                .into_iter()
+                .lookup_entries(reading)
                 .find(|e| e.surface == surface)
             {
                 lid = e.lid;
@@ -1193,8 +1399,7 @@ impl Converter {
         let mut seen: HashSet<_> = candidates.iter().map(String::as_str).collect();
         let missing: Vec<_> = self
             .dict
-            .lookup(reading)
-            .into_iter()
+            .lookup_entries(reading)
             .filter(|entry| !entry.surface.is_empty() && seen.insert(entry.surface))
             .map(|entry| entry.surface.to_owned())
             .collect();

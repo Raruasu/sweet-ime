@@ -138,13 +138,6 @@ Niri で入力欄にフォーカスした直後、最初の文字が直接入力
 ### macOS
 `SweetIME-macOS.zip` を展開し、**Install Sweet IME.command** を開きます（または `Sweet IME.app` を `~/Library/Input Methods` へコピー）。ログインし直したあと、**システム設定 → キーボード → テキスト入力 → 編集 → 日本語** から **Sweet IME** を追加してください。
 
-ターミナルからのインストール・更新も可能です:
-```sh
-installer=$(mktemp -t sweet-ime-install) &&
-  /usr/bin/curl -qfsSL https://raw.githubusercontent.com/frost-1256/sweet-ime/main/macos/install.sh -o "$installer" &&
-  /bin/bash "$installer"
-```
-
 ### Android
 `SweetIME-Android.apk` をインストールし、**Sweet IME** アプリからキーボードを有効にして切り替えます。辞書は同梱されています。
 
@@ -152,6 +145,9 @@ installer=$(mktemp -t sweet-ime-install) &&
 zenz モデルは CC BY-SA 4.0 ライセンスのため同梱していません。
 - **Windows / Linux / macOS**: **設定 → AI 変換** からワンクリックでダウンロードできます（`zenz-v3.1-xsmall` / `small`）。Linux ではダウンロード後に `fcitx5 -r` で再起動、macOS では再ログインすると反映されます。
 - **Android**: アプリ内の **AI 変換** からダウンロードできます（`xsmall` 約 100 MB、`small` 約 380 MB）。
+
+### ダウンロードの検証
+リリースには `SHA256SUMS`、その Ed25519 署名、Sigstore バンドル、GitHub の attestation が含まれます。設定アプリは更新前に署名済みチェックサムを検証します。公開鍵と `gh` / `cosign` の確認方法は [SECURITY.md](SECURITY.md) を見てください。
 
 ---
 

@@ -44,6 +44,7 @@ struct State {
     session: Session,
     /// The current composition started with the preview on in a public field.
     typed_input_allowed: bool,
+    feedback_consent: Option<sweet_engine::alpha_feedback::Consent>,
     window: Option<CandidateWindow>,
     bitmap_candidates: bool,
     candidate_font: String,
@@ -117,6 +118,8 @@ impl TextService_Impl {
                 return;
             }
             st.ctx = Some(ctx.clone());
+            st.feedback_consent = None;
+            st.session.capture_feedback = false;
             st.session.cancel_simeji();
             st.layout_sink.take()
         };
@@ -270,11 +273,16 @@ impl TextService_Impl {
             crate::debug_log!("mode badge: state busy");
             return;
         };
-        if st.indicator.is_none() {
-            st.indicator = ModeIndicator::new().inspect_err(|e| crate::debug_log!("mode badge: window {e}")).ok();
+        // Create the badge for this owner, as immersive hosts only show
+        // windows owned from creation.
+        if st.indicator.as_ref().is_none_or(|i| i.owner() != owner) {
+            st.indicator = None;
+            st.indicator = ModeIndicator::new(owner)
+                .inspect_err(|e| crate::debug_log!("mode badge: window {e}"))
+                .ok();
         }
         if let Some(i) = &st.indicator {
-            i.show(text, caret, owner);
+            i.show(text, caret);
         }
     }
 
@@ -367,7 +375,17 @@ impl TextService_Impl {
         let consumed = self.st.borrow_mut().session.handle(conv, key);
         let report = self.st.borrow_mut().session.take_report();
         if let Some(report) = report {
-            self.save_report(report);
+            let tid = self.st.borrow().tid;
+            let target = ctx.clone();
+            let allowed = std::rc::Rc::new(std::cell::Cell::new(false));
+            let checked = allowed.clone();
+            let checked_field = edit::request(&ctx, tid, move |ec| {
+                checked.set(document::private_field(&target, ec).ok() == Some(false));
+                Ok(())
+            });
+            if checked_field.is_ok() && allowed.get() {
+                self.save_report(report);
+            }
             return Ok(BOOL(1));
         }
         if consumed {
@@ -417,9 +435,14 @@ impl TextService_Impl {
         };
         let hwnd = w.raw();
         let debounce = std::time::Duration::from_millis(st.session.options.live_debounce_ms.into());
-        LIVE.submit_with_debounce(conv, reading, left_context, debounce, move |reading, surface| {
-            crate::candidate_window::post_live(hwnd, reading, surface);
-        });
+        LIVE.submit_for_window(
+            hwnd,
+            conv,
+            reading,
+            left_context,
+            debounce,
+            move |reading, surface| crate::candidate_window::post_live(hwnd, reading, surface),
+        );
     }
 
     /// A background live conversion result arrived (UI thread).
@@ -504,7 +527,7 @@ impl TextService_Impl {
         edit::request(ctx, tid, move |ec| {
             update_document(&this, ec, &target)?;
             if let Some(reading) = &cloud_reading
-                && document::private_field(&target, ec).ok() == Some(false)
+                && document::feedback_field(&target, ec)
             {
                 let mut st = this.st.borrow_mut();
                 if let Some(hwnd) = st.window.as_ref().map(CandidateWindow::raw) {
@@ -561,7 +584,18 @@ fn make_window(
     owner: Option<HWND>,
     bitmap_popup: bool,
 ) -> Option<CandidateWindow> {
-    let w = CandidateWindow::new(owner, bitmap_popup).ok()?;
+    let w = CandidateWindow::new(owner, bitmap_popup)
+        .inspect_err(|e| {
+            crate::debug_log!(
+                "candidate window: create failed (bitmap {bitmap_popup}, owner {}): {e}",
+                crate::window_text(owner)
+            )
+        })
+        .ok()?;
+    crate::debug_log!(
+        "candidate window: created (bitmap {bitmap_popup}, owner {})",
+        crate::window_text(owner)
+    );
     w.warm_up();
     let t = this.clone();
     w.set_on_click(move |i| t.on_candidate_click(i));
@@ -599,6 +633,7 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
 
     fn Deactivate(&self) -> Result<()> {
         crate::guard(|| {
+            sweet_engine::alpha_feedback::flush_soon();
             let mut st = self.st.borrow_mut();
             if let Some(button) = st.mode_button.take() {
                 if let Some(mgr) = st.thread_mgr.as_ref().and_then(|tm| tm.cast::<ITfLangBarItemMgr>().ok()) {
@@ -785,7 +820,7 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
         crate::guard(|| {
             let modifier = self.note_key_press(pic.as_ref(), wparam.0 as u32, lparam.0);
             let wants = !modifier && self.wants_key(wparam.0 as u32, lparam.0);
-            crate::debug_log!("test key 0x{:02X} -> {wants}", wparam.0);
+            crate::key_log!("test key 0x{:02X} -> {wants}", wparam.0);
             Ok(BOOL(wants as i32))
         })
     }
@@ -810,7 +845,7 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
     fn OnKeyDown(&self, pic: Ref<ITfContext>, wparam: WPARAM, lparam: LPARAM) -> Result<BOOL> {
         crate::guard(|| {
             let vk = wparam.0 as u32;
-            crate::debug_log!("key down 0x{vk:02X}");
+            crate::key_log!("key down 0x{vk:02X}");
             if self.note_key_press(pic.as_ref(), vk, lparam.0) {
                 return Ok(BOOL(0));
             }
@@ -840,7 +875,7 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
                 return Ok(BOOL(0));
             }
             let g = unsafe { *rguid };
-            crate::debug_log!("preserved key {g:?}");
+            crate::key_log!("preserved key {g:?}");
             let mut st = self.st.borrow_mut();
             st.modifier_tap.press(0, false);
             let t = st.preserved.iter().find(|(x, _, _)| *x == g).filter(|_| !st.app_off).map(|(_, _, t)| *t);
@@ -937,8 +972,10 @@ impl ITfFunction_Impl for TextService_Impl {
 
 impl ITfFnConfigure_Impl for TextService_Impl {
     fn Show(&self, _parent: HWND, _langid: u16, _profile: *const GUID) -> Result<()> {
-        crate::launch_settings();
-        Ok(())
+        crate::guard(|| {
+            crate::launch_settings();
+            Ok(())
+        })
     }
 }
 

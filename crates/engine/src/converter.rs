@@ -1,6 +1,5 @@
 //! Kana-to-kanji conversion, predictions, and user vocabulary.
 
-use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Mutex;
 
@@ -10,6 +9,7 @@ use crate::user_dict::UserDictionary;
 
 mod extras;
 mod lattice;
+mod negative_adverb;
 mod release_phrase;
 mod rerank;
 
@@ -121,6 +121,8 @@ pub struct Converter {
     noun_pos: u16,
     /// Cached POS ids for the release-announcement phrase (`でたね`).
     release_phrase_pos: Option<(u16, u16)>,
+    /// Cached POS ids for `(family_name, given_name)` to filter full-name predictions.
+    full_name_pos: Option<(u16, u16)>,
     /// Runtime switches (see [`Converter::configure`]).
     rerank_on: AtomicBool,
     learning_on: AtomicBool,
@@ -147,6 +149,9 @@ impl Converter {
         let release_phrase_pos = dict
             .pos_id("動詞,自立,*,*,一段,連用形,出る")
             .zip(dict.pos_id("助詞,終助詞,*,*,*,*,ね"));
+        let full_name_pos = dict
+            .pos_id("名詞,固有名詞,人名,姓,*,*,*")
+            .zip(dict.pos_id("名詞,固有名詞,人名,名,*,*,*"));
         Self {
             dict,
             reranker: None,
@@ -155,6 +160,7 @@ impl Converter {
             number_pos,
             noun_pos,
             release_phrase_pos,
+            full_name_pos,
             rerank_on: AtomicBool::new(true),
             learning_on: AtomicBool::new(true),
             english_on: AtomicBool::new(true),
@@ -238,56 +244,83 @@ impl Converter {
     }
 
     fn predict_after(&self, prefix: &str, n: usize, previous: Option<u16>) -> Vec<String> {
-        let mut seen = HashSet::new();
-        let mut out = Vec::new();
+        if n == 0 {
+            return Vec::new();
+        }
+        let mut out = Vec::with_capacity(n);
+        let push_unique = |s: &str, out: &mut Vec<String>| {
+            if !out.iter().any(|existing| existing == s) {
+                out.push(s.to_owned());
+            }
+        };
         if self.learning_enabled() {
             let h = self.history();
             for (_, e) in h.predictive(prefix) {
                 if out.len() >= n {
                     break;
                 }
-                if seen.insert(e.surface.clone()) {
-                    out.push(e.surface.clone());
-                }
+                push_unique(&e.surface, &mut out);
             }
         }
         // Then user dictionary words, including an exact reading (words
         // registered as suggestion-only appear nowhere else).
-        if !prefix.is_empty() {
+        if !prefix.is_empty() && out.len() < n {
             for w in self.user_dict().predictive(prefix) {
                 if out.len() >= n {
                     break;
                 }
-                if seen.insert(w.surface.clone()) {
-                    out.push(w.surface.clone());
-                }
+                push_unique(&w.surface, &mut out);
             }
         }
         if out.len() >= n {
             return out;
         }
+        let need = n - out.len();
         // Full names (a family name joined to a given name) are seldom what
         // a prefix means and read like other words: ほしいな would suggest
         // 星井七瀬. Learned and user words above still predict them.
-        let family = self.dict.pos_id("名詞,固有名詞,人名,姓,*,*,*");
-        let given = self.dict.pos_id("名詞,固有名詞,人名,名,*,*,*");
-        let mut scored: Vec<(i32, &str)> = Vec::new();
-        self.dict.for_each_prediction(prefix, 3000, |reading, e| {
-            let extra = reading[prefix.len()..].chars().count();
-            let full_name = family == Some(e.lid) && given == Some(e.rid);
-            if extra != 0 && !full_name {
-                let connection = previous.map_or(0, |rid| self.dict.connection(rid, e.lid));
-                scored.push((e.cost as i32 + 700 * extra as i32 + connection, e.surface));
+        let full_name_pos = self.full_name_pos;
+        let conn_row = previous.and_then(|rid| self.dict.connection_row_le(rid));
+        let mut top: Vec<(i32, usize, &str)> = Vec::with_capacity(need + 1);
+        let mut order = 0usize;
+        self.dict.for_each_completion(prefix, 3000, |reading, e| {
+            let extra_penalty = 700 * reading[prefix.len()..].chars().count() as i32;
+            if extra_penalty == 0 {
+                return false;
             }
+            let base_score = i32::from(e.cost) + extra_penalty;
+            if full_name_pos == Some((e.lid, e.rid)) {
+                return true;
+            }
+            let connection = match (conn_row, previous) {
+                (Some(row), _) => i32::from(row[e.lid as usize]),
+                (None, Some(rid)) => self.dict.connection(rid, e.lid),
+                (None, None) => 0,
+            };
+            let score = base_score + connection;
+            if top.len() == need && score >= top[need - 1].0 {
+                return true;
+            }
+            if out.iter().any(|existing| existing == e.surface) {
+                return true;
+            }
+            let cur_order = order;
+            order += 1;
+            if let Some(existing) = top.iter_mut().find(|x| x.2 == e.surface) {
+                if (score, cur_order) < (existing.0, existing.1) {
+                    existing.0 = score;
+                    existing.1 = cur_order;
+                    top.sort_unstable_by_key(|&(s, o, _)| (s, o));
+                }
+            } else {
+                top.push((score, cur_order, e.surface));
+                top.sort_unstable_by_key(|&(s, o, _)| (s, o));
+                top.truncate(need);
+            }
+            true
         });
-        scored.sort_by_key(|x| x.0);
-        for (_, surface) in scored {
-            if out.len() >= n {
-                break;
-            }
-            if seen.insert(surface.to_string()) {
-                out.push(surface.to_string());
-            }
+        for (_, _, surface) in top {
+            out.push(surface.to_owned());
         }
         out
     }

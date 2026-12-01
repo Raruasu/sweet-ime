@@ -21,6 +21,9 @@ fn main() -> Result<()> {
             "usage: sweet-cli <dict> (repl | eval <tsv> | eval-ajimee <json> | bench | audit [readings])"
         );
     }
+    // `eval` reads reports.tsv, which macOS and Linux encrypt with a key in
+    // the key store. The key is only fetched for an encrypted file.
+    sweet_engine::user_file::enable_key_store();
     let t0 = Instant::now();
     let mut conv = Converter::new(Dictionary::open(&args[1])?);
     if let Ok(path) = std::env::var("SWEET_USER_DICT") {
@@ -30,13 +33,41 @@ fn main() -> Result<()> {
     let rerank = if args[2] == "audit" { None } else { std::env::var("SWEET_ZENZ").ok() };
     if let Some(path) = rerank {
         let t = Instant::now();
-        let mut r = sweet_zenz::ZenzReranker::new(sweet_zenz::Zenz::load(&path)?);
+        let zenz = match std::env::var_os("SWEET_ZENZ_CACHE") {
+            Some(cache) => sweet_zenz::Zenz::load_cached(&path, cache)?,
+            None => sweet_zenz::Zenz::load(&path)?,
+        };
+        let mut r = sweet_zenz::ZenzReranker::new(zenz);
         if let Some(n) = std::env::var("SWEET_RERANK_N").ok().and_then(|v| v.parse().ok()) {
             r.n = n;
             r.n_without_context = n;
         }
         if let Some(m) = std::env::var("SWEET_MIX").ok().and_then(|v| v.parse().ok()) {
             r.mix = m;
+        }
+        if let Some(n) = std::env::var("SWEET_GEN_MIN")
+            .ok()
+            .and_then(|v| v.parse().ok())
+        {
+            r.generate_min_chars = n;
+        }
+        if let Some(m) = std::env::var("SWEET_GEN_MARGIN")
+            .ok()
+            .and_then(|v| v.parse().ok())
+        {
+            r.generate_margin = m;
+        }
+        if let Some(m) = std::env::var("SWEET_GEN_SPELLED")
+            .ok()
+            .and_then(|v| v.parse().ok())
+        {
+            r.generate_spelled_margin = m;
+        }
+        if let Some(n) = std::env::var("SWEET_GEN_MAX")
+            .ok()
+            .and_then(|v| v.parse().ok())
+        {
+            r.generate_max_chars = n;
         }
         eprintln!("zenz model {path} loaded in {:.2?}", t.elapsed());
         conv = conv.with_reranker(Box::new(r));
@@ -92,16 +123,31 @@ fn repl(conv: &Converter) -> Result<()> {
     Ok(())
 }
 
+/// Opens the JSON Lines file named by `SWEET_DUMP` for per-item results.
+fn dump_file() -> Result<Option<std::io::BufWriter<std::fs::File>>> {
+    let Some(path) = std::env::var_os("SWEET_DUMP") else {
+        return Ok(None);
+    };
+    Ok(Some(std::io::BufWriter::new(std::fs::File::create(path)?)))
+}
+
+fn dump_line(out: &mut impl Write, value: serde_json::Value) -> Result<()> {
+    writeln!(out, "{value}")?;
+    Ok(())
+}
+
 fn eval(conv: &Converter, path: &str) -> Result<()> {
     // evaluation.tsv columns: status (Mozc OSS result), input, Mozc output,
     // command, argument. Only conversion commands are scored.
-    let text = std::fs::read_to_string(path)?;
+    // Reports from the settings app are encrypted at rest.
+    let text = sweet_engine::user_file::read(std::path::Path::new(path))?;
     let (mut cases, mut ok, mut mozc_ok, mut agree) = (0, 0, 0, 0);
     // [top-1 tests, top-N tests] x [cases, sweet ok, mozc ok]
     let mut split = [[0i32; 3]; 2];
     let mut worst = std::time::Duration::ZERO;
     let mut sum = std::time::Duration::ZERO;
     let verbose = std::env::var_os("SWEET_VERBOSE").is_some();
+    let mut dump = dump_file()?;
     for line in text.lines() {
         if line.starts_with('#') || line.trim().is_empty() {
             continue;
@@ -152,6 +198,22 @@ fn eval(conv: &Converter, path: &str) -> Result<()> {
         bucket[0] += 1;
         bucket[1] += pass as i32;
         bucket[2] += (status == "OK:") as i32;
+        if let Some(dump) = dump.as_mut() {
+            dump_line(
+                dump,
+                serde_json::json!({
+                    "command": command,
+                    "expected": arg,
+                    "input": input,
+                    "output": top,
+                    "candidates": surfaces.iter().take(top_n).collect::<Vec<_>>(),
+                    "correct": pass,
+                    "mozc_status": status,
+                    "mozc_output": mozc_out,
+                    "ms": el.as_secs_f64() * 1000.0,
+                }),
+            )?;
+        }
         if pass {
             ok += 1;
         } else if verbose {

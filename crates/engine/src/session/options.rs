@@ -5,6 +5,40 @@ pub const DEFAULT_LIVE_DEBOUNCE_MS: u32 = 0;
 /// Upper bound accepted for `live_debounce_ms`.
 pub const MAX_LIVE_DEBOUNCE_MS: u32 = 500;
 
+/// How fast the settings app animates its controls.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AnimationSpeed {
+    #[default]
+    Fast,
+    Normal,
+    Slow,
+}
+
+impl AnimationSpeed {
+    pub const ALL: [Self; 3] = [Self::Fast, Self::Normal, Self::Slow];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Fast => "fast",
+            Self::Normal => "normal",
+            Self::Slow => "slow",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|s| s.id() == id.trim())
+    }
+
+    /// The length of one animation in seconds.
+    pub fn seconds(self) -> f32 {
+        match self {
+            Self::Fast => 0.1,
+            Self::Normal => 0.18,
+            Self::Slow => 0.3,
+        }
+    }
+}
+
 /// User-facing behaviour switches.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Options {
@@ -33,6 +67,8 @@ pub struct Options {
     pub theme: crate::Theme,
     /// Fade the candidate window in and out when appearing/disappearing.
     pub window_fade: bool,
+    /// Speed of the settings app's animations, which run with `window_fade`.
+    pub animation_speed: AnimationSpeed,
     /// Animate a rainbow border on the Windows candidate window.
     pub gaming_mode: bool,
     /// Look for a newer release on GitHub (settings app and sign-in).
@@ -74,6 +110,7 @@ impl Default for Options {
             mode_indicator: true,
             theme: crate::Theme::Default,
             window_fade: true,
+            animation_speed: AnimationSpeed::Fast,
             gaming_mode: false,
             update_check: true,
             dates: true,
@@ -121,6 +158,9 @@ impl Options {
                 "mode_indicator" => o.mode_indicator = on,
                 "theme" => o.theme = crate::Theme::from_id(v).unwrap_or_default(),
                 "window_fade" => o.window_fade = on,
+                "animation_speed" => {
+                    o.animation_speed = AnimationSpeed::from_id(v).unwrap_or_default()
+                }
                 "gaming_mode" => o.gaming_mode = on,
                 "update_check" => o.update_check = on,
                 "dates" => o.dates = on,
@@ -154,6 +194,7 @@ impl Options {
              mode_indicator = {}
              theme = {}
              window_fade = {}
+             animation_speed = {}
              gaming_mode = {}
              update_check = {}
              dates = {}
@@ -177,6 +218,7 @@ impl Options {
             b(self.mode_indicator),
             self.theme.id(),
             b(self.window_fade),
+            self.animation_speed.id(),
             b(self.gaming_mode),
             b(self.update_check),
             b(self.dates),
@@ -221,6 +263,7 @@ mod tests {
             mode_indicator: false,
             theme: crate::Theme::Sakura,
             window_fade: false,
+            animation_speed: super::AnimationSpeed::Slow,
             gaming_mode: true,
             update_check: false,
             dates: false,

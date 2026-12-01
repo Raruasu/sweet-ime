@@ -28,13 +28,13 @@
 - **Comfortable everyday typing.** Live conversion (with optional debounce), mid-sentence predictive suggestions, romaji typo correction (including long inputs and punctuation), mixed Japanese-English conversion (`korehabestdesu` → `これはベストです`, `pcha` → `PCは`), kana numbers (`さんぜんえん` → `三千円` / `3000円`), date/time & calculator candidates (excluded from learning history), bunsetsu resizing, and F6–F10 transliteration.
 - **Unicode symbols by reading.** Convert `やじるし` for arrows, `すうがくきごう` for math symbols, `つうかきごう` for currency signs, `おんぷ` for music symbols, or `まるつきすうじ` for circled numbers. Greek letter names such as `あるふぁ` offer both cases (`α` / `Α`).
 - **Customizable appearance.** Built-in themes (Default following system light/dark & accent, Light, Dark, Sakura, Matcha, Midnight, Lavender, Dracula, GTK Adwaita) plus a **User Theme** editor with custom colors, **background transparency**, and **named saved presets**.
-- **Private by default.** Everything runs locally; settings, learning history, and reports stay on your device. Password fields and private windows never learn (Windows, Android).
+- **Private by default.** Conversion runs locally. Settings, learning history, and reports stay on your device by default. A Windows Alpha build can offer [opt-in conversion feedback](contrib/alpha-feedback/README.md). Password fields and private windows never learn (Windows, Android).
 
 ## Platforms
 
 | Platform | Download | Highlights |
 |---|---|---|
-| **Windows** | `SweetIME-Setup.exe` | 64-bit & 32-bit TSF text service, Direct2D candidate window (follows Windows light/dark & accent color, transparent user themes, optional rainbow border), live "あ"/"A" badge, hot-swap updates without restarting apps |
+| **Windows** | `SweetIME-Setup.exe` | 64-bit & 32-bit TSF text service, Direct2D candidate window (follows Windows light/dark & accent color, transparent user themes, optional rainbow border), live "あ"/"A" badge, one hot-swap to a new core per running app (restart the app to apply further updates) |
 | **Linux (fcitx5)** | `SweetIME-Linux-{x86_64,aarch64}.tar.gz` / Nix Flake | fcitx5 addon for Wayland (`input-method-v2` native caret popup: niri, Sway, Hyprland, …) & X11, transparent classicui themes with blur, customizable font size / padding / vertical-horizontal layout |
 | **macOS** | `SweetIME-macOS.zip` | Universal (Apple Silicon & Intel) InputMethodKit IME for macOS 15+, compact candidate window, shared Settings app, in-app updates |
 | **Android** | `SweetIME-Android.apk` | QWERTY & 12-key kana/alphanumeric flick keyboards, Material 3 / Expressive wallpaper colors, custom TTF/OTF fonts, on-device AI conversion (Android 10+) |
@@ -90,6 +90,12 @@ sudo ./install.sh
 Restart fcitx5 (`fcitx5 -r`) and add **Sweet IME** (`sweetime`) in `fcitx5-configtool`.
 Pass `--prefix <dir>`, `--addon-dir <dir>`, or `--uninstall` as needed.
 
+On GNOME (Wayland), which has no `wlr-layer-shell`, the candidate window comes from the [Input Method Panel (KIMPanel)](https://extensions.gnome.org/extension/261/kimpanel/) GNOME Shell extension or fcitx5's classic UI instead of Sweet IME's own window, so Sweet IME's candidate window themes do not apply there.
+
+On Ubuntu, the default Snap build of Firefox may show no preedit or commit text and place candidates at the window's top-left with any fcitx5 input method. Install the `.deb` build from [Mozilla's APT repository](https://support.mozilla.org/kb/install-firefox-linux) instead.
+
+When fcitx5 starts, Sweet IME checks for a new release (at most once a day) and shows a desktop notification (`notify-send`). **更新する** in the notification or in the settings app downloads the archive, verifies its SHA-256, runs its `install.sh` with the same locations through `pkexec` (polkit), and restarts fcitx5. Turn the check off in **設定 → 情報**.
+
 **Option B — Nix Flake / NixOS:**
 A public Cachix binary cache (`https://sweet-ime.cachix.org`) serves CI-tested `x86_64-linux` and `aarch64-linux` builds.
 
@@ -100,6 +106,8 @@ sweet-ime.url = "github:frost-1256/sweet-ime";
 # NixOS / Home Manager
 i18n.inputMethod.fcitx5.addons = [ inputs.sweet-ime.packages.${pkgs.system}.default ];
 ```
+
+Nix builds also notify you of new releases, but they never update themselves: run `nix flake update sweet-ime` and rebuild.
 
 <details>
 <summary>Cachix setup & manual CMake build on Linux</summary>
@@ -138,20 +146,17 @@ If the first letter sometimes bypasses the IME after focusing a field on Niri, r
 ### macOS
 Extract `SweetIME-macOS.zip` and open **Install Sweet IME.command** (or copy `Sweet IME.app` to `~/Library/Input Methods`). Log out and back in, then add **Sweet IME** under **System Settings → Keyboard → Text Input → Edit → Japanese**.
 
-Or install / update from Terminal:
-```sh
-installer=$(mktemp -t sweet-ime-install) &&
-  /usr/bin/curl -qfsSL https://raw.githubusercontent.com/frost-1256/sweet-ime/main/macos/install.sh -o "$installer" &&
-  /bin/bash "$installer"
-```
-
 ### Android
 Install `SweetIME-Android.apk`, open **Sweet IME** to enable the keyboard, and select it from the keyboard switcher. The system dictionary is bundled.
 
 ### AI Conversion Model (Optional)
 Because the zenz model is licensed under CC BY-SA 4.0, it is downloaded separately on demand:
-- **Windows / Linux / macOS**: Open **設定 → AI 変換** and click download (`zenz-v3.1-xsmall` or `small`). On Linux, restart fcitx5 (`fcitx5 -r`) afterward so the running process loads the new model; on macOS, log out and back in.
-- **Android**: Open **AI 変換** in the app (~100 MB for `xsmall`, ~380 MB for `small`).
+- **Windows / Linux / macOS**: Open **設定 → AI 変換** and click download (`zenz-v3.1-xsmall`, `small`, or `sweet-zenz-v1-small`). On Linux, restart fcitx5 (`fcitx5 -r`) afterward so the running process loads the new model; on macOS, log out and back in.
+- **Android**: Open **AI 変換** in the app (~100 MB for `xsmall`, ~380 MB for `small` and `sweet-zenz-v1-small`).
+- **sweet-zenz v1 small (alpha)**: [`zenz-v3.1-small` fine-tuned](https://huggingface.co/haruuuuu-1256/sweet-zenz-v1-small-gguf) for homophones and for VRChat, technical, and internet terms. It is downloaded as `ggml-model-Q8_0.gguf` and converted on the device. Its results may change in later releases.
+
+### Verifying downloads
+Releases publish `SHA256SUMS`, its Ed25519 signature, a Sigstore bundle, and a GitHub attestation. The settings app checks the signed checksums before an update. See [SECURITY.md](SECURITY.md) for the public key and the `gh` / `cosign` commands.
 
 ---
 
@@ -292,3 +297,4 @@ cargo test --locked --workspace --all-targets -- --test-threads=1
 - **System dictionary (`system.dict`):** Derived from Mozc OSS (including IPAdic and Okinawa dictionary) and [SudachiDict](https://github.com/WorksApplications/SudachiDict) (Apache-2.0, see [assets/licenses/sudachidict.txt](assets/licenses/sudachidict.txt)).
 - **English word list:** Derived from SCOWL / ESDB by Kevin Atkinson ([assets/licenses/english-words.txt](assets/licenses/english-words.txt)).
 - **zenz model (optional, not bundled):** By Miwa Keita, licensed under CC BY-SA 4.0.
+- **sweet-zenz model (optional, not bundled):** Fine-tuned from `zenz-v3.1-small`, licensed under CC BY-SA 4.0. See its [model card](https://huggingface.co/haruuuuu-1256/sweet-zenz-v1-small-gguf) for the training data and its licenses.

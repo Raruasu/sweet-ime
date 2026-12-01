@@ -84,6 +84,8 @@ impl KeysPage {
                 first = false;
                 let duplicate = self.map.bindings.iter().filter(|x| x.chord == b.chord && x.when == b.when).count() > 1;
                 ui.horizontal(|ui| {
+                    // As tall as the buttons, so the labels center beside them.
+                    ui.set_min_height(30.0);
                     // Fixed-width key column.
                     let w = ui.label(RichText::new(chord_text).strong()).rect.width();
                     ui.add_space((170.0 - w).max(8.0));
@@ -133,8 +135,8 @@ fn editor(ui: &mut egui::Ui, i: usize, b: &mut Binding) -> bool {
     let before = *b;
     egui::Frame::new()
         .fill(ui.visuals().extreme_bg_color)
-        .corner_radius(6)
-        .inner_margin(egui::Margin::symmetric(12, 10))
+        .corner_radius(sweet_ui::metrics::RADIUS_CONTROL)
+        .inner_margin(sweet_ui::margin(sweet_ui::metrics::M, sweet_ui::metrics::M))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             egui::Grid::new(("binding-editor", i)).num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
@@ -142,14 +144,14 @@ fn editor(ui: &mut egui::Ui, i: usize, b: &mut Binding) -> bool {
                 ui.horizontal(|ui| {
                     if !is_modifier_key(b.chord.vk) {
                         for (on, name) in [(&mut b.chord.ctrl, "Ctrl"), (&mut b.chord.shift, "Shift"), (&mut b.chord.alt, "Alt")] {
-                            if ui.add(egui::Button::new(name).selected(*on).min_size(Vec2::new(56.0, 30.0))).clicked() {
+                            let button = if *on { sweet_ui::accent_button(ui, name) } else { egui::Button::new(name) };
+                            if ui.add(button.min_size(Vec2::new(56.0, 30.0))).clicked() {
                                 *on = !*on;
                             }
                         }
                         ui.label("+");
                     }
-                    egui::ComboBox::from_id_salt(("key", i))
-                        .selected_text(key_label(b.chord.vk))
+                    sweet_ui::dropdown(ui, ("key", i), key_label(b.chord.vk))
                         .width(140.0)
                         .height(360.0)
                         .show_ui(ui, |ui| {
@@ -164,8 +166,7 @@ fn editor(ui: &mut egui::Ui, i: usize, b: &mut Binding) -> bool {
                 });
                 ui.end_row();
                 ui.label("動作");
-                egui::ComboBox::from_id_salt(("action", i))
-                    .selected_text(action_label(b.action))
+                sweet_ui::dropdown(ui, ("action", i), action_label(b.action))
                     .width(220.0)
                     .height(360.0)
                     .show_ui(ui, |ui| {
@@ -175,8 +176,7 @@ fn editor(ui: &mut egui::Ui, i: usize, b: &mut Binding) -> bool {
                     });
                 ui.end_row();
                 ui.label("条件");
-                egui::ComboBox::from_id_salt(("when", i))
-                    .selected_text(when_label(b.when))
+                sweet_ui::dropdown(ui, ("when", i), when_label(b.when))
                     .width(220.0)
                     .show_ui(ui, |ui| {
                         for (_, label, w) in WHENS {

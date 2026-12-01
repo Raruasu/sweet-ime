@@ -260,6 +260,9 @@ final class KeyboardView extends View {
             for (char c : "zxcvbnm".toCharArray()) r3.add(new KeyDef(String.valueOf(c), c, 1));
             r3.add(new KeyDef("⌫", Native.KEY_BACKSPACE, 1.5f));
             rows.add(r3);
+            if (!passwordField && kanaFlick) {
+                bottom.add(new KeyDef(english ? "かな" : "英数", MODE, 1.5f).fn());
+            }
             bottom.add(new KeyDef("?123", SYMBOLS, 1.5f));
             // As on Gboard: the comma key carries the emoji key and its
             // color, and the row adds up to ten keys like the ones above.
@@ -268,12 +271,13 @@ final class KeyboardView extends View {
             } else {
                 bottom.add(new KeyDef("、", ',', punctuationWidth).hint(EMOJI_HINT).fn());
             }
-            if (!passwordField) bottom.add(new KeyDef("", MODE, 1));
+            if (!passwordField && !kanaFlick) bottom.add(new KeyDef("", MODE, 1));
             if (english) {
-                bottom.add(new KeyDef("", Native.KEY_SPACE, (passwordField ? 7 : 6) - 2 * punctuationWidth));
+                bottom.add(new KeyDef("", Native.KEY_SPACE,
+                        (passwordField ? 7 : kanaFlick ? 5.5f : 6) - 2 * punctuationWidth));
                 bottom.add(new KeyDef("。", '.', punctuationWidth).fn());
             } else {
-                bottom.add(new KeyDef("", Native.KEY_SPACE, 4 - 2 * punctuationWidth));
+                bottom.add(new KeyDef("", Native.KEY_SPACE, (kanaFlick ? 3.5f : 4) - 2 * punctuationWidth));
                 bottom.add(new KeyDef("。", '.', punctuationWidth));
                 bottom.add(new KeyDef("◀", Native.KEY_LEFT, 1).fn());
                 bottom.add(new KeyDef("▶", Native.KEY_RIGHT, 1).fn());
@@ -450,12 +454,9 @@ final class KeyboardView extends View {
         return shift || capsLock;
     }
 
-    /**
-     * While a Japanese reading is being typed, the language key types ？
-     * into it instead (as on Gboard); switching languages mid-word is rare.
-     */
+    /** On the original QWERTY layout, this key types a question mark while composing. */
     private boolean questionKey() {
-        return composing && !english && page == 0 && !isFlickPage();
+        return !kanaFlick && composing && !english && page == 0 && !isFlickPage();
     }
 
     private boolean isFlickPage() {

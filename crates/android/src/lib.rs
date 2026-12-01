@@ -6,9 +6,12 @@
 //! updates the composing text and the candidate bar.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
-use sweet_engine::{Converter, Dictionary, Key, ListKind, Session, SpanAttr, paths};
+use sweet_engine::{
+    Converter, Dictionary, Key, ListKind, Session, SpanAttr, alpha_feedback, paths,
+};
 
 mod ffi;
 pub use ffi::*;
@@ -32,6 +35,20 @@ const ITEM: char = '\u{1e}';
 
 static DICT_PATH: OnceLock<PathBuf> = OnceLock::new();
 
+/// Whether the last field started may send Alpha feedback, for the debug menu.
+static FEEDBACK_FIELD: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+/// The Alpha feedback state for the settings screen's debug menu.
+pub fn feedback_debug(consent_file: &Path) -> String {
+    let field = FEEDBACK_FIELD.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let field = if field.is_empty() {
+        "まだ入力欄を開いていません".to_string()
+    } else {
+        field
+    };
+    format!("最後に開いた入力欄: {field}\n{}", alpha_feedback::debug_report(alpha_feedback::consent_at(consent_file).is_some()))
+}
+
 /// The converter shared by every keyboard in the process, rebuilt when the
 /// zenz model is installed or removed.
 static CONV: RwLock<Option<Shared>> = RwLock::new(None);
@@ -49,7 +66,12 @@ fn wanted_zenz(neural: bool) -> Option<PathBuf> {
 
 fn build(dict: &Path, zenz: Option<&Path>) -> Option<Converter> {
     let mut conv = paths::with_user_data(Converter::new(Dictionary::open(dict).ok()?));
-    if let Some(z) = zenz.and_then(|p| sweet_zenz::Zenz::load(p).ok()) {
+    // The cache saves quantizing the model each time the process starts.
+    let load = |p: &Path| match paths::zenz_cache_dir() {
+        Some(cache) => sweet_zenz::Zenz::load_cached(p, cache),
+        None => sweet_zenz::Zenz::load(p),
+    };
+    if let Some(z) = zenz.and_then(|p| load(p).ok()) {
         conv = conv.with_reranker(Box::new(sweet_zenz::ZenzReranker::new(z)));
     }
     let o = paths::load_options();
@@ -96,7 +118,7 @@ pub fn refresh_converter() {
 }
 
 /// Converts `hf_dir` (config.json, model.safetensors, vocab.json,
-/// merges.txt from Hugging Face) into the model file the IME loads, then
+/// merges.txt from Hugging Face) or a GPT-2 `.gguf` file into the model file the IME loads, then
 /// checks that it loads. Returns an error message on failure.
 pub fn pack_zenz(hf_dir: &Path, out: &Path) -> Result<(), String> {
     let tmp = out.with_extension("swz.new");
@@ -119,7 +141,28 @@ pub fn pack_zenz(hf_dir: &Path, out: &Path) -> Result<(), String> {
 /// a background thread for live conversion.
 pub fn refine(reading: &str, left_context: &str) -> Option<String> {
     let conv = converter()?;
-    conv.refine_live(reading, left_context)
+    let flag = Arc::new(AtomicBool::new(false));
+    *REFINING.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::clone(&flag));
+    let surface =
+        sweet_engine::cancel::with_flag(&flag, || conv.refine_live(reading, left_context));
+    let mut refining = REFINING.lock().unwrap_or_else(|e| e.into_inner());
+    if refining
+        .as_ref()
+        .is_some_and(|current| Arc::ptr_eq(current, &flag))
+    {
+        *refining = None;
+    }
+    surface.filter(|_| !flag.load(Ordering::Relaxed))
+}
+
+/// The cancellation flag of the running [`refine`].
+static REFINING: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
+
+/// Stops the running [`refine`] between model layers; it then returns `None`.
+pub fn cancel_refine() {
+    if let Some(flag) = REFINING.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        flag.store(true, Ordering::Relaxed);
+    }
 }
 
 /// Points the per-user files at `files_dir` (the app's private storage)
@@ -130,6 +173,15 @@ pub fn init(dict: PathBuf, files_dir: &str) -> bool {
         unsafe {
             std::env::set_var("XDG_CONFIG_HOME", files_dir);
             std::env::set_var("XDG_DATA_HOME", files_dir);
+            // The model's quantized weights (`paths::zenz_cache_dir`).
+            std::env::set_var("XDG_CACHE_HOME", Path::new(files_dir).join("cache"));
+            // Host tests on Windows, where `paths` reads these instead, so
+            // they never touch the user's own files.
+            #[cfg(windows)]
+            {
+                std::env::set_var("APPDATA", files_dir);
+                std::env::set_var("LOCALAPPDATA", files_dir);
+            }
         }
         let _ = DICT_PATH.set(dict);
     }
@@ -147,6 +199,13 @@ pub struct Context {
     /// The field is a password or asks not to be learned from (a private
     /// browser tab); the session learns nothing there if the option is on.
     private_field: bool,
+    /// The field may contribute Alpha feedback (an ordinary text field), as
+    /// the Java side judged from its input type.
+    feedback_field: bool,
+    /// The field's Android input type; 0 when no editor is focused.
+    input_type: i32,
+    /// The consent in effect for this field, read when the field started.
+    feedback: Option<alpha_feedback::Consent>,
 }
 
 impl Default for Context {
@@ -165,6 +224,9 @@ impl Context {
             cloud: Vec::new(),
             listed: Vec::new(),
             private_field: false,
+            feedback_field: false,
+            input_type: 0,
+            feedback: None,
         }
     }
 
@@ -173,6 +235,56 @@ impl Context {
         self.session.private = on && self.session.options.private_fields;
         if on {
             self.cloud.clear();
+        }
+        self.refresh_feedback();
+    }
+
+    /// Whether the new field is an ordinary text field that may send
+    /// feedback; the consent file is read again here.
+    pub fn set_feedback_field(&mut self, on: bool, input_type: i32) {
+        self.feedback_field = on;
+        self.input_type = input_type;
+        self.refresh_feedback();
+    }
+
+    fn refresh_feedback(&mut self) {
+        let consent = alpha_feedback::consent();
+        let status = if consent.is_none() {
+            "同意なし"
+        } else if self.private_field {
+            "対象外(パスワード欄か、学習しないよう求める欄)"
+        } else if !self.feedback_field {
+            "対象外(ふつうの文章以外の入力欄)"
+        } else {
+            "対象"
+        };
+        // A window without an editor (such as this settings screen) also
+        // starts input; keep the last real field's status for the debug menu.
+        if self.input_type != 0 {
+            *FEEDBACK_FIELD.lock().unwrap_or_else(|e| e.into_inner()) =
+                format!("{status} [inputType=0x{:x}]", self.input_type);
+        }
+        self.feedback = consent.filter(|_| self.feedback_field && !self.private_field);
+        self.session.capture_feedback = self.feedback.is_some();
+    }
+
+    /// Queues the conversion just committed, if this field takes part and
+    /// the consent has not been withdrawn since the field started.
+    fn report_feedback(&self, commit: &str) {
+        let Some(consent) = &self.feedback else {
+            return;
+        };
+        if alpha_feedback::consent().as_ref() != Some(consent) {
+            alpha_feedback::note_skip("入力欄を開いた後に同意が変わったため記録しませんでした");
+            return;
+        }
+        match self.session.conversion_feedback(commit) {
+            Some((reading, text, original)) => {
+                alpha_feedback::enqueue(consent.clone(), reading, text, original)
+            }
+            None => alpha_feedback::note_skip(
+                "変換を伴わない確定(ひらがなのまま・予測候補・クラウド候補など)のため記録しませんでした",
+            ),
         }
     }
 
@@ -392,6 +504,9 @@ impl Context {
     /// selected candidate is -1 for predictions.
     pub fn snapshot(&mut self) -> String {
         let commit = self.session.take_commit();
+        if !commit.is_empty() {
+            self.report_feedback(&commit);
+        }
         let undoable =
             !self.private_field && self.session.undoable_commit() == Some(commit.as_str());
         if !self.cloud.is_empty() && (!commit.is_empty() || self.cloud_reading().is_none()) {

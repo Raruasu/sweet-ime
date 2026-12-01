@@ -34,6 +34,7 @@
 #include <wayland-client.h>
 #include <wayland_public.h>
 #include "ext-background-effect-v1-client-protocol.h"
+#include "input-method-unstable-v1-client-protocol.h"
 #include "input-method-unstable-v2-client-protocol.h"
 #define namespace wl_namespace
 #include "wlr-layer-shell-unstable-v1-client-protocol.h"
@@ -59,10 +60,15 @@ FCITX_ADDON_DECLARE_FUNCTION(
 #include <notificationitem_public.h>
 #endif
 
+#ifndef SWEET_HAVE_OVERLAY_MESSAGE
+#include <dlfcn.h>
+#endif
+
 #include <algorithm>
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
@@ -81,6 +87,22 @@ FCITX_DEFINE_LOG_CATEGORY(sweet_ui_log, "sweetui");
 
 using Clock = std::chrono::steady_clock;
 
+// The input method information, such as the mode after a switch. fcitx5
+// 5.1.22 shows it as the overlay message of the input panel instead of aux up.
+std::string overlayMessage(const fcitx::InputPanel &panel) {
+#ifdef SWEET_HAVE_OVERLAY_MESSAGE
+    return panel.overlayMessage().toString();
+#else
+    // Built against older headers, as the release packages are: look the
+    // accessor up in the running fcitx5, so a newer fcitx5 still shows the
+    // message. A const member function takes `this` as its first argument.
+    using Accessor = const fcitx::Text &(*)(const fcitx::InputPanel *);
+    static const auto accessor = reinterpret_cast<Accessor>(
+        dlsym(RTLD_DEFAULT, "_ZNK5fcitx10InputPanel14overlayMessageEv"));
+    return accessor ? accessor(&panel).toString() : std::string();
+#endif
+}
+
 constexpr double FADE_MS = 90.0;
 constexpr double FADE_OUT_MS = 90.0;
 constexpr double SLIDE_MS = 70.0;
@@ -90,6 +112,10 @@ constexpr double SHADOW_PAD = 6.0;
 constexpr double CORNER_RADIUS = 8.0;
 constexpr double HIGHLIGHT_RADIUS = 5.0;
 constexpr double MIN_PANEL_W = 148.0;
+// A panel with only aux up, such as the input mode after a switch, is a small
+// badge around the text, like the mode indicator on Windows.
+constexpr double INDICATOR_PAD_V = 4.0;
+constexpr double INDICATOR_PAD_H = 8.0;
 
 struct RectF {
     double x = 0.0;
@@ -564,7 +590,11 @@ public:
             pango_layout_get_pixel_size(layout, &w, &h);
             cairo_set_source_rgba(cr, theme_.text[0] / 255.0, theme_.text[1] / 255.0,
                                   theme_.text[2] / 255.0, fade);
-            cairo_move_to(cr, cardX + contentPad + padH, headerY);
+            if (indicatorOnly()) {
+                cairo_move_to(cr, cardX + (cardW - w) * 0.5, cardY + (cardH - h) * 0.5);
+            } else {
+                cairo_move_to(cr, cardX + contentPad + padH, headerY);
+            }
             pango_cairo_show_layout(cr, layout);
             headerY += h + 6.0;
         }
@@ -659,6 +689,11 @@ private:
         };
     }
 
+    bool indicatorOnly() const {
+        return snap_.items.empty() && snap_.preedit.empty() && snap_.aux_down.empty() &&
+               !snap_.aux_up.empty();
+    }
+
     void measure() {
         itemRects_.clear();
         cairo_surface_t *tmp = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1, 1);
@@ -741,7 +776,14 @@ private:
 
         double cardW = 0.0;
         double cardH = 0.0;
-        if (prefs_.vertical) {
+        if (indicatorOnly()) {
+            pango_layout_set_font_description(layout, fontDesc);
+            pango_layout_set_text(layout, snap_.aux_up.c_str(), -1);
+            int w = 0, h = 0;
+            pango_layout_get_pixel_size(layout, &w, &h);
+            cardH = h + 2.0 * INDICATOR_PAD_V;
+            cardW = std::max(cardH, w + 2.0 * INDICATOR_PAD_H);
+        } else if (prefs_.vertical) {
             const double innerW = std::max({MIN_PANEL_W, headW, footW, maxItemW});
             double y = SHADOW_PAD + contentPad + headH;
             for (const auto &sz : itemSizes) {
@@ -1031,6 +1073,7 @@ public:
                 wl_proxy_destroy(reinterpret_cast<wl_proxy *>(layerShell_));
             }
         }
+        if (inputPanel_) zwp_input_panel_v1_destroy(inputPanel_);
         if (shm_) wl_shm_destroy(shm_);
         if (compositor_) wl_compositor_destroy(compositor_);
         if (registry_) wl_registry_destroy(registry_);
@@ -1052,6 +1095,10 @@ public:
             imPopupSurface_ = nullptr;
             imPopupOwner_ = nullptr;
         }
+        if (panelSurface_) {
+            zwp_input_panel_surface_v1_destroy(panelSurface_);
+            panelSurface_ = nullptr;
+        }
         if (layerSurface_) {
             zwlr_layer_surface_v1_destroy(layerSurface_);
             layerSurface_ = nullptr;
@@ -1070,7 +1117,7 @@ public:
     }
 
     PresentResult present(SweetPanelRenderer &renderer, const fcitx::Rect &cursor,
-                          zwp_input_method_v2 *rawIm = nullptr) {
+                          zwp_input_method_v2 *rawIm = nullptr, bool inputMethodV1 = false) {
         if (!ready()) return PresentResult::Failed;
         const int w = renderer.width();
         const int h = renderer.height();
@@ -1082,13 +1129,13 @@ public:
         if (rawIm) {
             // Wayland native input-method-v2 popup: the compositor positions the
             // surface directly at the focused text caret (Niri, Hyprland, Sway, ...).
-            if (layerSurface_ || (imPopupSurface_ && imPopupOwner_ != rawIm)) {
+            if (layerSurface_ || panelSurface_ || (imPopupSurface_ && imPopupOwner_ != rawIm)) {
                 hide();
             }
             if (!surface_) {
                 surface_ = wl_compositor_create_surface(compositor_);
                 if (!surface_) return PresentResult::Failed;
-                wl_surface_add_listener(surface_, &kSurfaceListener, this);
+                wl_surface_add_listener(surface_, &kSurfaceListener, &surfaceTag_);
                 imPopupSurface_ = zwp_input_method_v2_get_input_popup_surface(rawIm, surface_);
                 if (!imPopupSurface_) {
                     hide();
@@ -1097,14 +1144,33 @@ public:
                 imPopupOwner_ = rawIm;
                 configured_ = true;
             }
-        } else {
-            if (imPopupSurface_) {
+        } else if (inputMethodV1 && inputPanel_) {
+            // input-method-v1, as KWin uses for its virtual keyboard: an overlay
+            // panel, which the compositor shows next to the text cursor. The
+            // input method does not learn the cursor position in this protocol.
+            if (layerSurface_ || imPopupSurface_) {
                 hide();
             }
             if (!surface_) {
                 surface_ = wl_compositor_create_surface(compositor_);
                 if (!surface_) return PresentResult::Failed;
-                wl_surface_add_listener(surface_, &kSurfaceListener, this);
+                wl_surface_add_listener(surface_, &kSurfaceListener, &surfaceTag_);
+                panelSurface_ = zwp_input_panel_v1_get_input_panel_surface(inputPanel_, surface_);
+                if (!panelSurface_) {
+                    hide();
+                    return PresentResult::Failed;
+                }
+                zwp_input_panel_surface_v1_set_overlay_panel(panelSurface_);
+                configured_ = true;
+            }
+        } else {
+            if (imPopupSurface_ || panelSurface_) {
+                hide();
+            }
+            if (!surface_) {
+                surface_ = wl_compositor_create_surface(compositor_);
+                if (!surface_) return PresentResult::Failed;
+                wl_surface_add_listener(surface_, &kSurfaceListener, &surfaceTag_);
                 layerSurface_ = zwlr_layer_shell_v1_get_layer_surface(
                     layerShell_, surface_, nullptr, ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY, "sweet-ime");
                 if (!layerSurface_) {
@@ -1358,7 +1424,7 @@ private:
     }
 
     static void onSurfaceEnter(void *data, wl_surface *, wl_output *output) {
-        auto *self = static_cast<WaylandPopup *>(data);
+        auto *self = static_cast<SurfaceTag *>(data)->owner;
         if (self->hostingOutput_ != output) {
             self->hostingOutput_ = output;
             if (self->surface_ && self->layerSurface_ && self->configured_) {
@@ -1370,7 +1436,7 @@ private:
     }
 
     static void onSurfaceLeave(void *data, wl_surface *, wl_output *output) {
-        auto *self = static_cast<WaylandPopup *>(data);
+        auto *self = static_cast<SurfaceTag *>(data)->owner;
         if (self->hostingOutput_ == output) {
             self->hostingOutput_ = nullptr;
         }
@@ -1395,6 +1461,9 @@ private:
             self->layerShellVersion_ = std::min(version, 3u);
             self->layerShell_ = static_cast<zwlr_layer_shell_v1 *>(wl_registry_bind(
                 reg, name, &zwlr_layer_shell_v1_interface, self->layerShellVersion_));
+        } else if (std::strcmp(iface, zwp_input_panel_v1_interface.name) == 0 && !self->inputPanel_) {
+            self->inputPanel_ = static_cast<zwp_input_panel_v1 *>(
+                wl_registry_bind(reg, name, &zwp_input_panel_v1_interface, 1));
         } else if (std::strcmp(iface, ext_background_effect_manager_v1_interface.name) == 0) {
             self->bgEffectManager_ = static_cast<ext_background_effect_manager_v1 *>(
                 wl_registry_bind(reg, name, &ext_background_effect_manager_v1_interface, 1));
@@ -1601,6 +1670,17 @@ private:
     wl_surface *surface_ = nullptr;
     zwlr_layer_surface_v1 *layerSurface_ = nullptr;
     zwp_input_popup_surface_v2 *imPopupSurface_ = nullptr;
+    zwp_input_panel_v1 *inputPanel_ = nullptr;
+    // The user data of surface_. Other addons on the same connection, such as
+    // classicui, get pointer and touch events for this surface too, and read
+    // its user data as their own surface wrapper, whose window pointer they
+    // dereference without a check. Leading zeros make that pointer null
+    // wherever the wrapper keeps it, so they ignore the surface.
+    struct SurfaceTag {
+        alignas(std::max_align_t) unsigned char zeros[512] = {};
+        WaylandPopup *owner = nullptr;
+    } surfaceTag_{{}, this};
+    zwp_input_panel_surface_v1 *panelSurface_ = nullptr;
     zwp_input_method_v2 *imPopupOwner_ = nullptr;
     std::array<ShmSlot, 4> slots_{};
     fcitx::Rect lastCursor_{};
@@ -1665,11 +1745,11 @@ public:
                                 ensureTimer();
                             }
                         });
-                    const bool isReady = popup->ready();
                     wlPopups_[name] = std::move(popup);
-                    if (isReady) {
-                        notifyAvailability();
-                    }
+                    // Notify even when the popup is not ready yet: availability
+                    // already changed, and an existing XCB selection must be
+                    // re-evaluated.
+                    notifyAvailability();
                 });
             wlClosed_ = wayland->call<fcitx::IWaylandModule::addConnectionClosedCallback>(
                 [this](const std::string &name, wl_display *) {
@@ -1716,19 +1796,28 @@ public:
     }
 
     bool available() override {
-        bool ok = false;
 #ifdef SWEET_HAVE_WAYLAND
+        bool wayland = false;
         for (const auto &[_, p] : wlPopups_) {
             if (p->ready()) {
-                ok = true;
-                break;
+                return true;
             }
+            wayland = true;
+        }
+        // A Wayland session without wlr-layer-shell, such as GNOME. An X11
+        // popup through XWayland would show at the wrong place for Wayland
+        // apps and under the GNOME Shell search, so let kimpanel (the
+        // KIMPanel extension) or classicui draw instead. Sweet UI otherwise
+        // wins the tie with kimpanel's UIPriority by its name.
+        if (wayland) {
+            return false;
         }
 #endif
 #ifdef SWEET_HAVE_XCB
-        ok = ok || !xcbPopups_.empty();
+        return !xcbPopups_.empty();
+#else
+        return false;
 #endif
-        return ok;
     }
 
     void suspend() override {
@@ -1766,6 +1855,11 @@ public:
         }
         if (!panel.auxDown().empty()) {
             snap.aux_down = panel.auxDown().toString();
+        }
+        // Like classicui, show the overlay message in place of aux up when the
+        // panel is otherwise empty.
+        if (panel.empty()) {
+            snap.aux_up = overlayMessage(panel);
         }
         if (auto cands = panel.candidateList()) {
             const int n = cands->size();
@@ -1926,13 +2020,17 @@ private:
         if (kind == BackendKind::Wayland) {
             if (auto it = wlPopups_.find(name); it != wlPopups_.end()) {
                 zwp_input_method_v2 *rawIm = nullptr;
-                if (auto *ic = activeIC_.get(); ic && ic->frontendName() == "wayland_v2") {
+                bool inputMethodV1 = false;
+                if (auto *ic = activeIC_.get(); ic && ic->frontendName() == "wayland") {
+                    inputMethodV1 = true;
+                } else if (ic && ic->frontendName() == "wayland_v2") {
                     if (auto *waylandim = instance_->addonManager().addon("waylandim", true)) {
                         auto *im = waylandim->call<fcitx::IWaylandIMModule::getInputMethodV2>(ic);
                         rawIm = extractRawInputMethodV2(im);
                     }
                 }
-                const auto res = it->second->present(renderer_, activeCursor_, rawIm);
+                const auto res =
+                    it->second->present(renderer_, activeCursor_, rawIm, inputMethodV1);
                 ok = (res == WaylandPopup::PresentResult::Ok ||
                       res == WaylandPopup::PresentResult::PendingConfigure);
                 completed = (res == WaylandPopup::PresentResult::Ok);

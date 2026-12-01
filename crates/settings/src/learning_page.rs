@@ -35,7 +35,7 @@ impl App {
                     "最近の学習を消す",
                     "うっかり覚えさせた変換を、時間を区切って取り消します。",
                     |ui| {
-                        if ui.button("今日 (24 時間)").clicked() {
+                        if ui.button("直近 24 時間").clicked() {
                             forget_within = Some((24 * 3600, "24 時間"));
                         }
                         if ui.button("直近 1 時間").clicked() {
@@ -59,7 +59,10 @@ impl App {
                 .map(|h| h.forget_recent(std::time::Duration::from_secs(secs)));
             self.reload_history();
             self.status = match r {
-                Some(Ok(n)) => Some((format!("直近 {label}に覚えた {n} 件を消しました。"), true)),
+                Some(Ok(n)) => Some((
+                    format!("直近 {label}に使った学習データを {n} 件消しました。"),
+                    true,
+                )),
                 Some(Err(e)) => Some((format!("消去できませんでした: {e}"), false)),
                 None => None,
             };
@@ -68,6 +71,12 @@ impl App {
         section_header(ui, "学習履歴");
         card_frame(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
+            if self.history.as_ref().is_some_and(|h| h.is_unreadable()) {
+                ui.colored_label(
+                    ui.visuals().error_fg_color,
+                    "学習データを読み込めません。読み込めるまで学習データは書き換えません。",
+                );
+            }
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new(format!("覚えた単語({} 件)", self.learned.len())).size(15.5),
@@ -115,10 +124,12 @@ impl App {
                 })
                 .collect();
             if rows.is_empty() {
-                ui.label(
-                    RichText::new("まだありません。変換で 2 番目以降の候補を選ぶと覚えます。")
-                        .weak(),
-                );
+                let message = if self.learned.is_empty() {
+                    "まだありません。変換で 2 番目以降の候補を選ぶと覚えます。"
+                } else {
+                    "読みや単語に一致する学習履歴はありません。"
+                };
+                ui.label(RichText::new(message).weak());
             }
             let mut forget = None;
             let row_h = 30.0;
@@ -136,7 +147,7 @@ impl App {
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
-                                    ui.add_space(6.0);
+                                    ui.add_space(sweet_ui::metrics::S);
                                     if ui.small_button("削除").clicked() {
                                         forget = Some(i);
                                     }

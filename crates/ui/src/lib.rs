@@ -10,12 +10,61 @@ pub fn app_icon() -> egui::IconData {
         .expect("bundled icon")
 }
 
+/// Shared sizes. Every gap and padding is one of the spacing steps and every
+/// corner one of the radii, so all pages share one rhythm.
+pub mod metrics {
+    /// Spacing steps.
+    pub const XS: f32 = 4.0;
+    pub const S: f32 = 8.0;
+    pub const M: f32 = 12.0;
+    pub const L: f32 = 16.0;
+    pub const XL: f32 = 24.0;
+    /// Items inside a control or a list, such as a chosen segment or row.
+    pub const RADIUS_SMALL: u8 = 4;
+    /// Buttons, text fields, drop-downs and navigation items.
+    pub const RADIUS_CONTROL: u8 = 6;
+    /// Cards, popups and theme tiles.
+    pub const RADIUS_CARD: u8 = 8;
+    /// Badges, fully rounded at their height.
+    pub const RADIUS_PILL: u8 = 10;
+}
+use metrics::{L, M, RADIUS_CARD, RADIUS_CONTROL, RADIUS_PILL, RADIUS_SMALL, S, XS};
+
+/// Margin of `x` on the left and right and `y` on the top and bottom.
+pub fn margin(x: f32, y: f32) -> Margin {
+    Margin::symmetric(x as i8, y as i8)
+}
+
+/// Applies the shared corner radii to `visuals`.
+pub fn apply_shapes(visuals: &mut egui::Visuals) {
+    for w in [
+        &mut visuals.widgets.noninteractive,
+        &mut visuals.widgets.inactive,
+        &mut visuals.widgets.hovered,
+        &mut visuals.widgets.active,
+        &mut visuals.widgets.open,
+    ] {
+        w.corner_radius = CornerRadius::same(RADIUS_CONTROL);
+    }
+    visuals.window_corner_radius = CornerRadius::same(RADIUS_CARD);
+    visuals.menu_corner_radius = CornerRadius::same(RADIUS_CARD);
+    // Round slider knobs, like the switch knobs.
+    visuals.handle_shape = egui::style::HandleShape::Circle;
+}
+
 /// Applies fonts and spacing. Call once from the app constructor.
 pub fn setup(ctx: &egui::Context) {
     install_fonts(ctx);
+    // Room for the extra pass that setting rows request when they first
+    // measure their height, also on the first frame.
+    ctx.options_mut(|o| o.max_passes = std::num::NonZeroUsize::new(3).unwrap());
     ctx.all_styles_mut(|s| {
-        s.spacing.item_spacing = Vec2::new(10.0, 10.0);
-        s.spacing.button_padding = Vec2::new(14.0, 6.0);
+        apply_shapes(&mut s.visuals);
+        s.spacing.item_spacing = Vec2::splat(S);
+        s.spacing.button_padding = Vec2::new(L, 6.0);
+        // Rows start as tall as a button, so labels center beside buttons
+        // added after them.
+        s.spacing.interact_size.y = 32.0;
         s.text_styles
             .insert(egui::TextStyle::Body, egui::FontId::proportional(15.0));
         s.text_styles
@@ -29,16 +78,19 @@ pub fn setup(ctx: &egui::Context) {
 
 fn install_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
-    // One Japanese font for everything (mixing a Latin font gives uneven
-    // baselines), then a fallback.
+    // Keep the Japanese UI fonts first for consistent text metrics.
     let mut loaded = Vec::new();
+    let mut font_files = std::collections::HashMap::new();
     for (name, path, index) in system_fonts() {
-        if let Ok(bytes) = std::fs::read(&path) {
-            let mut data = egui::FontData::from_owned(bytes);
+        let data = font_files
+            .entry(path)
+            .or_insert_with_key(|path| std::fs::read(path).ok().map(egui::FontData::from_owned));
+        if let Some(mut data) = data.clone() {
             data.index = index;
-            // Japanese fonts have a tall ascent; nudge glyphs down so text
-            // is centred in buttons.
-            data.tweak.y_offset_factor = 0.12;
+            if matches!(name.as_str(), "yugothic" | "meiryo" | "hiragino" | "ja") {
+                // Adjust the primary fonts for vertical alignment in buttons.
+                data.tweak.y_offset_factor = 0.25;
+            }
             fonts
                 .font_data
                 .insert(name.clone(), std::sync::Arc::new(data));
@@ -54,26 +106,62 @@ fn install_fonts(ctx: &egui::Context) {
     ctx.set_fonts(fonts);
 }
 
-/// Japanese UI fonts to try, as (name, file, face index).
+/// UI fonts in fallback order, as (name, file, face index).
 #[cfg(windows)]
 fn system_fonts() -> Vec<(String, String, u32)> {
-    vec![
-        ("yugothic".into(), r"C:\Windows\Fonts\YuGothM.ttc".into(), 0),
-        ("meiryo".into(), r"C:\Windows\Fonts\meiryo.ttc".into(), 0),
+    let directory = std::env::var_os("WINDIR")
+        .map_or_else(
+            || std::path::PathBuf::from(r"C:\Windows"),
+            std::path::PathBuf::from,
+        )
+        .join("Fonts");
+    [
+        ("yugothic", "YuGothM.ttc"),
+        ("meiryo", "meiryo.ttc"),
+        ("yahei", "msyh.ttc"),
+        ("jhenghei", "msjh.ttc"),
+        ("malgun", "malgun.ttf"),
+        ("emoji", "seguiemj.ttf"),
+        ("segoe", "segoeui.ttf"),
+        ("nirmala", "Nirmala.ttc"),
+        ("leelawadee", "LeelawUI.ttf"),
+        ("ebrima", "ebrima.ttf"),
+        ("segoe_symbol", "seguisym.ttf"),
     ]
+    .into_iter()
+    .map(|(name, file)| {
+        (
+            name.into(),
+            directory.join(file).to_string_lossy().into_owned(),
+            0,
+        )
+    })
+    .collect()
 }
 
 #[cfg(target_os = "macos")]
 fn system_fonts() -> Vec<(String, String, u32)> {
-    vec![(
-        "hiragino".into(),
-        "/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc".into(),
-        0,
-    )]
+    [
+        ("hiragino", "ヒラギノ角ゴシック W3.ttc"),
+        ("pingfang", "PingFang.ttc"),
+        ("songti", "Supplemental/Songti.ttc"),
+        ("korean", "AppleSDGothicNeo.ttc"),
+        ("emoji", "Apple Color Emoji.ttc"),
+        ("arial", "Supplemental/Arial.ttf"),
+        ("arabic", "GeezaPro.ttc"),
+        ("hebrew", "Supplemental/ArialHB.ttc"),
+        ("devanagari", "Supplemental/Devanagari Sangam MN.ttc"),
+        ("bangla", "Supplemental/Bangla Sangam MN.ttc"),
+        ("thai", "Thonburi.ttc"),
+        ("khmer", "Supplemental/Khmer Sangam MN.ttf"),
+        ("ethiopic", "Supplemental/Kefa.ttc"),
+    ]
+    .into_iter()
+    .map(|(name, file)| (name.into(), format!("/System/Library/Fonts/{file}"), 0))
+    .collect()
 }
 
-/// Japanese UI fonts to try, as (name, file, face index): the best match
-/// fontconfig has that covers Japanese.
+/// Use fontconfig's ordered fallback chain, prioritizing its Japanese match.
 #[cfg(not(any(windows, target_os = "macos")))]
 fn system_fonts() -> Vec<(String, String, u32)> {
     let out = std::process::Command::new("fc-match")
@@ -84,22 +172,63 @@ fn system_fonts() -> Vec<(String, String, u32)> {
             "sans-serif:lang=ja",
         ])
         .output();
-    let Ok(out) = out else { return Vec::new() };
-    String::from_utf8_lossy(&out.stdout)
+    match out {
+        Ok(out) if out.status.success() => fontconfig_fonts(&String::from_utf8_lossy(&out.stdout)),
+        _ => Vec::new(),
+    }
+}
+
+#[cfg(any(test, not(any(windows, target_os = "macos"))))]
+fn fontconfig_fonts(output: &str) -> Vec<(String, String, u32)> {
+    let mut seen = std::collections::HashSet::new();
+    let mut has_japanese_match = false;
+    let mut fonts: Vec<_> = output
         .lines()
-        .filter_map(|line| {
+        .enumerate()
+        .filter_map(|(i, line)| {
             let mut f = line.split('\t');
             let (file, index, langs) = (f.next()?, f.next()?, f.next()?);
-            let outline = [".ttf", ".otf", ".ttc"]
+            let supported = [".ttf", ".otf", ".ttc", ".otc"]
                 .iter()
                 .any(|ext| file.to_ascii_lowercase().ends_with(ext));
-            let japanese = langs.split('|').any(|l| l == "ja");
             // The upper bits select a named instance of a variable font.
             let index = index.trim().parse::<u32>().ok()? & 0xffff;
-            (outline && japanese).then(|| ("ja".to_string(), file.to_string(), index))
+            if !supported || !seen.insert((file, index)) {
+                return None;
+            }
+            let name = if !has_japanese_match && langs.split('|').any(|lang| lang == "ja") {
+                has_japanese_match = true;
+                "ja".into()
+            } else {
+                format!("fontconfig-{i}")
+            };
+            Some((name, file.to_owned(), index))
         })
-        .take(1)
-        .collect()
+        .collect();
+    if let Some(index) = fonts.iter().position(|(name, _, _)| name == "ja") {
+        let primary = fonts.remove(index);
+        fonts.insert(0, primary);
+    }
+    fonts
+}
+
+/// The style's animation time for the widget `id`, or zero when the widget
+/// was not drawn in the previous frame. Automatic ids repeat across pages,
+/// so without this a widget on a newly opened page would animate from the
+/// state of another page's widget.
+fn animation_time(ui: &egui::Ui, id: egui::Id) -> f32 {
+    let frame = ui.ctx().cumulative_frame_nr();
+    let key = id.with("sweet_ui_drawn");
+    let last: Option<u64> = ui.ctx().data_mut(|d| {
+        let last = d.get_temp(key);
+        d.insert_temp(key, frame);
+        last
+    });
+    if last.is_some_and(|last| last + 1 >= frame) {
+        ui.style().animation_time
+    } else {
+        0.0
+    }
 }
 
 /// A Windows 11 style on/off switch.
@@ -110,7 +239,8 @@ pub fn toggle(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
         *on = !*on;
         response.mark_changed();
     }
-    let t = ui.ctx().animate_bool_responsive(response.id, *on);
+    let time = animation_time(ui, response.id);
+    let t = ui.ctx().animate_bool_with_time(response.id, *on, time);
     let accent = ui.visuals().selection.bg_fill;
     let off_stroke = ui.visuals().widgets.inactive.fg_stroke.color;
     let radius = rect.height() / 2.0;
@@ -136,6 +266,169 @@ pub fn toggle(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
     response
 }
 
+/// The fill of a chosen item on `surface`: a tint of the accent color that
+/// keeps the normal text color readable.
+fn chosen_fill(visuals: &egui::Visuals, surface: Color32) -> Color32 {
+    let tint = if visuals.dark_mode { 0.38 } else { 0.28 };
+    surface.lerp_to_gamma(visuals.selection.bg_fill, tint)
+}
+
+/// The fill of a hovered item on `surface`.
+fn hover_fill(visuals: &egui::Visuals, surface: Color32) -> Color32 {
+    surface.lerp_to_gamma(visuals.text_color(), 0.08)
+}
+
+/// A drop-down list in the app's style: a rounded list with roomy rows and
+/// the chosen row tinted with the accent color. Configure it further like
+/// any [`egui::ComboBox`] and fill it with `selectable_label` or
+/// `selectable_value`.
+pub fn dropdown(
+    ui: &egui::Ui,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    selected_text: impl Into<egui::WidgetText>,
+) -> egui::ComboBox<'static> {
+    // The popup lives in its own layer with the context's style, so carry the
+    // page's colors over to it.
+    let base: egui::Style = (**ui.style()).clone();
+    egui::ComboBox::from_id_salt(id_salt)
+        .selected_text(selected_text.into())
+        .popup_style(egui::style::StyleModifier::from(
+            move |s: &mut egui::Style| {
+                *s = base.clone();
+                let surface = s.visuals.window_fill;
+                let chosen = chosen_fill(&s.visuals, surface);
+                let hover = hover_fill(&s.visuals, surface);
+                let text = s.visuals.text_color();
+                s.visuals.selection.bg_fill = chosen;
+                s.visuals.selection.stroke = Stroke::new(1.0, text);
+                s.visuals.popup_shadow = egui::Shadow {
+                    offset: [0, 4],
+                    blur: 16,
+                    spread: 0,
+                    color: Color32::from_black_alpha(60),
+                };
+                s.spacing.menu_margin = Margin::same(XS as i8);
+                s.spacing.item_spacing.y = XS;
+                s.spacing.button_padding = Vec2::new(M, 6.0);
+                for w in [
+                    &mut s.visuals.widgets.inactive,
+                    &mut s.visuals.widgets.hovered,
+                    &mut s.visuals.widgets.active,
+                    &mut s.visuals.widgets.open,
+                ] {
+                    w.corner_radius = CornerRadius::same(RADIUS_SMALL);
+                    w.expansion = 0.0;
+                    w.bg_stroke = Stroke::NONE;
+                }
+                s.visuals.widgets.hovered.weak_bg_fill = hover;
+                s.visuals.widgets.hovered.bg_fill = hover;
+            },
+        ))
+}
+
+/// A Windows 11 style segmented control for one of a few `options`. The
+/// chosen segment is tinted with the accent color and marked with a short
+/// accent bar; it slides to a newly chosen segment over the style's
+/// animation time. The response is marked changed when the user picks
+/// another option.
+pub fn segmented<T: PartialEq + Copy>(
+    ui: &mut egui::Ui,
+    value: &mut T,
+    options: &[(T, &str)],
+) -> egui::Response {
+    const PAD_X: f32 = L;
+    const HEIGHT: f32 = 34.0;
+    // The inset makes the chosen segment's corners RADIUS_SMALL.
+    const INSET: f32 = (RADIUS_CONTROL - RADIUS_SMALL) as f32;
+    const GAP: f32 = 2.0;
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let galleys: Vec<_> = options
+        .iter()
+        .map(|(_, label)| {
+            ui.painter()
+                .layout_no_wrap((*label).to_owned(), font.clone(), Color32::PLACEHOLDER)
+        })
+        .collect();
+    let widths: Vec<f32> = galleys.iter().map(|g| g.size().x + 2.0 * PAD_X).collect();
+    let gaps = GAP * options.len().saturating_sub(1) as f32;
+    let total = Vec2::new(widths.iter().sum::<f32>() + gaps + 2.0 * INSET, HEIGHT);
+    let (rect, mut response) = ui.allocate_exact_size(total, egui::Sense::hover());
+    let visuals = ui.visuals().clone();
+    let track = visuals.widgets.inactive.weak_bg_fill;
+    let radius = RADIUS_CONTROL as f32;
+    let inner_radius = RADIUS_SMALL as f32;
+    let painter = ui.painter().clone();
+    painter.rect(
+        rect,
+        radius,
+        track,
+        visuals.widgets.inactive.bg_stroke,
+        egui::StrokeKind::Inside,
+    );
+
+    let mut segments = Vec::with_capacity(options.len());
+    let mut x = rect.left() + INSET;
+    for width in &widths {
+        segments.push(egui::Rect::from_min_size(
+            egui::pos2(x, rect.top() + INSET),
+            Vec2::new(*width, HEIGHT - 2.0 * INSET),
+        ));
+        x += width + GAP;
+    }
+    let mut hovered = None;
+    for (i, ((option, _), segment)) in options.iter().zip(&segments).enumerate() {
+        let r = ui.interact(*segment, response.id.with(i), egui::Sense::click());
+        if r.clicked() && *value != *option {
+            *value = *option;
+            response.mark_changed();
+        }
+        if r.hovered() {
+            hovered = Some(i);
+        }
+    }
+    let chosen = options.iter().position(|(option, _)| *option == *value);
+
+    if let Some(i) = hovered.filter(|i| Some(*i) != chosen) {
+        painter.rect_filled(segments[i], inner_radius, hover_fill(&visuals, track));
+    }
+    if let Some(i) = chosen {
+        let time = animation_time(ui, response.id);
+        let ctx = ui.ctx();
+        let left = ctx.animate_value_with_time(response.id.with("left"), segments[i].left(), time);
+        let right =
+            ctx.animate_value_with_time(response.id.with("right"), segments[i].right(), time);
+        let thumb = egui::Rect::from_x_y_ranges(left..=right, segments[i].y_range());
+        painter.rect_filled(thumb, inner_radius, chosen_fill(&visuals, track));
+        let bar = egui::Rect::from_center_size(
+            egui::pos2(thumb.center().x, thumb.bottom() - 3.0),
+            Vec2::new(14.0, 3.0),
+        );
+        painter.rect_filled(bar, 1.5, visuals.selection.bg_fill);
+    }
+    for (i, (galley, segment)) in galleys.into_iter().zip(&segments).enumerate() {
+        let ink = if Some(i) == chosen {
+            visuals.strong_text_color()
+        } else {
+            visuals.text_color()
+        };
+        // Center the text in the space above the accent bar.
+        let pos = segment.center() - galley.size() / 2.0 - Vec2::new(0.0, 1.5);
+        painter.galley(pos, galley, ink);
+    }
+    response
+}
+
+/// A small label such as a status, in `ink` on `fill`.
+pub fn badge(ui: &mut egui::Ui, text: &str, fill: Color32, ink: Color32) {
+    Frame::new()
+        .fill(fill)
+        .corner_radius(CornerRadius::same(RADIUS_PILL))
+        .inner_margin(margin(S, 2.0))
+        .show(ui, |ui| {
+            ui.label(RichText::new(text).size(11.5).strong().color(ink));
+        });
+}
+
 /// Black or white, whichever contrasts more with `background`.
 pub fn contrasting_ink(background: Color32) -> Color32 {
     // At this relative luminance black and white have equal contrast ratios.
@@ -159,7 +452,7 @@ pub fn card(ui: &mut egui::Ui, title: &str, desc: &str, control: impl FnOnce(&mu
 
 /// A subtle section heading placed above a group of related settings.
 pub fn section_header(ui: &mut egui::Ui, text: &str) {
-    ui.add_space(6.0);
+    ui.add_space(S);
     ui.label(RichText::new(text).size(13.5).strong().weak());
 }
 
@@ -170,8 +463,8 @@ pub fn card_group(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui)) {
     Frame::new()
         .fill(v.faint_bg_color)
         .stroke(Stroke::new(1.0, v.widgets.noninteractive.bg_stroke.color))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::symmetric(18, 4))
+        .corner_radius(CornerRadius::same(RADIUS_CARD))
+        .inner_margin(margin(L, XS))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 0.0;
@@ -199,11 +492,9 @@ pub fn setting_row_custom(
     left: impl FnOnce(&mut egui::Ui),
     control: impl FnOnce(&mut egui::Ui),
 ) {
-    Frame::new()
-        .inner_margin(Margin::symmetric(0, 12))
-        .show(ui, |ui| {
-            balanced_row(ui, id_salt, 44.0, left, control);
-        });
+    Frame::new().inner_margin(margin(0.0, M)).show(ui, |ui| {
+        balanced_row(ui, id_salt, 44.0, left, control);
+    });
 }
 
 /// A subtle horizontal hairline between two [`setting_row`] items in a [`card_group`].
@@ -271,7 +562,7 @@ fn balanced_row(
                     ctrl_content_h = control_rect.height();
                 },
             );
-            ui.add_space(12.0);
+            ui.add_space(M);
             let text_width = ui.available_width().max(0.0);
             ui.allocate_ui_with_layout(
                 Vec2::new(text_width, 0.0),
@@ -300,6 +591,10 @@ fn balanced_row(
         || (ctrl_content_h - cached_ctrl_h).abs() > 0.5
     {
         ui.data_mut(|d| d.insert_temp(row_id, (actual_row_h, left_content_h, ctrl_content_h)));
+        // Lay the frame out again with the measured heights before showing
+        // it, so a newly opened page does not jump. egui may decline a
+        // second pass; the repaint then corrects the next frame.
+        ui.ctx().request_discard("setting row height changed");
         ui.ctx().request_repaint();
     }
     (text_rect, control_rect, outer.response.rect)
@@ -317,23 +612,21 @@ fn setting_row_inner(
         egui::Rect::NOTHING,
         egui::Rect::NOTHING,
     );
-    Frame::new()
-        .inner_margin(Margin::symmetric(0, 12))
-        .show(ui, |ui| {
-            rects = balanced_row(
-                ui,
-                ("setting_row", title),
-                est,
-                |ui| {
-                    ui.spacing_mut().item_spacing.y = 3.0;
-                    ui.label(RichText::new(title).size(15.5));
-                    if !desc.is_empty() {
-                        ui.label(RichText::new(desc).small().weak());
-                    }
-                },
-                control,
-            );
-        });
+    Frame::new().inner_margin(margin(0.0, M)).show(ui, |ui| {
+        rects = balanced_row(
+            ui,
+            ("setting_row", title),
+            est,
+            |ui| {
+                ui.spacing_mut().item_spacing.y = XS;
+                ui.label(RichText::new(title).size(15.5));
+                if !desc.is_empty() {
+                    ui.label(RichText::new(desc).small().weak());
+                }
+            },
+            control,
+        );
+    });
     rects
 }
 
@@ -351,7 +644,7 @@ fn card_inner(
             ("card", title),
             est,
             |ui| {
-                ui.spacing_mut().item_spacing.y = 3.0;
+                ui.spacing_mut().item_spacing.y = XS;
                 ui.label(RichText::new(title).size(15.5));
                 if !desc.is_empty() {
                     ui.label(RichText::new(desc).small().weak());
@@ -369,8 +662,8 @@ pub fn card_frame(ui: &egui::Ui) -> Frame {
     Frame::new()
         .fill(v.faint_bg_color)
         .stroke(Stroke::new(1.0, v.widgets.noninteractive.bg_stroke.color))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::symmetric(18, 14))
+        .corner_radius(CornerRadius::same(RADIUS_CARD))
+        .inner_margin(margin(L, L))
 }
 
 /// A page title.
@@ -380,8 +673,30 @@ pub fn title(ui: &mut egui::Ui, text: &str) {
 
 /// A compact accent-filled button matching the active theme's accent color.
 pub fn accent_button(ui: &egui::Ui, text: &str) -> egui::Button<'static> {
-    let accent = ui.visuals().selection.bg_fill;
-    egui::Button::new(RichText::new(text.to_owned()).color(contrasting_ink(accent))).fill(accent)
+    let fill = accent_button_fill(ui.visuals().selection.bg_fill);
+    egui::Button::new(RichText::new(text.to_owned()).color(Color32::WHITE)).fill(fill)
+}
+
+/// `accent`, darkened until white text on it is readable.
+pub fn accent_button_fill(accent: Color32) -> Color32 {
+    // White text needs at least 4.5:1 contrast. Find the lightest shade
+    // along the accent-to-black ramp that meets it after sRGB rounding.
+    const MAX_LUMINANCE: f32 = 1.05 / 4.5 - 0.05;
+    if relative_luminance(accent) <= MAX_LUMINANCE {
+        return accent;
+    }
+    let mut lower = 0;
+    let mut upper = 255;
+    while upper - lower > 1 {
+        let middle = (lower + upper) / 2;
+        let shade = Color32::BLACK.lerp_to_gamma(accent, middle as f32 / 255.0);
+        if relative_luminance(shade) <= MAX_LUMINANCE {
+            lower = middle;
+        } else {
+            upper = middle;
+        }
+    }
+    Color32::BLACK.lerp_to_gamma(accent, lower as f32 / 255.0)
 }
 
 /// A primary (accent-filled) button matching the active theme's accent color.
@@ -391,7 +706,81 @@ pub fn primary_button(ui: &egui::Ui, text: &str) -> egui::Button<'static> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn fontconfig_keeps_multilingual_fallbacks_after_japanese() {
+        let fonts = super::fontconfig_fonts(concat!(
+            "/fonts/Arabic.ttf\t0\tar\n",
+            "/fonts/CJK.ttc\t65538\ten|ja\n",
+            "/fonts/CJK.ttc\t2\tja\n",
+            "/fonts/CJK.ttc\t3\tko\n",
+            "/fonts/Emoji.ttf\t0\t\n",
+            "/fonts/Bitmap.pcf\t0\tth\n",
+        ));
+        assert_eq!(
+            fonts
+                .iter()
+                .map(|(_, path, index)| (path.as_str(), *index))
+                .collect::<Vec<_>>(),
+            [
+                ("/fonts/CJK.ttc", 2),
+                ("/fonts/Arabic.ttf", 0),
+                ("/fonts/CJK.ttc", 3),
+                ("/fonts/Emoji.ttf", 0),
+            ],
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn settings_fonts_cover_multilingual_dictionary_entries() {
+        let ctx = egui::Context::default();
+        super::install_fonts(&ctx);
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            ui.ctx().fonts_mut(|fonts| {
+                let font = egui::FontId::proportional(15.0);
+                for sample in [
+                    "闲鱼",
+                    "臺灣",
+                    "한글",
+                    "😀",
+                    "Tiếng Việt",
+                    "Ελληνικά",
+                    "Кириллица",
+                    "العربية",
+                    "עברית",
+                    "हिन्दी",
+                    "বাংলা",
+                    "ไทย",
+                    "ភាសាខ្មែរ",
+                    "አማርኛ",
+                ] {
+                    assert!(
+                        fonts.has_glyphs(&font, sample),
+                        "Missing glyphs for {sample}"
+                    );
+                }
+            });
+        });
+        output.textures_delta.clear();
+    }
+
     use super::*;
+
+    #[test]
+    fn accent_buttons_keep_white_text_readable() {
+        let dark_blue = Color32::from_rgb(26, 70, 140);
+        assert_eq!(accent_button_fill(dark_blue), dark_blue);
+        for accent in [
+            Color32::from_rgb(255, 117, 198),
+            Color32::YELLOW,
+            Color32::WHITE,
+        ] {
+            let fill = accent_button_fill(accent);
+            assert!(1.05 / (relative_luminance(fill) + 0.05) >= 4.5);
+            assert_ne!(fill, Color32::BLACK);
+            assert_ne!(fill, accent);
+        }
+    }
 
     #[test]
     fn card_text_does_not_overlap_wide_control() {

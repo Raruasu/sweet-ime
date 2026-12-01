@@ -8,6 +8,7 @@ pub mod kernels;
 pub mod model;
 pub mod tokenizer;
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::io;
 use std::path::Path;
@@ -39,27 +40,40 @@ pub struct Zenz {
     prefix_cache: Mutex<Option<PrefixCache>>,
 }
 
-fn normalize(s: &str) -> String {
-    s.replace(' ', "\u{3000}").replace(['\n', '\r'], "")
+fn normalize(s: &str) -> Cow<'_, str> {
+    if s.contains([' ', '\n', '\r']) {
+        Cow::Owned(s.replace(' ', "\u{3000}").replace(['\n', '\r'], ""))
+    } else {
+        Cow::Borrowed(s)
+    }
 }
 
 impl Zenz {
     /// Loads either a packed `.swz` file or a Hugging Face model directory.
     pub fn load(path: impl AsRef<Path>) -> io::Result<Self> {
+        Self::load_with_cache(path, None)
+    }
+
+    /// Like [`Zenz::load`], but maps the quantized weights of a packed `.swz`
+    /// model from a cache file in `cache`, so processes share one copy.
+    pub fn load_cached(path: impl AsRef<Path>, cache: impl AsRef<Path>) -> io::Result<Self> {
+        Self::load_with_cache(path, Some(cache.as_ref()))
+    }
+
+    fn load_with_cache(path: impl AsRef<Path>, cache: Option<&Path>) -> io::Result<Self> {
         let path = path.as_ref();
-        if path.is_file() {
-            let (model, vocab, merges) = Model::load_packed(path)?;
-            return Ok(Self {
-                tokenizer: Tokenizer::from_strings(&vocab, &merges)?,
-                model,
-                add_bos: false,
-                prefix_cache: Mutex::new(None),
-            });
-        }
-        let dir = path;
+        let (model, vocab, merges) = if path.is_file() {
+            Model::load_packed(path, cache)?
+        } else {
+            (
+                Model::load(path)?,
+                std::fs::read_to_string(path.join("vocab.json"))?,
+                std::fs::read_to_string(path.join("merges.txt"))?,
+            )
+        };
         Ok(Self {
-            tokenizer: Tokenizer::load(dir)?,
-            model: Model::load(dir)?,
+            tokenizer: Tokenizer::from_strings_with_limit(&vocab, &merges, model.cfg.vocab_size)?,
+            model,
             add_bos: false,
             prefix_cache: Mutex::new(None),
         })
@@ -83,11 +97,11 @@ impl Zenz {
         let mut p = String::with_capacity(reading.len() + left_context.len().min(MAX_CONTEXT_CHARS * 3) + 12);
         if !left_context.is_empty() {
             let ctx = normalize(left_context);
-            let n = ctx.chars().count();
             let start = ctx
                 .char_indices()
-                .nth(n.saturating_sub(MAX_CONTEXT_CHARS))
-                .map_or(ctx.len(), |(i, _)| i);
+                .rev()
+                .nth(MAX_CONTEXT_CHARS - 1)
+                .map_or(0, |(i, _)| i);
             let tail = &ctx[start..];
             if !tail.is_empty() {
                 p.push(CONTEXT_TAG);
@@ -108,21 +122,58 @@ impl Zenz {
     }
 
     pub fn encode_prompt(&self, prompt: &str) -> Vec<u32> {
-        let mut ids = Vec::new();
+        let mut ids = self.tokenizer.encode(prompt);
         if self.add_bos {
-            ids.push(self.tokenizer.bos);
+            ids.insert(0, self.tokenizer.bos);
         }
-        ids.extend(self.tokenizer.encode(prompt));
         ids
     }
 
     /// Greedy decoding until EOS, reusing the prompt prefix KV cache when
     /// available so uncertain sentences can generate a fallback candidate fast.
     pub fn generate(&self, prompt: &str, max_tokens: usize) -> String {
+        self.generate_with_draft(prompt, max_tokens, "")
+    }
+
+    /// Greedy decoding that checks `draft` (usually the best lattice
+    /// candidate) in batches. Whenever the next greedy token starts the rest
+    /// of the draft, one pass scores the following draft tokens and keeps
+    /// those the model would have picked anyway, so the output stays the
+    /// greedy output while the tokens shared with the draft cost one pass.
+    pub fn generate_with_draft(&self, prompt: &str, max_tokens: usize, draft: &str) -> String {
+        if max_tokens == 0 {
+            return String::new();
+        }
         let ids = self.encode_prompt(prompt);
         if ids.is_empty() {
             return String::new();
         }
+        // EOS is decided from the preceding token's logits. It never needs
+        // its own forward row because decoding stops as soon as it wins.
+        let draft_ids = if draft.is_empty() {
+            Vec::new()
+        } else {
+            self.tokenizer.encode(&normalize(draft))
+        };
+        // Keep all decode steps on the same pool as the matrix kernels.
+        self.decode_with_draft_tokens(&ids, max_tokens, &draft_ids)
+    }
+
+    fn decode_with_draft_tokens(
+        &self,
+        ids: &[u32],
+        max_tokens: usize,
+        draft_ids: &[u32],
+    ) -> String {
+        let cancel = sweet_engine::cancel::current();
+        let out = kernels::pool().install(|| {
+            model::in_pool_with(cancel, || self.generate_tokens(ids, max_tokens, draft_ids))
+        });
+        self.tokenizer.decode(&out)
+    }
+
+    fn generate_tokens(&self, ids: &[u32], max_tokens: usize, draft_ids: &[u32]) -> Vec<u32> {
+        let eos = self.tokenizer.eos;
         let cached = self
             .prefix_cache
             .lock()
@@ -145,25 +196,72 @@ impl Zenz {
             }
             None => (self.model.new_cache(), 0),
         };
-        let mut logits = self.model.forward(&ids[reuse..], &mut cache, false);
+        let v = self.model.cfg.vocab_size;
+        let greedy = |logits: &[f32]| model::argmax(logits) as u32;
+        let mut next = self.model.forward_with(&ids[reuse..], &mut cache, false, greedy);
         let prompt_cache_len = ids.len().saturating_sub(1);
         let mut out = Vec::new();
-        for _ in 0..max_tokens {
-            let next = model::argmax(&logits) as u32;
-            if next == self.tokenizer.eos {
+        // Position in `draft_ids` that the output is expected to continue with.
+        let mut at = 0;
+        let cancelled = sweet_engine::cancel::is_cancelled;
+        while out.len() < max_tokens {
+            if next == eos || cancelled() {
                 break;
             }
-            out.push(next);
-            logits = self.model.forward(&[next], &mut cache, false);
+            if max_tokens - out.len() == 1 {
+                out.push(next);
+                break;
+            }
+            if draft_ids.get(at) != Some(&next) {
+                out.push(next);
+                // Resynchronize after a replaced word: the draft usually
+                // continues after the next occurrence of this token.
+                if let Some(i) = draft_ids[at.min(draft_ids.len())..]
+                    .iter()
+                    .position(|&t| t == next)
+                {
+                    at += i + 1;
+                }
+                next = self.model.forward_with(&[next], &mut cache, false, greedy);
+                continue;
+            }
+            let spec = &draft_ids[at..draft_ids.len().min(at + max_tokens - out.len())];
+            let base = cache.len;
+            let (kept, continuation) =
+                self.model.forward_with(spec, &mut cache, true, |rows| {
+                    // The first token was already selected by the previous pass.
+                    for (i, &token) in spec.iter().enumerate().skip(1) {
+                        let predicted = greedy(&rows[(i - 1) * v..i * v]);
+                        if predicted != token {
+                            return (i, predicted);
+                        }
+                    }
+                    let n = spec.len();
+                    let continuation = if spec[n - 1] == eos || out.len() + n == max_tokens {
+                        eos
+                    } else {
+                        greedy(&rows[(n - 1) * v..n * v])
+                    };
+                    (n, continuation)
+                });
+            let done = spec[..kept].contains(&eos);
+            out.extend(spec[..kept].iter().copied().filter(|&t| t != eos));
+            cache.truncate(base + kept);
+            next = continuation;
+            at += kept;
+            if done {
+                break;
+            }
         }
-        if prompt_cache_len > 0 && cache.len >= prompt_cache_len {
+        // A cancelled pass leaves the cache incomplete.
+        if prompt_cache_len > 0 && cache.len >= prompt_cache_len && !cancelled() {
             cache.truncate(prompt_cache_len);
             *self.prefix_cache.lock().unwrap_or_else(|e| e.into_inner()) = Some(PrefixCache {
                 tokens: ids[..prompt_cache_len].to_vec(),
                 kv: cache,
             });
         }
-        self.tokenizer.decode(&out)
+        out
     }
 
     /// Log-probability of each candidate (plus the end-of-sequence token)
@@ -174,9 +272,13 @@ impl Zenz {
     }
 
     fn score_candidates(&self, prompt: &str, candidates: &[String], relative: bool) -> Vec<f32> {
-        let mut ids = self.encode_prompt(prompt);
+        let ids = self.encode_prompt(prompt);
+        let toks: Vec<_> = candidates.iter().map(|c| self.tokenizer.encode(&normalize(c))).collect();
+        self.score_tokens(ids, &toks, relative)
+    }
+
+    fn score_tokens(&self, mut ids: Vec<u32>, toks: &[Vec<u32>], relative: bool) -> Vec<f32> {
         let prompt_len = ids.len();
-        let toks: Vec<Vec<u32>> = candidates.iter().map(|c| self.tokenizer.encode(&normalize(c))).collect();
         // Shared prefix tokens contribute the same log-probability to every
         // candidate. Keep them in the prompt and skip their vocabulary projections.
         let mut shared = 0;
@@ -230,7 +332,7 @@ impl Zenz {
         let mut parents: Vec<Option<usize>> = (0..tail_p).map(|i| i.checked_sub(1)).collect();
         let mut children: std::collections::HashMap<(Option<usize>, u32), usize> = Default::default();
         let mut ends: Vec<Option<usize>> = Vec::with_capacity(toks.len());
-        for t in &toks {
+        for t in toks {
             let mut cur: Option<usize> = tail_p.checked_sub(1);
             for &tok in &t[shared..] {
                 let next = *children.entry((cur, tok)).or_insert_with(|| {
@@ -283,7 +385,7 @@ impl Zenz {
                     .collect()
             },
         );
-        if cache.len > 0 {
+        if cache.len > 0 && !sweet_engine::cancel::is_cancelled() {
             let cached_len = cache.len.min(ids.len());
             *self.prefix_cache.lock().unwrap_or_else(|e| e.into_inner()) = Some(PrefixCache {
                 tokens: ids[..cached_len].to_vec(),
@@ -305,19 +407,39 @@ pub struct ZenzReranker {
     /// Weight of the lattice cost (in nats, cost / 500) relative to the
     /// model log-probability.
     pub mix: f32,
+    /// Shortest reading (in characters) for which the model generates its
+    /// own conversion.
+    pub generate_min_chars: usize,
+    /// How much higher (in nats) the model must score its own conversion
+    /// than the best lattice candidate to use it.
+    pub generate_margin: f32,
+    /// The least the model must prefer its own conversion when dictionary
+    /// words spell it, on top of the lattice cost difference.
+    pub generate_spelled_margin: f32,
+    /// Longest reading (in characters) for which the model generates.
+    pub generate_max_chars: usize,
 }
-
-/// Shortest reading (in characters) for which [`ZenzReranker`] generates its
-/// own conversion.
-const GENERATE_MIN_CHARS: usize = 14;
 
 impl ZenzReranker {
     pub fn new(zenz: Zenz) -> Self {
+        // Small benefits from more lattice weight. Xsmall needs stronger
+        // evidence before its own generation replaces a ranked candidate.
+        let cfg = &zenz.model.cfg;
+        let (mix, generate_margin, generate_spelled_margin) =
+            match (cfg.n_layer, cfg.n_embd, cfg.vocab_size) {
+                (12, 768, 6000) => (0.55, 2.2, 1.5),
+                (6, 512, 6000) => (0.40, 3.0, 2.0),
+                _ => (0.40, 2.2, 1.5),
+            };
         Self {
             zenz,
             n: 8,
             n_without_context: 10,
-            mix: 0.40,
+            mix,
+            generate_min_chars: 10,
+            generate_margin,
+            generate_spelled_margin,
+            generate_max_chars: 120,
         }
     }
 }
@@ -364,20 +486,24 @@ impl sweet_engine::Reranker for ZenzReranker {
     fn choose(&self, reading: &str, left_context: &str, cands: &[sweet_engine::Conversion]) -> Option<usize> {
         // Preserve dictionary spellings such as IME and UdonSharp when the model
         // prefers spelling them phonetically. Still rerank the surrounding text.
-        let coverage: Vec<usize> = cands.iter().map(|c| {
-            c.segments.iter().flat_map(|s| &s.words)
+        let coverage = |c: &sweet_engine::Conversion| -> usize {
+            c.segments
+                .iter()
+                .flat_map(|s| &s.words)
                 .filter(|w| is_protected_word(w))
                 .map(|w| w.reading.len())
                 .sum()
-        }).collect();
+        };
         // Keep the lattice best's coverage without forcing spellings from other
         // candidates (しょっぴんぐ -> しょっPNG).
-        let lattice_coverage = *coverage.first()?;
-        let mut eligible: Vec<usize> = (0..cands.len()).filter(|&i| coverage[i] >= lattice_coverage).collect();
+        let first = cands.first()?;
+        let lattice_coverage = coverage(first);
+        let mut eligible: Vec<usize> = (0..cands.len())
+            .filter(|&i| lattice_coverage == 0 || i == 0 || coverage(&cands[i]) >= lattice_coverage)
+            .collect();
         // Distant lattice paths are usually poor homophones. Left context
         // gives the model more evidence, so keep a wider window in that case.
         let best_cost = eligible.iter().map(|&i| cands[i].cost).min()?;
-        let first = cands.first()?;
         let repeated = first.repeated_kanji_reading().map(|(reading, count)| {
             (
                 reading,
@@ -414,6 +540,9 @@ impl sweet_engine::Reranker for ZenzReranker {
         let prompt = Zenz::prompt(reading, left_context);
         let surfaces: Vec<String> = eligible.iter().map(|&i| cands[i].surface()).collect();
         let scores = self.zenz.score_candidates(&prompt, &surfaces, true);
+        if sweet_engine::cancel::is_cancelled() {
+            return None;
+        }
         // Repeated readings can make the model copy the first spelling even
         // where another word is plausible. Keep the original as an option, and
         // reduce lattice cost weight so the lattice's repetition bias does not
@@ -445,11 +574,21 @@ impl sweet_engine::Reranker for ZenzReranker {
         left_context: &str,
         best: &sweet_engine::Conversion,
     ) -> Option<String> {
+        self.generate_spelled(reading, left_context, best, &|_| None)
+    }
+
+    fn generate_spelled(
+        &self,
+        reading: &str,
+        left_context: &str,
+        best: &sweet_engine::Conversion,
+        spelled_cost: &dyn Fn(&str) -> Option<i32>,
+    ) -> Option<String> {
         let reading_chars = reading.chars().count();
         // Long readings combine several ambiguous spans, so the model's own
         // conversion often beats every lattice candidate. On short readings
         // it mostly replaces correct dictionary words.
-        if !(GENERATE_MIN_CHARS..=48).contains(&reading_chars)
+        if !(self.generate_min_chars..=self.generate_max_chars).contains(&reading_chars)
             || reading.bytes().any(|b| b.is_ascii_alphabetic() || b.is_ascii_digit())
             || best.repeated_kanji_reading().is_some()
             || best
@@ -462,8 +601,20 @@ impl sweet_engine::Reranker for ZenzReranker {
         }
         let best_surface = best.surface();
         let prompt = Zenz::prompt(reading, left_context);
-        let max_tokens = (reading_chars * 2).clamp(16, 80);
-        let generated = self.zenz.generate(&prompt, max_tokens).trim().to_string();
+        let max_tokens = (reading_chars * 2).clamp(16, 80.max(reading_chars + 16));
+        let prompt_ids = self.zenz.encode_prompt(&prompt);
+        if prompt_ids.is_empty() {
+            return None;
+        }
+        let draft_ids = self.zenz.tokenizer.encode(&normalize(&best_surface));
+        let generated = self
+            .zenz
+            .decode_with_draft_tokens(&prompt_ids, max_tokens, &draft_ids)
+            .trim()
+            .to_string();
+        if sweet_engine::cancel::is_cancelled() {
+            return None;
+        }
         if generated.is_empty()
             || generated == best_surface
             || generated.chars().any(|c| c.is_control() || matches!(c, '\u{EE00}'..='\u{EE02}'))
@@ -482,11 +633,34 @@ impl sweet_engine::Reranker for ZenzReranker {
                 return None;
             }
         }
-        // Accept the generated candidate only when the model strongly prefers
-        // it over the best lattice conversion.
-        let pair = [best_surface, generated.clone()];
-        let scores = self.zenz.score_candidates(&prompt, &pair, true);
-        if scores.len() == 2 && scores[1] > scores[0] + 2.2 {
+        let generated_ids = self.zenz.tokenizer.encode(&normalize(&generated));
+        let scores = self.zenz.score_tokens(prompt_ids, &[draft_ids, generated_ids], true);
+        if sweet_engine::cancel::is_cancelled() {
+            return None;
+        }
+        let [best_score, generated_score] = scores.as_slice() else {
+            return None;
+        };
+        // Skip the lattice search if neither margin could accept this score.
+        let min_margin = self.generate_margin.min(self.generate_spelled_margin);
+        if *generated_score <= *best_score + min_margin {
+            return None;
+        }
+        // When dictionary words spell the generated text, weigh it like a
+        // lattice candidate against the best one. Otherwise accept it only
+        // when the model strongly prefers it.
+        let margin = match spelled_cost(&generated) {
+            Some(cost) => {
+                let mix = if left_context.is_empty() {
+                    self.mix
+                } else {
+                    self.mix.min(0.28)
+                };
+                (mix * (cost - best.cost) as f32 / 500.0).max(self.generate_spelled_margin)
+            }
+            None => self.generate_margin,
+        };
+        if *generated_score > *best_score + margin {
             Some(generated)
         } else {
             None
@@ -519,6 +693,86 @@ mod tests {
         let want = fresh.score_candidates(&p2, &c2, true);
         for (i, (g, w)) in got.iter().zip(&want).enumerate() {
             assert!((g - w).abs() < 1e-3, "cand {i}: cached={g} vs fresh={w}");
+        }
+    }
+
+    #[test]
+    fn cancelled_scoring_does_not_fill_the_prefix_cache() {
+        use std::sync::Arc;
+        use std::sync::atomic::AtomicBool;
+
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../data/zenz-v3.1-xsmall.swz"
+        );
+        let Ok(zenz) = Zenz::load(path) else { return };
+        let Ok(fresh) = Zenz::load(path) else { return };
+        let prompt = Zenz::prompt("きょうははしをわたる", "先ほどから");
+        let candidates = ["今日は橋を渡る", "今日は箸を渡る"].map(str::to_owned);
+        let cancelled = Arc::new(AtomicBool::new(true));
+        sweet_engine::cancel::with_flag(&cancelled, || {
+            let _ = zenz.score_candidates(&prompt, &candidates, true);
+        });
+        let got = zenz.score_candidates(&prompt, &candidates, true);
+        let want = fresh.score_candidates(&prompt, &candidates, true);
+        for (i, (g, w)) in got.iter().zip(&want).enumerate() {
+            assert!((g - w).abs() < 1e-3, "cand {i}: after cancel={g} vs fresh={w}");
+        }
+    }
+
+    #[test]
+    fn skipping_unused_final_rows_preserves_logits_and_cache() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../data/zenz-v3.1-xsmall.swz"
+        );
+        let Ok(zenz) = Zenz::load(path) else { return };
+        let prompt = Zenz::prompt(
+            "きょうはいいてんきなのでさんぽにいきます",
+            "昨日は朝から雨が降っていました。",
+        );
+        let tokens = zenz.encode_prompt(&prompt);
+        let model = &zenz.model;
+        let mut full_cache = model.new_cache();
+        let mut tail_cache = model.new_cache();
+        let full = model.forward(&tokens, &mut full_cache, true);
+        let tail = model.forward(&tokens, &mut tail_cache, false);
+        let bits = |row: &[f32]| row.iter().map(|value| value.to_bits()).collect::<Vec<_>>();
+        assert_eq!(bits(&full[full.len() - tail.len()..]), bits(&tail));
+        let next_full = model.forward(&tokens[..1], &mut full_cache, false);
+        let next_tail = model.forward(&tokens[..1], &mut tail_cache, false);
+        assert_eq!(bits(&next_full), bits(&next_tail));
+    }
+
+    #[test]
+    fn drafts_do_not_change_the_greedy_output() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../data/zenz-v3.1-xsmall.swz"
+        );
+        let Ok(zenz) = Zenz::load(path) else { return };
+        let prompt = Zenz::prompt("きょうはいいてんきなのでさんぽにいきます", "");
+        let greedy = zenz.generate(&prompt, 40);
+        assert!(!greedy.is_empty());
+        let replaced = greedy.replacen("今日", "京", 1);
+        for draft in [
+            greedy.as_str(),
+            "今日葉良い天気なので散歩に行きます",
+            &replaced,
+            "全然違う文章",
+        ] {
+            assert_eq!(
+                zenz.generate_with_draft(&prompt, 40, draft),
+                greedy,
+                "draft {draft}"
+            );
+        }
+        // Check both the single-token fast path and truncation within a batch.
+        for limit in [0, 1, 3] {
+            assert_eq!(
+                zenz.generate_with_draft(&prompt, limit, &greedy),
+                zenz.generate(&prompt, limit)
+            );
         }
     }
 

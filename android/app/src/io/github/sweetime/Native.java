@@ -64,16 +64,71 @@ final class Native {
     /** The best conversion with the model; slow, for a background thread. */
     static native String refine(String reading, String leftContext);
 
+    /** Stops a running {@link #refine}, which then returns null. */
+    static native void cancelRefine();
+
     /** Shows a refined live conversion; null when nothing changed. */
     static native String applyLive(long ctx, String reading, String surface);
 
-    /** Converts a downloaded Hugging Face zenz model; null on success, else the error. */
+    /**
+     * Converts a downloaded Hugging Face zenz model (its directory, or a .gguf
+     * file); null on success, else the error.
+     */
     static native String packZenz(String hfDir, String out);
 
     /** Whether conversion uses the zenz model now (loads or drops it as needed). */
     static native boolean zenzActive();
     /** Learn nothing in this field (a password or a private tab). */
     static native void setPrivate(long ctx, boolean on);
+    /** Whether the field may contribute Alpha feedback (an ordinary text field). */
+    static native void setFeedbackField(long ctx, boolean on, int inputType);
+    /** Sends pending Alpha feedback without waiting for the batch window. */
+    static native void feedbackFlush();
+    /** The compiled-in Alpha feedback destination, or null when this build cannot send. */
+    static native String feedbackEndpoint();
+    static native boolean feedbackConsented(String path);
+    /** Records consent with the invite code; false if it is invalid or cannot be saved. */
+    static native boolean feedbackEnable(String path, String invite);
+    static native boolean feedbackDisable(String path);
+
+    /** The Alpha feedback state for the debug menu, as lines of text. */
+    static native String feedbackDebug(String consentPath);
+    /** Sends the fixed test record (そうしんてすと → 送信テスト); false without consent. */
+    static native boolean feedbackSendTest(String consentPath);
+
+    /**
+     * Posts one Alpha feedback batch and returns the HTTP status, or -1 if it
+     * could not connect. Called by the engine on its worker thread, never on
+     * the main thread.
+     */
+    @SuppressWarnings("unused")
+    static int upload(String url, String invite, String body) {
+        java.net.HttpURLConnection connection = null;
+        try {
+            java.net.URL target = new java.net.URL(url);
+            if (!"https".equals(target.getProtocol())) return -1;
+            connection = (java.net.HttpURLConnection) target.openConnection();
+            connection.setInstanceFollowRedirects(false);
+            connection.setUseCaches(false);
+            connection.setConnectTimeout(10000);
+            connection.setReadTimeout(10000);
+            connection.setRequestMethod("POST");
+            connection.setDoOutput(true);
+            connection.setRequestProperty("Authorization", "Bearer " + invite);
+            connection.setRequestProperty("Content-Type", "application/json");
+            byte[] data = body.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            connection.setFixedLengthStreamingMode(data.length);
+            try (java.io.OutputStream out = connection.getOutputStream()) {
+                out.write(data);
+            }
+            return connection.getResponseCode();
+        } catch (Exception e) {
+            android.util.Log.w("SweetIME", "Alpha feedback upload failed: " + e.getClass().getSimpleName());
+            return -1;
+        } finally {
+            if (connection != null) connection.disconnect();
+        }
+    }
     /** Registered readings and words, as tab-separated rows. */
     static native String userWords(String path);
     /** Adds, replaces or deletes a word. Returns null on success. */

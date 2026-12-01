@@ -4,10 +4,11 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
 
 use sweet_engine::paths;
-use sweet_ui::eframe::egui::{self, Color32, CornerRadius, Frame, Margin, RichText};
+use sweet_ui::badge;
+use sweet_ui::eframe::egui::{self, Color32, Frame, RichText};
 use sweet_ui::{
-    card_frame, card_group, contrasting_ink, section_header, setting_divider, setting_row,
-    setting_row_custom, toggle,
+    card_frame, card_group, section_header, setting_divider, setting_row, setting_row_custom,
+    toggle,
 };
 
 use super::App;
@@ -16,15 +17,26 @@ use super::App;
 pub(super) enum ModelKind {
     Xsmall,
     Small,
+    /// sweet-zenz v1 small: zenz v3.1 small fine-tuned for Sweet IME (alpha).
+    SweetSmall,
 }
 
 impl ModelKind {
-    const ALL: [Self; 2] = [Self::Xsmall, Self::Small];
+    const ALL: [Self; 3] = [Self::Xsmall, Self::Small, Self::SweetSmall];
 
     const fn repo(self) -> &'static str {
         match self {
             Self::Xsmall => "Miwa-Keita/zenz-v3.1-xsmall",
             Self::Small => "Miwa-Keita/zenz-v3.1-small",
+            Self::SweetSmall => "haruuuuu-1256/sweet-zenz-v1-small-gguf",
+        }
+    }
+
+    /// The `.gguf` file to download instead of the safetensors model.
+    const fn gguf_file(self) -> Option<&'static str> {
+        match self {
+            Self::Xsmall | Self::Small => None,
+            Self::SweetSmall => Some("ggml-model-Q8_0.gguf"),
         }
     }
 
@@ -32,6 +44,7 @@ impl ModelKind {
         match self {
             Self::Xsmall => "zenz v3.1 xsmall",
             Self::Small => "zenz v3.1 small",
+            Self::SweetSmall => "sweet-zenz v1 small",
         }
     }
 
@@ -39,6 +52,7 @@ impl ModelKind {
         match self {
             Self::Xsmall => "zenz-xsmall.swz",
             Self::Small => "zenz-small.swz",
+            Self::SweetSmall => "sweet-zenz-small.swz",
         }
     }
 
@@ -46,11 +60,27 @@ impl ModelKind {
         match self {
             Self::Xsmall => "軽量・高速（約 100 MB・平均 約 3.4 ms）— ライブ変換におすすめ",
             Self::Small => "高精度（約 380 MB・平均 約 12.4 ms）— 長文や固有名詞に強い",
+            Self::SweetSmall => {
+                "small を Sweet IME 向けに追加学習（約 380 MB・small と同程度の速さ）— 同音異義語、VRChat・技術用語、ネットの言葉に強い"
+            }
         }
     }
 
     const fn recommended(self) -> bool {
         matches!(self, Self::Xsmall)
+    }
+
+    const fn alpha(self) -> bool {
+        matches!(self, Self::SweetSmall)
+    }
+
+    /// The model's name in `zenz-active.txt`.
+    const fn marker_label(self) -> &'static str {
+        match self {
+            Self::Xsmall => "xsmall",
+            Self::Small => "small",
+            Self::SweetSmall => "sweet-small",
+        }
     }
 
     fn url(self) -> String {
@@ -69,25 +99,44 @@ enum ModelSlot {
 struct ModelInventory {
     xsmall: ModelSlot,
     small: ModelSlot,
+    sweet_small: ModelSlot,
     custom_active: Option<u64>,
 }
 
 impl ModelInventory {
+    const EMPTY: Self = Self {
+        xsmall: ModelSlot::NotInstalled,
+        small: ModelSlot::NotInstalled,
+        sweet_small: ModelSlot::NotInstalled,
+        custom_active: None,
+    };
+
     fn slot(&self, kind: ModelKind) -> ModelSlot {
         match kind {
             ModelKind::Xsmall => self.xsmall,
             ModelKind::Small => self.small,
+            ModelKind::SweetSmall => self.sweet_small,
+        }
+    }
+
+    fn slot_mut(&mut self, kind: ModelKind) -> &mut ModelSlot {
+        match kind {
+            ModelKind::Xsmall => &mut self.xsmall,
+            ModelKind::Small => &mut self.small,
+            ModelKind::SweetSmall => &mut self.sweet_small,
         }
     }
 
     fn has_active(&self) -> bool {
-        matches!(self.xsmall, ModelSlot::Active(_))
-            || matches!(self.small, ModelSlot::Active(_))
+        ModelKind::ALL
+            .into_iter()
+            .any(|kind| matches!(self.slot(kind), ModelSlot::Active(_)))
             || self.custom_active.is_some()
     }
 }
 
 /// Identifies a packed `.swz` file by its size (xsmall is ~98 MB, small is ~380 MB).
+/// sweet-zenz v1 small is the size of small, so only the marker identifies it.
 fn classify_swz_size(bytes: u64) -> Option<ModelKind> {
     match bytes {
         80_000_000..=160_000_000 => Some(ModelKind::Xsmall),
@@ -137,11 +186,15 @@ fn file_fingerprint(path: &Path) -> Option<(u64, String)> {
 fn read_marker(data_dir: &Path, active_fp: &(u64, String)) -> Option<ActiveModel> {
     let text = std::fs::read_to_string(data_dir.join(ACTIVE_MARKER)).ok()?;
     let mut parts = text.split_whitespace();
-    let kind = match parts.next()? {
-        "xsmall" => ActiveModel::Builtin(ModelKind::Xsmall),
-        "small" => ActiveModel::Builtin(ModelKind::Small),
-        "custom" => ActiveModel::Custom,
-        _ => return None,
+    let label = parts.next()?;
+    let kind = if label == "custom" {
+        ActiveModel::Custom
+    } else {
+        ActiveModel::Builtin(
+            ModelKind::ALL
+                .into_iter()
+                .find(|kind| kind.marker_label() == label)?,
+        )
     };
     let size: u64 = parts.next()?.parse().ok()?;
     let hash = parts.next()?;
@@ -153,8 +206,7 @@ fn read_marker(data_dir: &Path, active_fp: &(u64, String)) -> Option<ActiveModel
 
 fn format_marker(model: ActiveModel, fp: &(u64, String)) -> String {
     let label = match model {
-        ActiveModel::Builtin(ModelKind::Xsmall) => "xsmall",
-        ActiveModel::Builtin(ModelKind::Small) => "small",
+        ActiveModel::Builtin(kind) => kind.marker_label(),
         ActiveModel::Custom => "custom",
     };
     format!("{label} {} {}", fp.0, fp.1)
@@ -184,26 +236,18 @@ fn active_model(data_dir: &Path) -> Option<(ActiveModel, u64)> {
 }
 
 fn inspect_models(data_dir: &Path) -> ModelInventory {
-    let mut inv = ModelInventory {
-        xsmall: ModelSlot::NotInstalled,
-        small: ModelSlot::NotInstalled,
-        custom_active: None,
-    };
+    let mut inv = ModelInventory::EMPTY;
     match active_model(data_dir) {
-        Some((ActiveModel::Builtin(ModelKind::Xsmall), sz)) => inv.xsmall = ModelSlot::Active(sz),
-        Some((ActiveModel::Builtin(ModelKind::Small), sz)) => inv.small = ModelSlot::Active(sz),
+        Some((ActiveModel::Builtin(kind), sz)) => *inv.slot_mut(kind) = ModelSlot::Active(sz),
         Some((ActiveModel::Custom, sz)) => inv.custom_active = Some(sz),
         None => {}
     }
-    if inv.xsmall == ModelSlot::NotInstalled
-        && let Some(sz) = file_size(&data_dir.join(ModelKind::Xsmall.stored_filename()))
-    {
-        inv.xsmall = ModelSlot::Downloaded(sz);
-    }
-    if inv.small == ModelSlot::NotInstalled
-        && let Some(sz) = file_size(&data_dir.join(ModelKind::Small.stored_filename()))
-    {
-        inv.small = ModelSlot::Downloaded(sz);
+    for kind in ModelKind::ALL {
+        if inv.slot(kind) == ModelSlot::NotInstalled
+            && let Some(sz) = file_size(&data_dir.join(kind.stored_filename()))
+        {
+            *inv.slot_mut(kind) = ModelSlot::Downloaded(sz);
+        }
     }
     inv
 }
@@ -320,6 +364,13 @@ fn activate_model(data_dir: &Path, target: ModelKind) -> Result<(), String> {
         ActiveModel::Builtin(target),
         "モデルの切り替えに失敗しました",
     )
+}
+
+/// Removes the model's weight cache once no model is active.
+fn remove_cache_without_model(data_dir: &Path) {
+    if !data_dir.join("zenz.swz").exists() {
+        sweet_engine::paths::remove_zenz_cache();
+    }
 }
 
 /// Deletes `target` whether it is currently active or stored as inactive.
@@ -465,7 +516,14 @@ fn validate_swz(path: &Path) -> Result<(), String> {
     let vocab_ok = hdr["vocab"]
         .as_str()
         .and_then(|s| serde_json::from_str::<std::collections::HashMap<String, u32>>(s).ok())
-        .is_some_and(|m| !m.is_empty() && m.values().all(|&id| u64::from(id) < v));
+        .is_some_and(|m| {
+            // The tokenizer falls back to <s> = 1 and </s> = 2, so those IDs
+            // must be in range even when the vocabulary omits them.
+            !m.is_empty()
+                && m.values().all(|&id| u64::from(id) < v)
+                && u64::from(*m.get("<s>").unwrap_or(&1)) < v
+                && u64::from(*m.get("</s>").unwrap_or(&2)) < v
+        });
     if !vocab_ok || hdr["merges"].as_str().is_none() {
         return Err(bad("トークナイザーが壊れています"));
     }
@@ -619,19 +677,30 @@ fn start_download(
     #[cfg(windows)]
     let mut command = {
         use std::os::windows::process::CommandExt;
-        let mut c = std::process::Command::new("powershell.exe");
+        let system = std::env::var_os("SystemRoot")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+        let mut c = std::process::Command::new(
+            system.join(r"System32\WindowsPowerShell\v1.0\powershell.exe"),
+        );
         c.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
             .arg(&script)
             .args(["-Model", target.repo()])
             .arg("-Out")
             .arg(out_path)
             .creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        if let Some(file) = target.gguf_file() {
+            c.args(["-File", file]);
+        }
         c
     };
     #[cfg(not(windows))]
     let mut command = {
         let mut c = std::process::Command::new("sh");
         c.arg(&script).arg(target.repo()).arg(out_path);
+        if let Some(file) = target.gguf_file() {
+            c.arg(file);
+        }
         c
     };
     let mut child = command
@@ -804,16 +873,6 @@ fn start_import(src_path: &Path, data_dir: &Path, ctx: egui::Context) -> Result<
     }
 }
 
-fn badge(ui: &mut egui::Ui, text: &str, fill: Color32, ink: Color32) {
-    Frame::new()
-        .fill(fill)
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::symmetric(8, 2))
-        .show(ui, |ui| {
-            ui.label(RichText::new(text).size(11.5).strong().color(ink));
-        });
-}
-
 impl App {
     pub(super) fn poll_download(&mut self) {
         let finished = self.download.as_mut().and_then(Download::poll);
@@ -856,11 +915,7 @@ impl App {
         let inv = data_dir
             .as_deref()
             .map(inspect_models)
-            .unwrap_or(ModelInventory {
-                xsmall: ModelSlot::NotInstalled,
-                small: ModelSlot::NotInstalled,
-                custom_active: None,
-            });
+            .unwrap_or(ModelInventory::EMPTY);
 
         let mut changed = false;
         card_group(ui, |ui| {
@@ -875,7 +930,7 @@ impl App {
             if self.opts.neural && !inv.has_active() {
                 setting_divider(ui);
                 Frame::new()
-                    .inner_margin(Margin::symmetric(0, 10))
+                    .inner_margin(sweet_ui::margin(0.0, sweet_ui::metrics::M))
                     .show(ui, |ui| {
                         ui.label(
                             RichText::new(
@@ -918,11 +973,16 @@ impl App {
                     |ui| {
                         ui.spacing_mut().item_spacing.y = 4.0;
                         ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
+                            ui.spacing_mut().item_spacing.x = sweet_ui::metrics::S;
                             ui.label(RichText::new(kind.name()).size(15.5).strong());
                             match slot {
                                 ModelSlot::Active(_) => {
-                                    badge(ui, "使用中", accent, contrasting_ink(accent));
+                                    badge(
+                                        ui,
+                                        "使用中",
+                                        sweet_ui::accent_button_fill(accent),
+                                        Color32::WHITE,
+                                    );
                                 }
                                 ModelSlot::Downloaded(_) => {
                                     badge(ui, "ダウンロード済み", subtle_fill, subtle_ink);
@@ -933,6 +993,15 @@ impl App {
                             }
                             if kind.recommended() {
                                 badge(ui, "おすすめ", subtle_fill, subtle_ink);
+                            }
+                            if kind.alpha() {
+                                let warn = ui.visuals().warn_fg_color;
+                                badge(
+                                    ui,
+                                    "アルファ版",
+                                    sweet_ui::accent_button_fill(warn),
+                                    Color32::WHITE,
+                                );
                             }
                         });
                         ui.label(RichText::new(kind.summary()).small().weak());
@@ -991,13 +1060,18 @@ impl App {
                     |ui| {
                         ui.spacing_mut().item_spacing.y = 4.0;
                         ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
+                            ui.spacing_mut().item_spacing.x = sweet_ui::metrics::S;
                             ui.label(
                                 RichText::new("カスタムモデル (zenz.swz)")
                                     .size(15.5)
                                     .strong(),
                             );
-                            badge(ui, "使用中", accent, contrasting_ink(accent));
+                            badge(
+                                ui,
+                                "使用中",
+                                sweet_ui::accent_button_fill(accent),
+                                Color32::WHITE,
+                            );
                         });
                         ui.label(
                             RichText::new(format!("ディスク使用量: {}", human_size(sz)))
@@ -1034,6 +1108,7 @@ impl App {
                 }
                 (ModelAction::Delete(kind), Some(dir)) => match delete_model(dir, kind) {
                     Ok(()) => {
+                        remove_cache_without_model(dir);
                         if self
                             .download
                             .as_ref()
@@ -1047,6 +1122,7 @@ impl App {
                 },
                 (ModelAction::DeleteCustom, Some(dir)) => match delete_custom_model(dir) {
                     Ok(()) => {
+                        remove_cache_without_model(dir);
                         self.status = Some(("カスタムモデルを削除しました。".into(), true));
                     }
                     Err(e) => self.status = Some((e, false)),
@@ -1175,7 +1251,7 @@ impl App {
         ui.add_space(4.0);
         ui.label(
             RichText::new(
-                "zenz モデル（作者: Miwa Keita、ライセンス: CC BY-SA 4.0）は Sweet IME には同梱されず、Hugging Face からダウンロードして変換します。複数モデルを導入しておくと再ダウンロードなしで切り替えられます。",
+                "zenz モデル（作者: Miwa Keita、ライセンス: CC BY-SA 4.0）と、zenz v3.1 small を追加学習した sweet-zenz モデル（ライセンス: CC BY-SA 4.0）は Sweet IME には同梱されず、Hugging Face からダウンロードして変換します。sweet-zenz はアルファ版で、今後の更新で変換結果が変わることがあります。複数モデルを導入しておくと再ダウンロードなしで切り替えられます。",
             )
             .small()
             .weak(),
@@ -1184,14 +1260,15 @@ impl App {
             ui.hyperlink_to("xsmall モデルページ", ModelKind::Xsmall.url());
             ui.label(RichText::new("·").weak());
             ui.hyperlink_to("small モデルページ", ModelKind::Small.url());
-            if let Some(dir) = &data_dir {
-                ui.label(RichText::new("·").weak());
-                if ui.small_button("モデルフォルダを開く").clicked() {
-                    let _ = std::fs::create_dir_all(dir);
-                    super::open_folder(dir);
-                }
-            }
+            ui.label(RichText::new("·").weak());
+            ui.hyperlink_to("sweet-zenz モデルページ", ModelKind::SweetSmall.url());
         });
+        if let Some(dir) = &data_dir
+            && ui.button("モデルフォルダを開く").clicked()
+        {
+            let _ = std::fs::create_dir_all(dir);
+            super::open_folder(dir);
+        }
     }
 }
 
@@ -1255,6 +1332,35 @@ mod tests {
         let inv = inspect_models(&dir);
         assert_eq!(inv.xsmall, ModelSlot::NotInstalled);
         assert!(!inv.has_active());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sweet_zenz_and_small_switch_although_they_have_the_same_size() {
+        let dir = temp_dir("sweet-small");
+        let write = |path: &Path, byte: u8| {
+            use std::io::Write;
+            let mut f = std::fs::File::create(path).unwrap();
+            f.write_all(&[byte; 4096]).unwrap();
+            f.set_len(380_000_000).unwrap();
+        };
+        // An older install: small is active without a marker.
+        write(&dir.join("zenz.swz"), 1);
+        write(&dir.join(ModelKind::SweetSmall.stored_filename()), 2);
+        let inv = inspect_models(&dir);
+        assert_eq!(inv.small, ModelSlot::Active(380_000_000));
+        assert_eq!(inv.sweet_small, ModelSlot::Downloaded(380_000_000));
+
+        activate_model(&dir, ModelKind::SweetSmall).unwrap();
+        let inv = inspect_models(&dir);
+        assert_eq!(inv.sweet_small, ModelSlot::Active(380_000_000));
+        assert_eq!(inv.small, ModelSlot::Downloaded(380_000_000));
+
+        activate_model(&dir, ModelKind::Small).unwrap();
+        let inv = inspect_models(&dir);
+        assert_eq!(inv.small, ModelSlot::Active(380_000_000));
+        assert_eq!(inv.sweet_small, ModelSlot::Downloaded(380_000_000));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1339,12 +1445,16 @@ mod tests {
         let ok = dir.join("ok.swz");
         let short = dir.join("short.swz");
         let oob_vocab = dir.join("oob.swz");
-        tiny_swz_with_vocab(&ok, "{\"a\":0,\"b\":1}", false);
-        tiny_swz_with_vocab(&short, "{\"a\":0,\"b\":1}", true);
-        tiny_swz_with_vocab(&oob_vocab, "{\"a\":2,\"b\":1}", false);
+        let no_eos = dir.join("no-eos.swz");
+        tiny_swz_with_vocab(&ok, "{\"a\":0,\"</s>\":1}", false);
+        tiny_swz_with_vocab(&short, "{\"a\":0,\"</s>\":1}", true);
+        tiny_swz_with_vocab(&oob_vocab, "{\"a\":2,\"</s>\":1}", false);
+        // Without an explicit </s>, the runtime default of 2 is out of range.
+        tiny_swz_with_vocab(&no_eos, "{\"a\":0,\"b\":1}", false);
         assert!(validate_swz(&ok).is_ok());
         assert!(validate_swz(&short).is_err());
         assert!(validate_swz(&oob_vocab).is_err());
+        assert!(validate_swz(&no_eos).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

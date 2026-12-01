@@ -1,5 +1,6 @@
 //! Candidate selection and memoization for neural reranking.
 
+use std::cell::RefCell;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Condvar, Mutex};
 
@@ -28,6 +29,19 @@ pub trait Reranker: Send + Sync {
     fn generate(&self, _reading: &str, _left_context: &str, _best: &Conversion) -> Option<String> {
         None
     }
+    /// Like [`Reranker::generate`], with `spelled_cost` giving the lattice
+    /// cost of a surface that dictionary words can spell for this reading
+    /// (`None` when they cannot), so the generated text can be weighed like
+    /// a lattice candidate.
+    fn generate_spelled(
+        &self,
+        reading: &str,
+        left_context: &str,
+        best: &Conversion,
+        _spelled_cost: &dyn Fn(&str) -> Option<i32>,
+    ) -> Option<String> {
+        self.generate(reading, left_context, best)
+    }
 }
 
 /// How many lattice candidates per reranker slot `convert_best` draws its
@@ -50,6 +64,16 @@ fn word_spans(c: &Conversion) -> Vec<(usize, usize, &str)> {
     spans(c)
         .map(|(start, end, word)| (start, end, word.surface.as_str()))
         .collect()
+}
+
+fn has_surface(candidate: &Conversion, mut surface: &str) -> bool {
+    for segment in &candidate.segments {
+        let Some(rest) = surface.strip_prefix(segment.surface.as_str()) else {
+            return false;
+        };
+        surface = rest;
+    }
+    surface.is_empty()
 }
 
 fn personal_spans(c: &Conversion) -> Vec<(usize, usize, &str)> {
@@ -135,11 +159,11 @@ fn diverse(pool: &[Conversion], n: usize) -> Vec<Conversion> {
     let best = word_spans(&pool[0]);
     let personal = personal_spans(&pool[0]);
     let region = |c: &Conversion| {
-        let diff: Vec<_> = word_spans(c)
-            .into_iter()
-            .filter(|w| !best.contains(w))
-            .collect();
-        diff.first().zip(diff.last()).map(|(a, b)| (a.0, b.1))
+        let mut diff = spans(c)
+            .map(|(start, end, word)| (start, end, word.surface.as_str()))
+            .filter(|w| !best.contains(w));
+        let first = diff.next()?;
+        Some((first.0, diff.last().unwrap_or(first).1))
     };
     // Only alternatives the model can use should occupy a region.
     let mut region_sources: Vec<(usize, (usize, usize))> = pool[1..n]
@@ -174,7 +198,7 @@ fn diverse(pool: &[Conversion], n: usize) -> Vec<Conversion> {
             let Some(target) = crossover_surface(&pool[0], &pool[ia], ra, &pool[ib], rb) else {
                 continue;
             };
-            if picked.iter().any(|&idx| pool[idx].surface() == target) {
+            if picked.iter().any(|&idx| has_surface(&pool[idx], &target)) {
                 continue;
             }
             if let Some(found) = pool
@@ -184,7 +208,7 @@ fn diverse(pool: &[Conversion], n: usize) -> Vec<Conversion> {
                 .find(|(idx, c)| {
                     !picked.contains(idx)
                         && keeps_personal_words(c, &personal)
-                        && c.surface() == target
+                        && has_surface(c, &target)
                 })
                 .map(|(idx, _)| idx)
             {
@@ -281,6 +305,17 @@ impl Converter {
         boundaries: &[usize],
         left_context: &str,
     ) -> Vec<Conversion> {
+        self.convert_best_while(text, boundaries, left_context, || true)
+    }
+
+    /// Stops obsolete background requests between conversion stages.
+    pub(crate) fn convert_best_while(
+        &self,
+        text: &str,
+        boundaries: &[usize],
+        left_context: &str,
+        still_needed: impl Fn() -> bool,
+    ) -> Vec<Conversion> {
         let n = self
             .reranker
             .as_ref()
@@ -304,6 +339,9 @@ impl Converter {
         } else {
             self.convert(text, boundaries, 1)
         };
+        if !still_needed() {
+            return Vec::new();
+        }
         if let Some(r) = self.reranker.as_ref().filter(|_| self.has_reranker()) {
             // After a version number, でたね is usually a release
             // announcement. Keep the lattice's release phrase when present.
@@ -324,32 +362,53 @@ impl Converter {
                 let c = res.remove(i);
                 res.insert(0, c);
             }
-            if boundaries.is_empty()
+            let spelled = RefCell::new(None);
+            if still_needed()
+                && boundaries.is_empty()
                 && let Some(best) = res.first()
                 && personal_spans(best).is_empty()
                 && super::extras::casual_phrases(text).next().is_none()
                 && let Some(surface) =
                     self.rerank
-                        .cached_generate(r.as_ref(), text, left_context, best)
-                && !res.iter().any(|c| c.surface() == surface)
+                        .cached_generate(r.as_ref(), text, left_context, best, &|surface| {
+                            let conversion = self.spell(text, surface);
+                            let cost = conversion.as_ref().map(|c| c.cost);
+                            *spelled.borrow_mut() = Some((surface.to_owned(), conversion));
+                            cost
+                        })
+                && !res.iter().any(|c| has_surface(c, &surface))
             {
-                let generated = Conversion {
-                    segments: vec![super::Segment {
-                        reading: text.to_string(),
-                        surface: surface.clone(),
-                        words: vec![Word {
+                // Dictionary words keep their segments for later editing.
+                // It keeps the best candidate's cost, as before.
+                let conversion = match spelled.into_inner() {
+                    Some((scored, conversion)) if scored == surface => conversion,
+                    _ => self.spell(text, &surface),
+                };
+                let segments = conversion.map_or_else(
+                    || {
+                        vec![super::Segment {
                             reading: text.to_string(),
-                            surface,
-                            lid: self.noun_pos,
-                            rid: self.noun_pos,
-                            cost: best.cost,
-                            learned: false,
-                            user: false,
-                        }],
-                    }],
+                            surface: surface.clone(),
+                            words: vec![Word {
+                                reading: text.to_string(),
+                                surface: surface.clone(),
+                                lid: self.noun_pos,
+                                rid: self.noun_pos,
+                                cost: best.cost,
+                                learned: false,
+                                user: false,
+                            }],
+                        }]
+                    },
+                    |c| c.segments,
+                );
+                let generated = Conversion {
+                    segments,
                     cost: best.cost,
                 };
-                res.insert(0, generated);
+                if !super::negative_adverb::lacks_negation(text, &generated) {
+                    res.insert(0, generated);
+                }
             }
         }
         res
@@ -374,17 +433,27 @@ impl Converter {
                 protected.push((start, end, phrase));
             }
         }
-        if protected.is_empty() {
+        let misused: Vec<_> = candidates
+            .iter()
+            .map(|candidate| super::negative_adverb::lacks_negation(reading, candidate))
+            .collect();
+        if protected.is_empty() && !misused[1..].contains(&true) {
             return self.choose_ranked(reranker, reading, context, candidates);
         }
         // The model can improve the rest of the sentence while the words
         // learned or registered by the user and casual phrases stay at their original offsets.
+        // It may not switch to the adverb 大して without a negative ending.
         let (indices, eligible): (Vec<_>, Vec<_>) = candidates
             .iter()
             .enumerate()
-            .filter(|(_, candidate)| keeps_personal_words(candidate, &protected))
+            .filter(|&(index, candidate)| {
+                keeps_personal_words(candidate, &protected) && (index == 0 || !misused[index])
+            })
             .map(|(index, candidate)| (index, candidate.clone()))
             .unzip();
+        if eligible.len() < 2 {
+            return None;
+        }
         self.choose_ranked(reranker, reading, context, &eligible)
             .map(|index| indices[index])
     }
@@ -468,7 +537,10 @@ impl RerankState {
         }
         let mut done = Done(self, &key, None);
         let choice = r.choose(text, left_context, res);
-        done.2 = Some(choice);
+        // A cancelled run may have stopped early, so it is not remembered.
+        if !crate::cancel::is_cancelled() {
+            done.2 = Some(choice);
+        }
         choice
     }
 
@@ -481,6 +553,7 @@ impl RerankState {
         text: &str,
         left_context: &str,
         best: &Conversion,
+        spelled_cost: &dyn Fn(&str) -> Option<i32>,
     ) -> Option<String> {
         let words = best
             .segments
@@ -539,8 +612,10 @@ impl RerankState {
             }
         }
         let mut done = Done(self, &key, None);
-        let generated = r.generate(text, left_context, best);
-        done.2 = Some(generated.clone());
+        let generated = r.generate_spelled(text, left_context, best, spelled_cost);
+        if !crate::cancel::is_cancelled() {
+            done.2 = Some(generated.clone());
+        }
         generated
     }
 }
@@ -639,13 +714,13 @@ mod tests {
         };
         assert_eq!(
             state
-                .cached_generate(&r_some, "あずみの", "", &best)
+                .cached_generate(&r_some, "あずみの", "", &best, &|_| None)
                 .as_deref(),
             Some("安曇野")
         );
         assert_eq!(
             state
-                .cached_generate(&r_some, "あずみの", "", &best)
+                .cached_generate(&r_some, "あずみの", "", &best, &|_| None)
                 .as_deref(),
             Some("安曇野")
         );
@@ -655,7 +730,7 @@ mod tests {
         let changed = sample_conversion("阿曇野", 12000, 9500);
         assert_eq!(
             state
-                .cached_generate(&r_some, "あずみの", "", &changed)
+                .cached_generate(&r_some, "あずみの", "", &changed, &|_| None)
                 .as_deref(),
             Some("安曇野")
         );
@@ -668,8 +743,14 @@ mod tests {
             result: None,
             barrier: None,
         };
-        assert_eq!(state.cached_generate(&r_none, "ほげ", "", &best), None);
-        assert_eq!(state.cached_generate(&r_none, "ほげ", "", &best), None);
+        assert_eq!(
+            state.cached_generate(&r_none, "ほげ", "", &best, &|_| None),
+            None
+        );
+        assert_eq!(
+            state.cached_generate(&r_none, "ほげ", "", &best, &|_| None),
+            None
+        );
         assert_eq!(calls_none.load(Ordering::SeqCst), 1);
     }
 
@@ -705,11 +786,13 @@ mod tests {
         let s1 = state.clone();
         let r1 = reranker.clone();
         let b1 = best.clone();
-        let t1 = std::thread::spawn(move || s1.cached_generate(r1.as_ref(), "あずみの", "", &b1));
+        let t1 = std::thread::spawn(move || {
+            s1.cached_generate(r1.as_ref(), "あずみの", "", &b1, &|_| None)
+        });
 
         // Wait until t1 has entered `generate` (so key is in `gen_running`), then invoke t2.
         started.wait();
-        let res2 = state.cached_generate(reranker.as_ref(), "あずみの", "", &best);
+        let res2 = state.cached_generate(reranker.as_ref(), "あずみの", "", &best, &|_| None);
         let res1 = t1.join().unwrap();
 
         assert_eq!(res1.as_deref(), Some("安曇野"));

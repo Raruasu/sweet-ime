@@ -26,6 +26,7 @@
 #include <fcitx/text.h>
 #include <fcitx/userinterface.h>
 
+#include <cstdlib>
 #include <memory>
 #include <string>
 #include <utility>
@@ -43,9 +44,12 @@ FCITX_DEFINE_LOG_CATEGORY(sweet_log, "sweetime");
 #define SWEET_DEBUG() FCITX_LOGC(sweet_log, Debug)
 #define SWEET_WARN() FCITX_LOGC(sweet_log, Warn)
 
+// fcitx5-configtool runs a command given as an external option itself. It
+// hands an fcitx://config/addon/ URI to a Qt config plugin instead, and
+// Sweet IME has none.
 FCITX_CONFIGURATION(
     SweetConfig,
-    fcitx::ExternalOption settings{this, "Settings", "Sweet IME の設定", "fcitx://config/addon/sweetime/settings"};);
+    fcitx::ExternalOption settings{this, "Settings", "Sweet IME の設定", SWEET_SETTINGS_PATH};);
 
 class SweetEngine;
 
@@ -65,7 +69,9 @@ public:
 
     SweetContext *ctx() const { return ctx_; }
     void resetKeys() {
-        sweet_reset_modifier_tap(ctx_);
+        if (ctx_) {
+            sweet_reset_modifier_tap(ctx_);
+        }
         firstLetter_ = true;
     }
     bool takeFirstLetter() { return std::exchange(firstLetter_, false); }
@@ -86,14 +92,22 @@ public:
         }
         instance_->inputContextManager().registerProperty("sweetimeState", &factory_);
         dispatcher_.attach(&instance_->eventLoop());
+        checkForUpdate();
     }
 
-    ~SweetEngine() override { dispatcher_.detach(); }
+    ~SweetEngine() override {
+        // fcitx5 is exiting or restarting: send what is pending.
+        sweet_feedback_flush();
+        dispatcher_.detach();
+    }
 
     void keyEvent(const fcitx::InputMethodEntry &, fcitx::KeyEvent &event) override {
         auto *ic = event.inputContext();
         auto *input = state(ic);
         auto *ctx = input->ctx();
+        if (!ctx) {
+            return;
+        }
         // Not normalized: normalize() drops Shift from Shift+letter, which
         // starts a temporary English word.
         const fcitx::Key key = event.rawKey();
@@ -115,6 +129,10 @@ public:
         const uint32_t unicode = fcitx::Key::keySymToUnicode(key.sym());
         if (!event.isRelease() && !sweet_is_active(ctx)) {
             setLeftContext(ic, ctx);
+        }
+        if (!event.isRelease()) {
+            sweet_set_feedback_field(ctx, feedbackField(ic));
+            sweet_set_private(ctx, privateField(ic));
         }
         const uint32_t r = sweet_process_key(ctx, sym, unicode, mods, allowCloud(ic));
         if (!event.isRelease() &&
@@ -139,7 +157,11 @@ public:
 
     void activate(const fcitx::InputMethodEntry &, fcitx::InputContextEvent &event) override {
         auto *ic = event.inputContext();
-        state(ic)->resetKeys();
+        auto *input = state(ic);
+        input->resetKeys();
+        if (auto *ctx = input->ctx()) {
+            sweet_set_private(ctx, privateField(ic));
+        }
         ic->updateUserInterface(fcitx::UserInterfaceComponent::StatusArea);
     }
 
@@ -150,7 +172,7 @@ public:
         auto *input = state(ic);
         input->resetKeys();
         auto *ctx = input->ctx();
-        if (sweet_is_active(ctx)) {
+        if (ctx && sweet_is_active(ctx)) {
             sweet_commit_all(ctx);
             updateUI(ic, ctx);
         }
@@ -161,28 +183,29 @@ public:
         auto *input = state(ic);
         input->resetKeys();
         auto *ctx = input->ctx();
-        if (sweet_is_active(ctx)) {
+        if (ctx && sweet_is_active(ctx)) {
             sweet_commit_all(ctx);
             updateUI(ic, ctx);
         }
     }
 
     std::string subModeLabelImpl(const fcitx::InputMethodEntry &, fcitx::InputContext &ic) override {
-        return sweet_is_open(state(&ic)->ctx()) ? "あ" : "A";
+        auto *ctx = state(&ic)->ctx();
+        return ctx && sweet_is_open(ctx) ? "あ" : "A";
     }
 
     const fcitx::Configuration *getConfig() const override { return &config_; }
 
-    void setSubConfig(const std::string &path, const fcitx::RawConfig &) override {
-        if (path == "settings") {
-            launchSettings();
-        }
-    }
-
     /// A candidate was clicked (absolute index).
     void selectCandidate(fcitx::InputContext *ic, uint32_t index) {
         auto *ctx = state(ic)->ctx();
-        if (sweet_select_candidate(ctx, index)) {
+        if (ctx) {
+            // The field may have become sensitive while the candidate window
+            // was open; refresh both flags before the commit can be reported.
+            sweet_set_private(ctx, privateField(ic));
+            sweet_set_feedback_field(ctx, feedbackField(ic));
+        }
+        if (ctx && sweet_select_candidate(ctx, index)) {
             updateUI(ic, ctx);
         }
     }
@@ -202,13 +225,38 @@ private:
                !flags.test(fcitx::CapabilityFlag::Sensitive);
     }
 
+    /// Password and sensitive fields must not have conversions learned.
+    static bool privateField(fcitx::InputContext *ic) {
+        const auto flags = ic->capabilityFlags();
+        return flags.test(fcitx::CapabilityFlag::Password) ||
+               flags.test(fcitx::CapabilityFlag::Sensitive);
+    }
+
+    /// Alpha feedback is collected only from plain text fields: not from
+    /// passwords, sensitive or private fields, or fields for addresses,
+    /// names, numbers or other special purposes.
+    static bool feedbackField(fcitx::InputContext *ic) {
+        const auto flags = ic->capabilityFlags();
+        for (auto flag : {fcitx::CapabilityFlag::Password, fcitx::CapabilityFlag::Sensitive,
+                          fcitx::CapabilityFlag::Email, fcitx::CapabilityFlag::Url,
+                          fcitx::CapabilityFlag::Name, fcitx::CapabilityFlag::Dialable,
+                          fcitx::CapabilityFlag::Number, fcitx::CapabilityFlag::Digit,
+                          fcitx::CapabilityFlag::Date, fcitx::CapabilityFlag::Time,
+                          fcitx::CapabilityFlag::Terminal}) {
+            if (flags.test(flag)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     void applyLive(const fcitx::ICUUID &uuid) {
         auto *ic = instance_->inputContextManager().findByUUID(uuid);
         if (!ic || instance_->inputMethodEngine(ic) != this) {
             return;
         }
         auto *ctx = state(ic)->ctx();
-        if (sweet_apply_live(ctx, allowCloud(ic))) {
+        if (ctx && sweet_apply_live(ctx, allowCloud(ic))) {
             updateUI(ic, ctx);
         }
     }
@@ -224,13 +272,27 @@ private:
                 left.assign(text.begin(), end);
             }
         }
+        // A client can send an arbitrarily long surrounding text; keep only
+        // the tail so the shared IME process cannot be made to hold megabytes.
+        constexpr size_t MAX_LEFT_CONTEXT = 4000;
+        if (left.size() > MAX_LEFT_CONTEXT) {
+            left.erase(0, left.size() - MAX_LEFT_CONTEXT);
+            while (!left.empty() &&
+                   (static_cast<unsigned char>(left.front()) & 0xC0) == 0x80) {
+                left.erase(0, 1);
+            }
+        }
         sweet_set_left_context(ctx, left.c_str());
     }
 
     void updateUI(fcitx::InputContext *ic, SweetContext *ctx);
 
-    static void launchSettings() {
-        fcitx::startProcess({SWEET_SETTINGS_PATH});
+    // The settings app checks GitHub at most once a day, honors the
+    // automatic check setting, and shows a desktop notification.
+    static void checkForUpdate() {
+        if (std::getenv("SWEET_NO_UPDATE_CHECK") == nullptr) {
+            fcitx::startProcess({SWEET_SETTINGS_PATH, "--check-update"});
+        }
     }
 
     fcitx::Instance *instance_;
@@ -241,7 +303,9 @@ private:
 
 SweetState::SweetState(SweetEngine *engine, fcitx::InputContext &ic)
     : ctx_(sweet_context_new()), target_{engine, ic.uuid()} {
-    sweet_context_set_notify(ctx_, &SweetEngine::onLiveReady, &target_);
+    if (ctx_) {
+        sweet_context_set_notify(ctx_, &SweetEngine::onLiveReady, &target_);
+    }
 }
 
 class SweetCandidateWord : public fcitx::CandidateWord {

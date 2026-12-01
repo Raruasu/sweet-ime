@@ -40,6 +40,11 @@ final class Updater {
     static final String APK = "SweetIME-Android.apk";
     /** Keyboard preference: check automatically (on by default, as on the desktop). */
     static final String AUTO_CHECK = "update_check";
+    /** Which releases to offer (CHANNEL_STABLE...); unset follows the running build. */
+    static final String UPDATE_CHANNEL = "update_channel";
+    static final int CHANNEL_STABLE = 0;
+    static final int CHANNEL_BETA = 1;
+    static final int CHANNEL_ALPHA = 2;
     /** Sent back to SettingsActivity by the installer session. */
     static final String ACTION_INSTALL_STATUS = "io.github.sweetime.INSTALL_STATUS";
 
@@ -82,11 +87,16 @@ final class Updater {
         }
     }
 
-    /** `1.2.3` as numbers; a pre-release suffix is ignored. */
-    private static long[] parse(String v) {
+    /** Without the leading `v` and the build metadata after `+`. */
+    private static String strip(String v) {
         v = v.trim();
         if (v.startsWith("v")) v = v.substring(1);
-        String core = v.split("[-+]", 2)[0];
+        return v.split("\\+", 2)[0];
+    }
+
+    /** `1.2.3` as numbers; a pre-release suffix is ignored. */
+    private static long[] parse(String v) {
+        String core = strip(v).split("-", 2)[0];
         String[] parts = core.split("\\.");
         long[] out = new long[Math.max(parts.length, 3)];
         for (int i = 0; i < parts.length; i++) {
@@ -99,16 +109,55 @@ final class Updater {
         return out;
     }
 
-    static boolean isNewer(String latest, String current) {
-        long[] a = parse(latest);
-        long[] b = parse(current);
-        for (int i = 0; i < Math.max(a.length, b.length); i++) {
-            long x = i < a.length ? a[i] : 0;
-            long y = i < b.length ? b[i] : 0;
-            if (x != y) return x > y;
+    /**
+     * Semantic Versioning precedence: 1.0.0-beta.2 < 1.0.0-beta.10 < 1.0.0.
+     * Same as compare_versions in crates/settings/src/update.rs.
+     */
+    static int compare(String a, String b) {
+        long[] x = parse(a);
+        long[] y = parse(b);
+        for (int i = 0; i < Math.max(x.length, y.length); i++) {
+            long m = i < x.length ? x[i] : 0;
+            long n = i < y.length ? y[i] : 0;
+            if (m != n) return Long.compare(m, n);
         }
-        // A release replaces a pre-release of the same version (1.0.0-alpha.1 -> 1.0.0).
-        return !isPrerelease(latest) && isPrerelease(current);
+        String[] pa = strip(a).split("-", 2);
+        String[] pb = strip(b).split("-", 2);
+        // A release follows its pre-releases (1.0.0-alpha.1 -> 1.0.0).
+        if (pa.length == 1 || pb.length == 1) return Integer.compare(pb.length, pa.length);
+        String[] ia = pa[1].split("\\.");
+        String[] ib = pb[1].split("\\.");
+        for (int i = 0; i < Math.min(ia.length, ib.length); i++) {
+            Long m = number(ia[i]);
+            Long n = number(ib[i]);
+            int order;
+            if (m != null && n != null) order = Long.compare(m, n);
+            else if (m != null) order = -1;
+            else if (n != null) order = 1;
+            else order = ia[i].compareTo(ib[i]);
+            if (order != 0) return order;
+        }
+        return Integer.compare(ia.length, ib.length);
+    }
+
+    private static Long number(String s) {
+        if (s.isEmpty() || !s.chars().allMatch(Character::isDigit)) return null;
+        try {
+            return Long.parseLong(s);
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    /** Alpha pre-releases are on the alpha channel, other pre-releases (beta, rc) on beta. */
+    static int channelOf(String version) {
+        String[] parts = strip(version).split("-", 2);
+        if (parts.length == 1) return CHANNEL_STABLE;
+        return parts[1].startsWith("alpha") ? CHANNEL_ALPHA : CHANNEL_BETA;
+    }
+
+    static boolean isNewer(String latest, String current) {
+        return compare(latest, current) > 0;
     }
 
     private static boolean isPrerelease(String v) {
@@ -117,10 +166,37 @@ final class Updater {
 
     // ---- Check ----
 
-    /** Fetches the latest (non-pre-release) release. Blocks; not on the UI thread. */
-    static Release fetchLatest() throws IOException {
-        HttpURLConnection c = (HttpURLConnection) new URL(
-                "https://api.github.com/repos/" + REPO + "/releases/latest").openConnection();
+    /**
+     * Fetches the newest release on `channel`, preferring one with the APK.
+     * Blocks; not on the UI thread.
+     */
+    static Release fetchLatest(int channel) throws IOException {
+        String base = "https://api.github.com/repos/" + REPO + "/releases";
+        try {
+            if (channel == CHANNEL_STABLE) return parse(new JSONObject(get(base + "/latest")));
+            JSONArray list = new JSONArray(get(base + "?per_page=30"));
+            Release newest = null;
+            Release newestApk = null;
+            for (int i = 0; i < list.length(); i++) {
+                JSONObject v = list.getJSONObject(i);
+                if (v.optBoolean("draft", false)) continue;
+                Release r = parse(v);
+                if (channelOf(r.version) > channel) continue;
+                if (newest == null || compare(r.version, newest.version) > 0) newest = r;
+                if (r.apkUrl != null && (newestApk == null || compare(r.version, newestApk.version) > 0)) {
+                    newestApk = r;
+                }
+            }
+            if (newestApk != null) return newestApk;
+            if (newest != null) return newest;
+            throw new IOException("リリースがありません");
+        } catch (org.json.JSONException e) {
+            throw new IOException("応答を読めません: " + e.getMessage());
+        }
+    }
+
+    private static String get(String url) throws IOException {
+        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
         c.setConnectTimeout(20000);
         c.setReadTimeout(20000);
         c.setRequestProperty("Accept", "application/vnd.github+json");
@@ -134,9 +210,7 @@ final class Updater {
                 int n;
                 while ((n = in.read(buf)) > 0) body.write(buf, 0, n);
             }
-            return parse(new JSONObject(body.toString("UTF-8")));
-        } catch (org.json.JSONException e) {
-            throw new IOException("応答を読めません: " + e.getMessage());
+            return body.toString("UTF-8");
         } finally {
             c.disconnect();
         }
@@ -193,6 +267,11 @@ final class Updater {
 
     static boolean autoCheck(Context c) {
         return Prefs.flag(c, AUTO_CHECK, true);
+    }
+
+    /** The channel to check: by default the one of the running build. */
+    static int channel(Context c) {
+        return Prefs.number(c, UPDATE_CHANNEL, channelOf(current(c)));
     }
 
     static boolean due(Context c) {
@@ -276,7 +355,8 @@ final class Updater {
             for (File f : old) f.delete();
         }
         if (!dir.exists() && !dir.mkdirs()) throw new IOException("mkdir " + dir);
-        File out = new File(dir, "SweetIME-Android-" + r.version + ".apk");
+        String version = r.version.replaceAll("[^A-Za-z0-9._-]", "_");
+        File out = new File(dir, "SweetIME-Android-" + version + ".apk");
         HttpURLConnection conn = (HttpURLConnection) new URL(r.apkUrl).openConnection();
         conn.setInstanceFollowRedirects(true);
         conn.setConnectTimeout(20000);
@@ -323,16 +403,18 @@ final class Updater {
     /**
      * Hands `apk` to the system installer. Its status (including the
      * confirmation to show) comes back to SettingsActivity as
-     * ACTION_INSTALL_STATUS. Blocks while the APK is copied.
+     * ACTION_INSTALL_STATUS. Returns the session id so the activity can
+     * reject status intents from other apps. Blocks while the APK is copied.
      */
-    static void install(Context c, File apk) throws IOException {
+    static int install(Context c, File apk) throws IOException {
         PackageInstaller pi = c.getPackageManager().getPackageInstaller();
         PackageInstaller.SessionParams params =
                 new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
         params.setAppPackageName(c.getPackageName());
         if (Build.VERSION.SDK_INT >= 31) {
-            // Updates without asking when this app installed itself last time.
-            params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED);
+            // Updates ask the installer for confirmation; the user still sees
+            // the system prompt before the APK is installed.
+            params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_REQUIRED);
         }
         int id = pi.createSession(params);
         try (PackageInstaller.Session s = pi.openSession(id)) {
@@ -351,6 +433,7 @@ final class Updater {
             pi.abandonSession(id);
             throw e;
         }
+        return id;
     }
 
     static String describe(Exception e) {

@@ -5,7 +5,31 @@
 //! for っ). Users can replace it with their own table (see [`set_rules`]).
 
 use std::collections::{HashMap, HashSet};
+use std::hash::{BuildHasherDefault, Hasher};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, OnceLock, RwLock};
+
+#[derive(Default)]
+struct FastHasher(u64);
+
+impl Hasher for FastHasher {
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        let mut h = self.0 ^ 0xcbf2_9ce4_8422_2325;
+        for &b in bytes {
+            h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+        }
+        self.0 = h;
+    }
+
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
+type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<FastHasher>>;
+type FastSet<K> = HashSet<K, BuildHasherDefault<FastHasher>>;
 
 /// (input, output) rows of the built-in table.
 const BASE: &[(&str, &str)] = &[
@@ -182,23 +206,29 @@ pub fn format_rules(rules: &[Rule]) -> String {
 /// A compiled romaji table.
 #[derive(Debug)]
 pub struct Table {
-    exact: HashMap<String, (String, String)>,
+    exact: FastMap<Box<str>, (Box<str>, Box<str>)>,
     /// All proper prefixes of every input key.
-    prefixes: HashSet<String>,
+    prefixes: FastSet<Box<str>>,
 }
 
 impl Table {
     /// Later rows win over earlier rows with the same input. Inputs are
     /// lowercased because the composer lowercases keystrokes.
     pub fn new(rules: &[Rule]) -> Self {
-        let mut exact = HashMap::new();
+        let mut exact = FastMap::default();
         for r in rules.iter().filter(|r| !r.input.is_empty()) {
-            exact.insert(r.input.to_ascii_lowercase(), (r.output.clone(), r.next.to_ascii_lowercase()));
+            exact.insert(
+                r.input.to_ascii_lowercase().into_boxed_str(),
+                (
+                    r.output.as_str().into(),
+                    r.next.to_ascii_lowercase().into_boxed_str(),
+                ),
+            );
         }
-        let mut prefixes = HashSet::new();
+        let mut prefixes = FastSet::default();
         for k in exact.keys() {
             for (i, _) in k.char_indices().skip(1) {
-                prefixes.insert(k[..i].to_string());
+                prefixes.insert(k[..i].into());
             }
         }
         Self { exact, prefixes }
@@ -206,7 +236,10 @@ impl Table {
 
     /// Converts a whole romaji string with this table.
     pub fn to_hiragana(&self, romaji: &str) -> String {
-        let mut c = Composer::new();
+        let mut c = Composer {
+            kana: String::with_capacity(romaji.len() * 3 / 2),
+            pending: String::with_capacity(8),
+        };
         for ch in romaji.chars() {
             c.push_with(self, ch);
         }
@@ -220,15 +253,21 @@ fn builtin() -> &'static Arc<Table> {
     TABLE.get_or_init(|| Arc::new(Table::new(&default_rules())))
 }
 
+static HAS_CUSTOM: AtomicBool = AtomicBool::new(false);
 static CUSTOM: RwLock<Option<Arc<Table>>> = RwLock::new(None);
 
-/// The table in use: the user's, or the built-in one.
-fn active() -> Arc<Table> {
-    CUSTOM
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone()
-        .unwrap_or_else(|| builtin().clone())
+/// Runs `f` with the active table without locking or refcounting when the
+/// built-in table is in use.
+#[inline]
+pub(crate) fn with_active<R>(f: impl FnOnce(&Table) -> R) -> R {
+    if !HAS_CUSTOM.load(Relaxed) {
+        return f(builtin());
+    }
+    let custom = CUSTOM.read().unwrap_or_else(|e| e.into_inner()).clone();
+    match custom {
+        Some(t) => f(&t),
+        None => f(builtin()),
+    }
 }
 
 /// Replaces the table every composer in this process uses. `None` or a
@@ -237,15 +276,31 @@ pub fn set_rules(rules: Option<&[Rule]>) {
     let table = rules
         .filter(|r| r.iter().any(|r| !r.input.is_empty()))
         .map(|r| Arc::new(Table::new(r)));
+    let has_custom = table.is_some();
     *CUSTOM.write().unwrap_or_else(|e| e.into_inner()) = table;
+    HAS_CUSTOM.store(has_custom, std::sync::atomic::Ordering::Release);
 }
 
 /// Incremental composer. Feed ASCII keystrokes, read the hiragana text plus
 /// the still-unresolved romaji tail.
-#[derive(Default, Clone, Debug)]
+#[derive(Default, Debug)]
 pub struct Composer {
     kana: String,
     pending: String,
+}
+
+impl Clone for Composer {
+    fn clone(&self) -> Self {
+        Self {
+            kana: self.kana.clone(),
+            pending: self.pending.clone(),
+        }
+    }
+
+    fn clone_from(&mut self, source: &Self) {
+        self.kana.clone_from(&source.kana);
+        self.pending.clone_from(&source.pending);
+    }
 }
 
 impl Composer {
@@ -254,10 +309,11 @@ impl Composer {
     }
 
     pub fn push(&mut self, ch: char) {
-        self.push_with(&active(), ch);
+        with_active(|t| self.push_with(t, ch));
     }
 
-    fn push_with(&mut self, t: &Table, ch: char) {
+    #[inline]
+    pub(crate) fn push_with(&mut self, t: &Table, ch: char) {
         let ch = ch.to_ascii_lowercase();
         self.pending.push(ch);
         self.resolve(t, false);
@@ -284,10 +340,11 @@ impl Composer {
     }
 
     pub fn push_str(&mut self, s: &str) {
-        let t = active();
-        for ch in s.chars() {
-            self.push_with(&t, ch);
-        }
+        with_active(|t| {
+            for ch in s.chars() {
+                self.push_with(t, ch);
+            }
+        });
     }
 
     fn resolve(&mut self, t: &Table, flush: bool) {
@@ -295,25 +352,20 @@ impl Composer {
         let mut budget = 64 + 4 * self.pending.len();
         while !self.pending.is_empty() {
             if budget == 0 {
-                let p = std::mem::take(&mut self.pending);
-                self.kana.push_str(&p);
+                self.kana.push_str(&self.pending);
+                self.pending.clear();
                 return;
             }
             budget -= 1;
-            let is_prefix = t.prefixes.contains(&self.pending);
+            let is_prefix = t.prefixes.contains(self.pending.as_str());
             if !flush && is_prefix {
                 return; // wait for more input
             }
-            if let Some((out, rest)) = t.exact.get(&self.pending) {
+            if let Some((out, rest)) = t.exact.get(self.pending.as_str()) {
                 self.kana.push_str(out);
-                self.pending = rest.clone();
+                self.pending.clear();
+                self.pending.push_str(rest);
                 continue;
-            }
-            if flush && is_prefix {
-                // e.g. "ky" at end: emit literally
-                let p = std::mem::take(&mut self.pending);
-                self.kana.push_str(&p);
-                return;
             }
             // No row matches the whole input: take the longest row that
             // matches its start ("n" in "n1"), or else emit one character.
@@ -326,7 +378,7 @@ impl Composer {
                 .find_map(|i| t.exact.get(&self.pending[..i]).map(|e| (i, e)));
             if let Some((len, (out, rest))) = longest {
                 self.kana.push_str(out);
-                self.pending = format!("{rest}{}", &self.pending[len..]);
+                self.pending.replace_range(..len, rest);
             } else {
                 let first = self.pending.remove(0);
                 self.kana.push(first);
@@ -336,7 +388,12 @@ impl Composer {
 
     /// Resolve trailing input (e.g. a lone `n` becomes `ん`).
     pub fn flush(&mut self) {
-        self.resolve(&active(), true);
+        with_active(|t| self.resolve(t, true));
+    }
+
+    #[inline]
+    pub(crate) fn flush_with(&mut self, t: &Table) {
+        self.resolve(t, true);
     }
 
     pub fn backspace(&mut self) -> bool {
@@ -375,7 +432,7 @@ fn is_digit(c: char) -> bool {
 
 /// Convert a whole romaji string to hiragana.
 pub fn to_hiragana(romaji: &str) -> String {
-    active().to_hiragana(romaji)
+    with_active(|t| t.to_hiragana(romaji))
 }
 
 /// Reconstructs a readable spelling when the original keystrokes are unavailable.
@@ -554,6 +611,13 @@ mod tests {
         assert_eq!(t.to_hiragana("kaq"), "カん");
         assert_eq!(t.to_hiragana("ki;te"), "きって");
         assert_eq!(t.to_hiragana("zza"), "ざざ");
+    }
+
+    #[test]
+    fn flush_uses_a_shorter_rule_when_the_longer_rule_is_incomplete() {
+        let table = Table::new(&[Rule::new("a", "あ", ""), Rule::new("abc", "え", "")]);
+        assert_eq!(table.to_hiragana("ab"), "あb");
+        assert_eq!(table.to_hiragana("abc"), "え");
     }
 
     #[test]

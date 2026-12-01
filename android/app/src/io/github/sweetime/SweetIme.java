@@ -73,6 +73,10 @@ public final class SweetIme extends InputMethodService implements KeyboardView.L
     private EmojiPanel emojiPanel;
     private boolean emojiOpen;
     private boolean privateField;
+    /** The field is plain text that may contribute Alpha feedback (see feedbackField). */
+    private boolean feedbackField;
+    /** The current field's input type, shown in the feedback debug menu. */
+    private int fieldInputType;
     /** Direct English input (the あ/A key) or a field that wants no conversion. */
     private boolean english;
     /** The globe key's choice for ordinary text fields, kept across fields. */
@@ -140,6 +144,8 @@ public final class SweetIme extends InputMethodService implements KeyboardView.L
 
     private void cancelLive() {
         if (liveJob != null && refiner != null) refiner.removeCallbacks(liveJob);
+        // A newer reading replaces the running job: stop the model early.
+        if (liveJob != null && liveJob.started.get() && !liveJob.finished) Native.cancelRefine();
         liveJob = null;
         pendingEnter = null;
         main.removeCallbacks(enterTimeout);
@@ -264,9 +270,12 @@ public final class SweetIme extends InputMethodService implements KeyboardView.L
         if (!ready) return false;
         if (ctx == 0) {
             ctx = Native.create();
-            if (ctx != 0) Native.setPrivate(ctx, privateField);
-            String before = textBeforeCursor();
-            if (before != null) Native.setLeftContext(ctx, before);
+            if (ctx != 0) {
+                Native.setPrivate(ctx, privateField);
+                Native.setFeedbackField(ctx, feedbackField, fieldInputType);
+                String before = textBeforeCursor();
+                if (before != null) Native.setLeftContext(ctx, before);
+            }
         }
         return ctx != 0;
     }
@@ -438,6 +447,22 @@ public final class SweetIme extends InputMethodService implements KeyboardView.L
         return (int) (v * getResources().getDisplayMetrics().density);
     }
 
+    /**
+     * Alpha feedback is collected only from plain text fields: not from
+     * passwords, addresses, names, URLs, filters or any other variation.
+     * Web editors (WEB_EDIT_TEXT, used by browsers such as Firefox) and mail
+     * subjects count as plain text.
+     */
+    private static boolean feedbackField(int inputType) {
+        if ((inputType & EditorInfo.TYPE_MASK_CLASS) != EditorInfo.TYPE_CLASS_TEXT) return false;
+        int variation = inputType & EditorInfo.TYPE_MASK_VARIATION;
+        return variation == EditorInfo.TYPE_TEXT_VARIATION_NORMAL
+                || variation == EditorInfo.TYPE_TEXT_VARIATION_SHORT_MESSAGE
+                || variation == EditorInfo.TYPE_TEXT_VARIATION_LONG_MESSAGE
+                || variation == EditorInfo.TYPE_TEXT_VARIATION_EMAIL_SUBJECT
+                || variation == EditorInfo.TYPE_TEXT_VARIATION_WEB_EDIT_TEXT;
+    }
+
     @Override
     public void onStartInput(EditorInfo attr, boolean restarting) {
         super.onStartInput(attr, restarting);
@@ -456,7 +481,12 @@ public final class SweetIme extends InputMethodService implements KeyboardView.L
                 || (cls == EditorInfo.TYPE_CLASS_NUMBER
                     && variation == EditorInfo.TYPE_NUMBER_VARIATION_PASSWORD);
         privateField = fieldPassword || (attr.imeOptions & EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0;
-        if (ctx != 0) Native.setPrivate(ctx, privateField);
+        fieldInputType = attr.inputType;
+        feedbackField = !privateField && feedbackField(attr.inputType);
+        if (ctx != 0) {
+            Native.setPrivate(ctx, privateField);
+            Native.setFeedbackField(ctx, feedbackField, fieldInputType);
+        }
         if (clipboardPanel != null) clipboardPanel.setInputActive(false, privateField);
         clipboardOpen = false;
         emojiOpen = false;
@@ -523,6 +553,7 @@ public final class SweetIme extends InputMethodService implements KeyboardView.L
         cancelCloud();
         clearUndo();
         if (composing && ctx != 0) apply(Native.commitAll(ctx));
+        if (ready) Native.feedbackFlush();
         super.onFinishInput();
     }
 
@@ -556,7 +587,7 @@ public final class SweetIme extends InputMethodService implements KeyboardView.L
                 || newSelStart > candidatesEnd)) {
             cancelLive();
             cancelCloud();
-            Native.reset(ctx);
+            if (ctx != 0) Native.reset(ctx);
             composing = false;
             InputConnection ic = getCurrentInputConnection();
             if (ic != null) ic.finishComposingText();

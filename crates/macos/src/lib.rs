@@ -199,61 +199,80 @@ impl Context {
     }
 }
 
+/// Runs `f`, turning panics into `default` so they never abort the input
+/// method process across the C boundary.
+fn guard<T>(default: T, f: impl FnOnce() -> T) -> T {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or(default)
+}
+
 /// C entry points are declared in macos/bridge.h. The controller guarantees
 /// valid pointers and takes a copy of each snapshot before calling again.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sweet_macos_load(dictionary: *const c_char) -> bool {
-    if CONVERTER.get().is_some() {
-        return true;
+    if dictionary.is_null() {
+        return false;
     }
-    let path = unsafe { CStr::from_ptr(dictionary) };
-    let Ok(path) = path.to_str() else {
-        return false;
-    };
-    let Ok(dictionary) = Dictionary::open(path) else {
-        return false;
-    };
-    let converter = paths::with_user_data(Converter::new(dictionary));
-    let mut models = std::env::var_os("SWEET_IME_ZENZ")
-        .map(std::path::PathBuf::from)
-        .into_iter()
-        .chain(paths::zenz_file());
-    let model = models.find_map(|path| sweet_zenz::Zenz::load(&path).ok());
-    let converter = match model {
-        Some(model) => converter.with_reranker(Box::new(sweet_zenz::ZenzReranker::new(model))),
-        None => converter,
-    };
-    let _ = CONVERTER.set(converter);
-    true
+    guard(false, || {
+        if CONVERTER.get().is_some() {
+            return true;
+        }
+        let Ok(path) = (unsafe { CStr::from_ptr(dictionary) }).to_str() else {
+            return false;
+        };
+        let Ok(dictionary) = Dictionary::open(path) else {
+            return false;
+        };
+        let converter = paths::with_user_data(Converter::new(dictionary));
+        let mut models = std::env::var_os("SWEET_IME_ZENZ")
+            .map(std::path::PathBuf::from)
+            .into_iter()
+            .chain(paths::zenz_file());
+        let cache = paths::zenz_cache_dir();
+        let model = models.find_map(|path| match &cache {
+            Some(c) => sweet_zenz::Zenz::load_cached(&path, c).ok(),
+            None => sweet_zenz::Zenz::load(&path).ok(),
+        });
+        let converter = match model {
+            Some(model) => converter.with_reranker(Box::new(sweet_zenz::ZenzReranker::new(model))),
+            None => converter,
+        };
+        let _ = CONVERTER.set(converter);
+        true
+    })
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sweet_macos_new() -> *mut Context {
-    let Some(converter) = CONVERTER.get() else {
-        return std::ptr::null_mut();
-    };
-    let mut context = Context {
-        converter,
-        session: Session::new(),
-        keymap: Keymap::default(),
-        modifier_tap: ModifierTap::default(),
-        enabled: true,
-        live: None,
-        cloud: None,
-        snapshot: CString::default(),
-    };
-    context.reload();
-    Box::into_raw(Box::new(context))
+    guard(std::ptr::null_mut(), || {
+        let Some(converter) = CONVERTER.get() else {
+            return std::ptr::null_mut();
+        };
+        let mut context = Context {
+            converter,
+            session: Session::new(),
+            keymap: Keymap::default(),
+            modifier_tap: ModifierTap::default(),
+            enabled: true,
+            live: None,
+            cloud: None,
+            snapshot: CString::default(),
+        };
+        context.reload();
+        Box::into_raw(Box::new(context))
+    })
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sweet_macos_free(context: *mut Context) {
-    drop(unsafe { Box::from_raw(context) });
+    if context.is_null() {
+        return;
+    }
+    guard((), || drop(unsafe { Box::from_raw(context) }));
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sweet_macos_activate(context: &mut Context) {
-    context.reload();
+    guard((), || context.reload());
 }
 
 #[unsafe(no_mangle)]
@@ -263,8 +282,10 @@ pub extern "C" fn sweet_macos_key(
     character: u32,
     modifiers: u8,
 ) -> bool {
-    context.modifier_tap.press(0, false);
-    context.handle(vk, character, modifiers)
+    guard(false, || {
+        context.modifier_tap.press(0, false);
+        context.handle(vk, character, modifiers)
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -274,63 +295,67 @@ pub extern "C" fn sweet_macos_modifier(
     pressed: bool,
     alone: bool,
 ) -> bool {
-    if pressed {
-        context.modifier_tap.press(vk, alone);
-        false
-    } else {
-        context.modifier_tap.release(vk) && alone && context.handle(vk, 0, 0)
-    }
+    guard(false, || {
+        if pressed {
+            context.modifier_tap.press(vk, alone);
+            false
+        } else {
+            context.modifier_tap.release(vk) && alone && context.handle(vk, 0, 0)
+        }
+    })
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sweet_macos_select(context: &mut Context, row: usize) -> bool {
-    context.select(row)
+    guard(false, || context.select(row))
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sweet_macos_finish(context: &mut Context, commit: bool) {
-    context.finish(commit);
+    guard((), || context.finish(commit));
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sweet_macos_snapshot(context: &mut Context) -> *const c_char {
-    context.snapshot().as_ptr()
+    guard(std::ptr::null(), || context.snapshot().as_ptr())
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sweet_macos_live_pending(context: &Context) -> bool {
-    context.live.is_some() || context.cloud.is_some()
+    guard(false, || context.live.is_some() || context.cloud.is_some())
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sweet_macos_apply_live(context: &mut Context) -> bool {
-    if let Some(result) = context.cloud.as_ref().map(Receiver::try_recv) {
-        match result {
-            Ok(response) => {
-                context.cloud = None;
-                if context.session.apply_simeji(context.converter, response) {
-                    context.live = None;
-                    return true;
+    guard(false, || {
+        if let Some(result) = context.cloud.as_ref().map(Receiver::try_recv) {
+            match result {
+                Ok(response) => {
+                    context.cloud = None;
+                    if context.session.apply_simeji(context.converter, response) {
+                        context.live = None;
+                        return true;
+                    }
                 }
+                Err(TryRecvError::Disconnected) => {
+                    context.cloud = None;
+                    context.session.cancel_simeji();
+                }
+                Err(TryRecvError::Empty) => {}
             }
-            Err(TryRecvError::Disconnected) => {
-                context.cloud = None;
-                context.session.cancel_simeji();
+        }
+        match context.live.as_ref().map(Receiver::try_recv) {
+            Some(Ok((reading, surface))) => {
+                context.live = None;
+                context.session.apply_live(&reading, &surface)
             }
-            Err(TryRecvError::Empty) => {}
+            Some(Err(TryRecvError::Disconnected)) => {
+                context.live = None;
+                false
+            }
+            _ => false,
         }
-    }
-    match context.live.as_ref().map(Receiver::try_recv) {
-        Some(Ok((reading, surface))) => {
-            context.live = None;
-            context.session.apply_live(&reading, &surface)
-        }
-        Some(Err(TryRecvError::Disconnected)) => {
-            context.live = None;
-            false
-        }
-        _ => false,
-    }
+    })
 }
 
 #[cfg(test)]

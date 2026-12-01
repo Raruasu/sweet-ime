@@ -132,10 +132,17 @@ impl RomajiPage {
         let mut remove = None;
         card_frame(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
+            // Headings line up with the text inside the fields below.
             let column = |ui: &mut egui::Ui, text: &str, width: f32| {
-                ui.add_sized(
-                    [width, 20.0],
-                    egui::Label::new(RichText::new(text).strong()),
+                let inset = ui.spacing().button_padding.x;
+                ui.allocate_ui_with_layout(
+                    egui::vec2(width, 20.0),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.set_min_width(width);
+                        ui.add_space(inset);
+                        ui.label(RichText::new(text).strong());
+                    },
                 );
             };
             let scroll_reserve = ui.spacing().scroll.allocated_width();
@@ -197,7 +204,7 @@ impl RomajiPage {
                                 );
                             }
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                ui.add_space(6.0);
+                                ui.add_space(sweet_ui::metrics::S);
                                 if ui.small_button("削除").clicked() {
                                     remove = Some(i);
                                 }
