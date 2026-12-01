@@ -15,6 +15,21 @@ final class Native {
     static final int KEY_EXPAND = -7;
     static final int KEY_KANA_VARIANT = -8;
     static final int KEY_HALF_SPACE = -9;
+    static final int KEY_UP = -10;
+    static final int KEY_DOWN = -11;
+    static final int KEY_DELETE = -12;
+    static final int KEY_TAB = -13;
+    static final int KEY_HOME = -14;
+    static final int KEY_END = -15;
+    static final int KEY_PAGE_UP = -16;
+    static final int KEY_PAGE_DOWN = -17;
+    static final int KEY_SHRINK_SEGMENT = -18;
+    static final int KEY_EXTEND_SEGMENT = -19;
+    static final int KEY_TO_HIRAGANA = -20;
+    static final int KEY_TO_KATAKANA = -21;
+    static final int KEY_TO_HALF_KATAKANA = -22;
+    static final int KEY_TO_FULL_ASCII = -23;
+    static final int KEY_TO_HALF_ASCII = -24;
     /** Added to a letter typed with Shift. */
     static final int SHIFTED = 0x40000000;
 

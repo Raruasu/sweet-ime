@@ -26,6 +26,21 @@ pub const KEY_ESCAPE: i32 = -6;
 pub const KEY_EXPAND: i32 = -7;
 pub const KEY_KANA_VARIANT: i32 = -8;
 pub const KEY_HALF_SPACE: i32 = -9;
+pub const KEY_UP: i32 = -10;
+pub const KEY_DOWN: i32 = -11;
+pub const KEY_DELETE: i32 = -12;
+pub const KEY_TAB: i32 = -13;
+pub const KEY_HOME: i32 = -14;
+pub const KEY_END: i32 = -15;
+pub const KEY_PAGE_UP: i32 = -16;
+pub const KEY_PAGE_DOWN: i32 = -17;
+pub const KEY_SHRINK_SEGMENT: i32 = -18;
+pub const KEY_EXTEND_SEGMENT: i32 = -19;
+pub const KEY_TO_HIRAGANA: i32 = -20;
+pub const KEY_TO_KATAKANA: i32 = -21;
+pub const KEY_TO_HALF_KATAKANA: i32 = -22;
+pub const KEY_TO_FULL_ASCII: i32 = -23;
+pub const KEY_TO_HALF_ASCII: i32 = -24;
 /// Added to a letter typed with Shift.
 pub const SHIFTED: i32 = 0x4000_0000;
 
@@ -298,6 +313,21 @@ impl Context {
             KEY_ESCAPE => Key::Escape,
             KEY_KANA_VARIANT => Key::KanaVariant,
             KEY_HALF_SPACE => Key::HalfSpace,
+            KEY_UP => Key::Up,
+            KEY_DOWN => Key::Down,
+            KEY_DELETE => Key::Delete,
+            KEY_TAB => Key::Tab,
+            KEY_HOME => Key::Home,
+            KEY_END => Key::End,
+            KEY_PAGE_UP => Key::PageUp,
+            KEY_PAGE_DOWN => Key::PageDown,
+            KEY_SHRINK_SEGMENT => Key::ShrinkSegment,
+            KEY_EXTEND_SEGMENT => Key::ExtendSegment,
+            KEY_TO_HIRAGANA => Key::ToHiragana,
+            KEY_TO_KATAKANA => Key::ToKatakana,
+            KEY_TO_HALF_KATAKANA => Key::ToHalfKatakana,
+            KEY_TO_FULL_ASCII => Key::ToFullAscii,
+            KEY_TO_HALF_ASCII => Key::ToHalfAscii,
             c if c >= 0 && c & SHIFTED != 0 => {
                 Key::ShiftedLetter(char::from_u32((c & !SHIFTED) as u32)?)
             }
@@ -626,7 +656,99 @@ mod tests {
         assert_eq!(Context::key_of(KEY_SPACE), Some(Key::Space));
         assert_eq!(Context::key_of(KEY_HALF_SPACE), Some(Key::HalfSpace));
         assert_eq!(Context::key_of(KEY_KANA_VARIANT), Some(Key::KanaVariant));
+        assert_eq!(Context::key_of(KEY_UP), Some(Key::Up));
+        assert_eq!(Context::key_of(KEY_DOWN), Some(Key::Down));
+        assert_eq!(Context::key_of(KEY_DELETE), Some(Key::Delete));
+        assert_eq!(Context::key_of(KEY_TAB), Some(Key::Tab));
+        assert_eq!(Context::key_of(KEY_HOME), Some(Key::Home));
+        assert_eq!(Context::key_of(KEY_END), Some(Key::End));
+        assert_eq!(Context::key_of(KEY_PAGE_UP), Some(Key::PageUp));
+        assert_eq!(Context::key_of(KEY_PAGE_DOWN), Some(Key::PageDown));
+        assert_eq!(
+            Context::key_of(KEY_SHRINK_SEGMENT),
+            Some(Key::ShrinkSegment)
+        );
+        assert_eq!(
+            Context::key_of(KEY_EXTEND_SEGMENT),
+            Some(Key::ExtendSegment)
+        );
+        assert_eq!(Context::key_of(KEY_TO_HIRAGANA), Some(Key::ToHiragana));
+        assert_eq!(Context::key_of(KEY_TO_KATAKANA), Some(Key::ToKatakana));
+        assert_eq!(
+            Context::key_of(KEY_TO_HALF_KATAKANA),
+            Some(Key::ToHalfKatakana)
+        );
+        assert_eq!(Context::key_of(KEY_TO_FULL_ASCII), Some(Key::ToFullAscii));
+        assert_eq!(Context::key_of(KEY_TO_HALF_ASCII), Some(Key::ToHalfAscii));
         assert_eq!(Context::key_of(-100), None);
+    }
+
+    #[test]
+    fn hardware_keyboard_conversion_and_transliteration_keys() {
+        let dict = PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../data/system.dict"
+        ));
+        if !dict.exists() {
+            return;
+        }
+        let dir = std::env::temp_dir().join("sweet-android-test");
+        assert!(init(dict, dir.to_str().unwrap()));
+        let mut c = Context::new();
+        c.session.options.live_conversion = false;
+        c.session.options.suggestions = false;
+
+        // While idle, navigation and transliteration keys pass through to the app.
+        for key in [
+            KEY_UP,
+            KEY_DOWN,
+            KEY_DELETE,
+            KEY_TAB,
+            KEY_HOME,
+            KEY_END,
+            KEY_PAGE_UP,
+            KEY_PAGE_DOWN,
+            KEY_SHRINK_SEGMENT,
+            KEY_EXTEND_SEGMENT,
+            KEY_TO_HIRAGANA,
+            KEY_TO_KATAKANA,
+            KEY_TO_HALF_KATAKANA,
+            KEY_TO_FULL_ASCII,
+            KEY_TO_HALF_ASCII,
+        ] {
+            assert_eq!(c.key(key), None, "idle key {key} should pass through");
+        }
+
+        // F6..F10 transliterate the current reading.
+        for ch in "kanji".chars() {
+            c.key(ch as i32).unwrap();
+        }
+        let kata = c.key(KEY_TO_KATAKANA).unwrap();
+        assert_eq!(kata.split(FIELD).nth(1), Some("カンジ"));
+        let half_kata = c.key(KEY_TO_HALF_KATAKANA).unwrap();
+        assert_eq!(half_kata.split(FIELD).nth(1), Some("ｶﾝｼﾞ"));
+        let full_ascii = c.key(KEY_TO_FULL_ASCII).unwrap();
+        assert_eq!(full_ascii.split(FIELD).nth(1), Some("ｋａｎｊｉ"));
+        let half_ascii = c.key(KEY_TO_HALF_ASCII).unwrap();
+        assert_eq!(half_ascii.split(FIELD).nth(1), Some("kanji"));
+        let hira = c.key(KEY_TO_HIRAGANA).unwrap();
+        assert_eq!(hira.split(FIELD).nth(1), Some("かんじ"));
+        let done = c.key(KEY_ENTER).unwrap();
+        assert_eq!(done.split(FIELD).next(), Some("かんじ"));
+
+        // Down / Up navigate conversion candidates.
+        for ch in "kanji".chars() {
+            c.key(ch as i32).unwrap();
+        }
+        let first = c.key(KEY_SPACE).unwrap();
+        let first_sel: usize = first.split(FIELD).nth(5).unwrap().parse().unwrap();
+        let second = c.key(KEY_DOWN).unwrap();
+        let second_sel: usize = second.split(FIELD).nth(5).unwrap().parse().unwrap();
+        assert_ne!(first_sel, second_sel);
+        let back = c.key(KEY_UP).unwrap();
+        let back_sel: usize = back.split(FIELD).nth(5).unwrap().parse().unwrap();
+        assert_eq!(back_sel, first_sel);
+        c.key(KEY_ESCAPE).unwrap();
     }
 
     #[test]
