@@ -501,6 +501,8 @@ jobs:
     permissions:
       contents: read
       issues: write
+      # audit-check publishes its result as a check run.
+      checks: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
