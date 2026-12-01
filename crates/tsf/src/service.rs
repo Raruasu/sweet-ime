@@ -23,7 +23,7 @@ use windows::Win32::UI::TextServices::{
     TF_MOD_CONTROL, TF_MOD_SHIFT, TF_PRESERVEDKEY, TF_TMF_IMMERSIVEMODE, TfLayoutCode,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DestroyWindow, GetForegroundWindow, GetWindowThreadProcessId, IsWindow,
+    GetForegroundWindow, GetWindowThreadProcessId, IsWindow,
 };
 use windows_core::{BOOL, ComObject, GUID, IUnknownImpl, Interface, Ref, Result, implement};
 
@@ -350,28 +350,31 @@ impl TextService_Impl {
 
     fn show_taskbar_menu(&self, pt: POINT) {
         let open = self.is_open();
-        let private = self
+        let (private, gaming_mode, window_fade, candidate_font) = self
             .st
             .try_borrow()
-            .is_ok_and(|st| st.session.options.private_mode);
-        let (owner, transient) = match self.menu_owner() {
-            Some(hwnd) => (hwnd, false),
-            None => match crate::langbar::create_transient_menu_owner() {
-                Ok(hwnd) => (hwnd, true),
-                Err(e) => {
-                    crate::debug_log!("taskbar menu: owner creation failed: {e}");
-                    return;
-                }
-            },
-        };
+            .map(|st| {
+                (
+                    st.session.options.private_mode,
+                    st.session.options.gaming_mode,
+                    st.session.options.window_fade,
+                    st.candidate_font.clone(),
+                )
+            })
+            .unwrap_or_else(|_| (false, false, true, String::new()));
+        let owner = self.menu_owner();
         crate::debug_log!(
             "taskbar menu: open={open} private={private} owner={}",
-            crate::window_text(Some(owner))
+            crate::window_text(owner)
         );
-        let chosen = crate::langbar::track_popup_menu(owner, pt, open, private);
-        if transient {
-            let _ = unsafe { DestroyWindow(owner) };
-        }
+        let config = crate::taskbar_menu::MenuConfig {
+            open,
+            private,
+            gaming_mode,
+            window_fade,
+            font_family: &candidate_font,
+        };
+        let chosen = crate::taskbar_menu::show(owner, pt, &config);
         crate::debug_log!("taskbar menu: chosen={chosen:?}");
         if let Some(id) = chosen {
             self.on_menu(id);

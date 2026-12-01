@@ -16,6 +16,7 @@ mod langbar;
 mod mode_indicator;
 mod pixels;
 mod service;
+mod taskbar_menu;
 
 use std::ffi::c_void;
 use std::path::PathBuf;

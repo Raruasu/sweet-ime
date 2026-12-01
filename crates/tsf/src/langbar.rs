@@ -4,15 +4,26 @@
 
 use std::cell::{Cell, RefCell};
 
-use windows::Win32::Foundation::{E_INVALIDARG, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{E_INVALIDARG, POINT, RECT};
+use windows::Win32::Graphics::Direct2D::Common::{
+    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
+};
+use windows::Win32::Graphics::Direct2D::{
+    D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
+    D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+    D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory, ID2D1Factory, ID2D1RenderTarget,
+};
+use windows::Win32::Graphics::DirectWrite::{
+    DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+    DWRITE_TEXT_ALIGNMENT_CENTER, DWriteCreateFactory, IDWriteFactory,
+};
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{
     ANTIALIASED_QUALITY, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CLIP_DEFAULT_PRECIS, CreateBitmap,
     CreateCompatibleDC, CreateDIBSection, CreateFontW, DEFAULT_CHARSET, DIB_RGB_COLORS, DT_CENTER,
-    DT_SINGLELINE, DT_VCENTER, DeleteDC, DeleteObject, DrawTextW, FW_BOLD, GdiFlush,
-    GetMonitorInfoW, HBITMAP, HGDIOBJ, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
-    OUT_DEFAULT_PRECIS, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
+    DT_SINGLELINE, DT_VCENTER, DeleteDC, DeleteObject, DrawTextW, FW_BOLD, GdiFlush, HBITMAP, HDC,
+    HGDIOBJ, OUT_DEFAULT_PRECIS, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
 };
-use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetSystemMetricsForDpi};
 use windows::Win32::UI::TextServices::{
     GUID_LBI_INPUTMODE, ITfLangBarItem, ITfLangBarItem_Impl, ITfLangBarItemButton,
@@ -21,26 +32,19 @@ use windows::Win32::UI::TextServices::{
     TF_LBI_STYLE_SHOWNINTRAY, TF_LBI_TEXT, TF_LBI_TOOLTIP, TF_LBMENUF_CHECKED,
     TF_LBMENUF_RADIOCHECKED, TF_LBMENUF_SEPARATOR, TfLBIClick,
 };
-use windows::Win32::UI::WindowsAndMessaging::{
-    CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
-    GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId, HICON, HMENU, ICONINFO,
-    InsertMenuItemW, MENU_ITEM_TYPE, MENUITEMINFOW, MFS_CHECKED, MFS_ENABLED, MFT_RADIOCHECK,
-    MFT_SEPARATOR, MFT_STRING, MIIM_FTYPE, MIIM_ID, MIIM_STATE, MIIM_STRING, PostMessageW,
-    RegisterClassExW, SM_CXSMICON, SetForegroundWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
-    TPM_LEFTBUTTON, TPM_NONOTIFY, TPM_RETURNCMD, TrackPopupMenuEx, WM_NULL, WNDCLASSEXW,
-    WS_EX_TOOLWINDOW, WS_POPUP,
-};
-use windows_core::{BSTR, GUID, IUnknown, Interface, PCWSTR, PWSTR, Ref, Result, implement, w};
+use windows::Win32::UI::WindowsAndMessaging::{CreateIconIndirect, HICON, ICONINFO, SM_CXSMICON};
+use windows_core::{BSTR, GUID, IUnknown, Interface, Ref, Result, implement, w};
+use windows_numerics::Vector2;
 
 use crate::CLSID_SWEET_IME;
+use crate::candidate_window::{create_text_format, rgb, wide};
+use crate::pixels::PRIVATE_RED;
 
 const SINK_COOKIE: u32 = 0x5357_4545;
 // olectl.h
 const CONNECT_E_NOCONNECTION: windows_core::HRESULT = windows_core::HRESULT(0x8004_0200_u32 as i32);
 const CONNECT_E_CANNOTCONNECT: windows_core::HRESULT =
     windows_core::HRESULT(0x8004_0202_u32 as i32);
-
-const MENU_OWNER_CLASS: PCWSTR = w!("SweetImeMenuOwner");
 
 /// Menu commands shared by the popup menu and `ITfMenu`.
 pub const MENU_ROMAN: u32 = 1;
@@ -168,7 +172,7 @@ impl ModeButton {
             return;
         }
         // Take the handler out across the call: left-click re-enters set_open,
-        // and right-click runs TrackPopupMenuEx's modal message loop.
+        // and right-click runs the popup menu's modal message loop.
         let f = self.on_event.borrow_mut().take();
         if let Some(f) = f {
             f(event);
@@ -307,122 +311,6 @@ impl ITfSource_Impl for ModeButton_Impl {
     }
 }
 
-/// Builds the native Win32 popup menu shown on right-click.
-pub(crate) fn build_popup_menu(open: bool, private: bool) -> Result<HMENU> {
-    let menu = unsafe { CreatePopupMenu() }?;
-    for (pos, entry) in menu_entries(open, private).into_iter().enumerate() {
-        let res = if entry.flags & TF_LBMENUF_SEPARATOR != 0 {
-            let mii = MENUITEMINFOW {
-                cbSize: std::mem::size_of::<MENUITEMINFOW>() as u32,
-                fMask: MIIM_FTYPE,
-                fType: MFT_SEPARATOR,
-                ..Default::default()
-            };
-            unsafe { InsertMenuItemW(menu, pos as u32, true, &mii) }
-        } else {
-            let mut label: Vec<u16> = entry.label.encode_utf16().chain(Some(0)).collect();
-            let f_type = MFT_STRING
-                | if matches!(entry.id, MENU_ROMAN | MENU_DIRECT) {
-                    MFT_RADIOCHECK
-                } else {
-                    MENU_ITEM_TYPE(0)
-                };
-            let f_state = if entry.flags & (TF_LBMENUF_RADIOCHECKED | TF_LBMENUF_CHECKED) != 0 {
-                MFS_CHECKED
-            } else {
-                MFS_ENABLED
-            };
-            let mii = MENUITEMINFOW {
-                cbSize: std::mem::size_of::<MENUITEMINFOW>() as u32,
-                fMask: MIIM_ID | MIIM_FTYPE | MIIM_STRING | MIIM_STATE,
-                fType: f_type,
-                fState: f_state,
-                wID: entry.id,
-                dwTypeData: PWSTR(label.as_mut_ptr()),
-                ..Default::default()
-            };
-            unsafe { InsertMenuItemW(menu, pos as u32, true, &mii) }
-        };
-        if let Err(e) = res {
-            let _ = unsafe { DestroyMenu(menu) };
-            return Err(e);
-        }
-    }
-    Ok(menu)
-}
-
-/// Shows the taskbar popup menu at `pt` and returns the selected command ID.
-pub(crate) fn track_popup_menu(owner: HWND, pt: POINT, open: bool, private: bool) -> Option<u32> {
-    let menu = build_popup_menu(open, private).ok()?;
-    let mut pos = POINT::default();
-    if unsafe { GetCursorPos(&mut pos) }.is_err() {
-        pos = pt;
-    }
-    let mut mi = MONITORINFO {
-        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-        ..Default::default()
-    };
-    let monitor = unsafe { MonitorFromPoint(pos, MONITOR_DEFAULTTONEAREST) };
-    if unsafe { GetMonitorInfoW(monitor, &mut mi) }.as_bool() {
-        pos.x = pos.x.clamp(mi.rcWork.left, mi.rcWork.right);
-    }
-    let same_thread = unsafe {
-        let fg = GetForegroundWindow();
-        !fg.is_invalid() && GetWindowThreadProcessId(fg, None) == GetCurrentThreadId()
-    };
-    if !same_thread {
-        let _ = unsafe { SetForegroundWindow(owner) };
-    }
-    let flags = TPM_NONOTIFY | TPM_RETURNCMD | TPM_LEFTALIGN | TPM_BOTTOMALIGN | TPM_LEFTBUTTON;
-    let cmd = unsafe { TrackPopupMenuEx(menu, flags.0, pos.x, pos.y, owner, None) };
-    unsafe {
-        let _ = PostMessageW(Some(owner), WM_NULL, WPARAM(0), LPARAM(0));
-        let _ = DestroyMenu(menu);
-    }
-    u32::try_from(cmd.0).ok().filter(|&id| id != 0)
-}
-
-unsafe extern "system" fn menu_owner_wndproc(
-    hwnd: HWND,
-    msg: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
-    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
-}
-
-/// Creates a hidden window on the current thread to own the popup menu when
-/// the host has no thread window.
-pub(crate) fn create_transient_menu_owner() -> Result<HWND> {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| unsafe {
-        let wc = WNDCLASSEXW {
-            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
-            lpfnWndProc: Some(menu_owner_wndproc),
-            hInstance: crate::dll_instance(),
-            lpszClassName: MENU_OWNER_CLASS,
-            ..Default::default()
-        };
-        RegisterClassExW(&wc);
-    });
-    unsafe {
-        CreateWindowExW(
-            WS_EX_TOOLWINDOW,
-            MENU_OWNER_CLASS,
-            PCWSTR::null(),
-            WS_POPUP,
-            0,
-            0,
-            0,
-            0,
-            None,
-            None,
-            Some(crate::dll_instance()),
-            None,
-        )
-    }
-}
-
 /// Whether the taskbar uses the light theme (dark glyph needed).
 fn light_taskbar() -> bool {
     crate::candidate_window::read_dword(
@@ -432,36 +320,111 @@ fn light_taskbar() -> bool {
     .is_some_and(|v| v != 0)
 }
 
-/// Renders `text` into a small-icon-sized HICON with premultiplied alpha.
-fn make_icon(text: &str, private: bool) -> Result<HICON> {
-    let dpi = unsafe { GetDpiForSystem() }.max(96);
-    let size = unsafe { GetSystemMetricsForDpi(SM_CXSMICON, dpi) }.max(16);
-    let light = light_taskbar();
+fn render_icon_d2d(dc: HDC, size: i32, text: &str, light: bool, private: bool) -> Result<()> {
+    let d2d: ID2D1Factory = unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None) }?;
+    let dwrite: IDWriteFactory = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED) }?;
+    let font_size = size as f32 * if text == "A" { 0.94 } else { 0.90 };
+    let format = create_text_format(&dwrite, "", font_size, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
     unsafe {
-        let dc = CreateCompatibleDC(None);
-        let bmi = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: size,
-                biHeight: -size, // top-down
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB.0,
-                ..Default::default()
+        format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+        format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+    }
+    let side = size as f32;
+    let layout = unsafe { dwrite.CreateTextLayout(&wide(text), &format, side, side)? };
+    let props = D2D1_RENDER_TARGET_PROPERTIES {
+        r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+        pixelFormat: D2D1_PIXEL_FORMAT {
+            format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+        },
+        dpiX: 96.0,
+        dpiY: 96.0,
+        ..Default::default()
+    };
+    let target = unsafe { d2d.CreateDCRenderTarget(&props)? };
+    let rc = RECT {
+        left: 0,
+        top: 0,
+        right: size,
+        bottom: size,
+    };
+    unsafe { target.BindDC(dc, &rc)? };
+    let rt: ID2D1RenderTarget = target.cast()?;
+    let fg = if light {
+        rgb(24, 24, 24, 1.0)
+    } else {
+        rgb(255, 255, 255, 1.0)
+    };
+    let halo_col = if light {
+        rgb(255, 255, 255, 0.78)
+    } else {
+        rgb(20, 20, 20, 0.80)
+    };
+    let red_col = rgb(
+        PRIVATE_RED.0 as u8,
+        PRIVATE_RED.1 as u8,
+        PRIVATE_RED.2 as u8,
+        1.0,
+    );
+    unsafe {
+        rt.SetDpi(96.0, 96.0);
+        rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+        rt.BeginDraw();
+        rt.Clear(Some(&D2D1_COLOR_F {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 0.0,
+        }));
+        let fg_brush = rt.CreateSolidColorBrush(&fg, None)?;
+        rt.DrawTextLayout(
+            Vector2 {
+                X: 0.0,
+                Y: -side * 0.03,
             },
-            ..Default::default()
-        };
-        let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
-        let color = match CreateDIBSection(Some(dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0) {
-            Ok(bmp) => bmp,
-            Err(e) => {
-                let _ = DeleteDC(dc);
-                return Err(e);
-            }
-        };
-        let old_bmp = SelectObject(dc, HGDIOBJ(color.0));
-        // GDI text has no alpha: draw white on black and use the coverage
-        // as premultiplied alpha.
+            &layout,
+            &fg_brush,
+            D2D1_DRAW_TEXT_OPTIONS_NONE,
+        );
+        if private {
+            let radius = (side * 0.21).max(2.6);
+            let center = Vector2 {
+                X: side - radius - 0.5,
+                Y: side - radius - 0.5,
+            };
+            let halo_brush = rt.CreateSolidColorBrush(&halo_col, None)?;
+            rt.FillEllipse(
+                &D2D1_ELLIPSE {
+                    point: center,
+                    radiusX: radius + 1.0,
+                    radiusY: radius + 1.0,
+                },
+                &halo_brush,
+            );
+            let red_brush = rt.CreateSolidColorBrush(&red_col, None)?;
+            rt.FillEllipse(
+                &D2D1_ELLIPSE {
+                    point: center,
+                    radiusX: radius,
+                    radiusY: radius,
+                },
+                &red_brush,
+            );
+        }
+        rt.EndDraw(None, None)
+    }
+}
+
+unsafe fn draw_icon_gdi(
+    dc: HDC,
+    bits: *mut std::ffi::c_void,
+    size: i32,
+    text: &str,
+    light: bool,
+    private: bool,
+) {
+    unsafe {
+        // GDI text has no alpha: draw white on black and use coverage as premultiplied alpha.
         let font = CreateFontW(
             -(size * 15 / 16),
             0,
@@ -505,14 +468,48 @@ fn make_icon(text: &str, private: bool) -> Result<HICON> {
             *p = (a << 24) | (ch << 16) | (ch << 8) | ch;
         }
         if private {
-            // A red corner dot marks private mode without hiding the mode glyph.
             let radius = (size as f32 * 0.22).max(2.5);
             let center = (size as f32 - radius - 0.5, size as f32 - radius - 0.5);
             crate::pixels::paint_private_dot(px, size, size, center, radius, true);
         }
         SelectObject(dc, old_font);
-        SelectObject(dc, old_bmp);
         let _ = DeleteObject(HGDIOBJ(font.0));
+    }
+}
+
+/// Renders `text` into a small-icon-sized HICON with premultiplied alpha.
+fn make_icon(text: &str, private: bool) -> Result<HICON> {
+    let dpi = unsafe { GetDpiForSystem() }.max(96);
+    let size = unsafe { GetSystemMetricsForDpi(SM_CXSMICON, dpi) }.max(16);
+    let light = light_taskbar();
+    unsafe {
+        let dc = CreateCompatibleDC(None);
+        let bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: size,
+                biHeight: -size, // top-down
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
+        let color = match CreateDIBSection(Some(dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0) {
+            Ok(bmp) => bmp,
+            Err(e) => {
+                let _ = DeleteDC(dc);
+                return Err(e);
+            }
+        };
+        let old_bmp = SelectObject(dc, HGDIOBJ(color.0));
+        if render_icon_d2d(dc, size, text, light, private).is_err() {
+            draw_icon_gdi(dc, bits, size, text, light, private);
+        }
+        let _ = GdiFlush();
+        SelectObject(dc, old_bmp);
         let _ = DeleteDC(dc);
         let stride = (size as usize).div_ceil(16) * 2;
         let mask_bits = vec![0u8; stride * size as usize];
@@ -539,9 +536,7 @@ mod tests {
     use windows::Win32::UI::TextServices::{
         ITfLangBarItemSink_Impl, ITfMenu_Impl, TF_LBI_STYLE_BTN_MENU,
     };
-    use windows::Win32::UI::WindowsAndMessaging::{
-        DestroyIcon, GetIconInfo, GetMenuItemCount, GetMenuItemInfoW,
-    };
+    use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo};
     use windows_core::{ComObject, OutRef, PCWSTR};
 
     #[implement(ITfLangBarItemSink)]
@@ -695,58 +690,6 @@ mod tests {
     }
 
     #[test]
-    fn popup_menu_reflects_mode_and_private_switch() {
-        unsafe {
-            for (open, private) in [(true, false), (false, true)] {
-                let menu = build_popup_menu(open, private).unwrap();
-                assert_eq!(GetMenuItemCount(Some(menu)), 7);
-
-                let read = |pos: u32| {
-                    let mut buf = [0u16; 64];
-                    let mut mii = MENUITEMINFOW {
-                        cbSize: std::mem::size_of::<MENUITEMINFOW>() as u32,
-                        fMask: MIIM_ID | MIIM_FTYPE | MIIM_STATE | MIIM_STRING,
-                        dwTypeData: PWSTR(buf.as_mut_ptr()),
-                        cch: buf.len() as u32,
-                        ..Default::default()
-                    };
-                    GetMenuItemInfoW(menu, pos, true, &mut mii).unwrap();
-                    let label = String::from_utf16_lossy(&buf[..mii.cch as usize]);
-                    (mii.wID, mii.fType, mii.fState, label)
-                };
-
-                let (id0, ty0, st0, lbl0) = read(0);
-                assert_eq!((id0, lbl0.as_str()), (MENU_ROMAN, "ローマ字"));
-                assert_ne!(ty0.0 & MFT_RADIOCHECK.0, 0);
-                assert_eq!(st0.0 & MFS_CHECKED.0 != 0, open);
-
-                let (id1, ty1, st1, lbl1) = read(1);
-                assert_eq!((id1, lbl1.as_str()), (MENU_DIRECT, "直接入力"));
-                assert_ne!(ty1.0 & MFT_RADIOCHECK.0, 0);
-                assert_eq!(st1.0 & MFS_CHECKED.0 != 0, !open);
-
-                let (_, ty2, _, _) = read(2);
-                assert_ne!(ty2.0 & MFT_SEPARATOR.0, 0);
-
-                let (id3, _, st3, lbl3) = read(3);
-                assert_eq!((id3, lbl3.as_str()), (MENU_PRIVATE, "プライベートモード"));
-                assert_eq!(st3.0 & MFS_CHECKED.0 != 0, private);
-
-                let (_, ty4, _, _) = read(4);
-                assert_ne!(ty4.0 & MFT_SEPARATOR.0, 0);
-
-                let (id5, _, _, lbl5) = read(5);
-                assert_eq!((id5, lbl5.as_str()), (MENU_SETTINGS, "設定"));
-
-                let (id6, _, _, lbl6) = read(6);
-                assert_eq!((id6, lbl6.as_str()), (MENU_ABOUT, "Sweet IME について"));
-
-                DestroyMenu(menu).unwrap();
-            }
-        }
-    }
-
-    #[test]
     fn icon_renders_premultiplied_glyph_and_red_private_dot() {
         for (t, private) in [("あ", false), ("A", false), ("あ", true)] {
             let icon = super::make_icon(t, private).expect("icon");
@@ -788,6 +731,10 @@ mod tests {
                 assert_eq!(
                     pixels[0], 0,
                     "transparent background stays premultiplied zero"
+                );
+                assert!(
+                    pixels.iter().any(|&p| (p >> 24) > 0),
+                    "icon renders visible glyph pixels"
                 );
                 if private {
                     let has_red = pixels.iter().any(|&p| {

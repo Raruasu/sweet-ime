@@ -30,9 +30,10 @@ use windows::Win32::Graphics::Direct2D::{
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_METRICS, DWRITE_TRIMMING,
-    DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory,
-    IDWriteFactory, IDWriteFontCollection, IDWriteTextFormat, IDWriteTextLayout,
+    DWRITE_FONT_WEIGHT, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+    DWRITE_TEXT_METRICS, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+    DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteFontCollection,
+    IDWriteTextFormat, IDWriteTextLayout,
 };
 use windows::Win32::Graphics::Dwm::{
     DWMWA_BORDER_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
@@ -96,16 +97,21 @@ const FADE_OUT_MS: f32 = 90.0;
 const SLIDE_MS: f32 = 70.0;
 const RESIZE_MS: f32 = 110.0;
 
-fn candidate_format(dwrite: &IDWriteFactory, family: &str) -> Result<IDWriteTextFormat> {
+pub(crate) fn create_text_format(
+    dwrite: &IDWriteFactory,
+    family: &str,
+    size: f32,
+    weight: DWRITE_FONT_WEIGHT,
+) -> Result<IDWriteTextFormat> {
     let locale = w!("ja-jp");
     let create = |name: PCWSTR, collection: Option<&IDWriteFontCollection>| unsafe {
         dwrite.CreateTextFormat(
             name,
             collection,
-            DWRITE_FONT_WEIGHT_NORMAL,
+            weight,
             DWRITE_FONT_STYLE_NORMAL,
             DWRITE_FONT_STRETCH_NORMAL,
-            FONT_SIZE,
+            size,
             locale,
         )
     };
@@ -134,19 +140,24 @@ fn candidate_format(dwrite: &IDWriteFactory, family: &str) -> Result<IDWriteText
     create(w!("Yu Gothic UI"), None)
 }
 
-#[derive(Clone, Copy)]
-struct Palette {
-    bg: D2D1_COLOR_F,
-    bg_alpha: f32,
-    acrylic: Option<(bool, AcrylicBlur)>,
-    text: D2D1_COLOR_F,
-    sub: D2D1_COLOR_F,
-    hover: D2D1_COLOR_F,
-    accent: D2D1_COLOR_F,
-    border: COLORREF,
+fn candidate_format(dwrite: &IDWriteFactory, family: &str) -> Result<IDWriteTextFormat> {
+    create_text_format(dwrite, family, FONT_SIZE, DWRITE_FONT_WEIGHT_NORMAL)
 }
 
-fn rgb(r: u8, g: u8, b: u8, a: f32) -> D2D1_COLOR_F {
+#[derive(Clone, Copy)]
+pub(crate) struct Palette {
+    pub(crate) bg: D2D1_COLOR_F,
+    pub(crate) bg_alpha: f32,
+    pub(crate) acrylic: Option<(bool, AcrylicBlur)>,
+    pub(crate) text: D2D1_COLOR_F,
+    pub(crate) sub: D2D1_COLOR_F,
+    pub(crate) hover: D2D1_COLOR_F,
+    pub(crate) accent: D2D1_COLOR_F,
+    pub(crate) border: COLORREF,
+    pub(crate) dark: bool,
+}
+
+pub(crate) fn rgb(r: u8, g: u8, b: u8, a: f32) -> D2D1_COLOR_F {
     D2D1_COLOR_F {
         r: r as f32 / 255.0,
         g: g as f32 / 255.0,
@@ -223,7 +234,7 @@ fn windows_accent(dark: bool) -> Option<D2D1_COLOR_F> {
     })
 }
 
-fn palette() -> Palette {
+pub(crate) fn palette() -> Palette {
     let theme = crate::theme();
     let custom = (theme == sweet_engine::Theme::Custom).then(sweet_engine::paths::load_user_theme);
     let c = custom.map_or_else(|| theme.colors(system_light()), |theme| theme.colors());
@@ -251,6 +262,7 @@ fn palette() -> Palette {
         accent,
         // COLORREF is 0x00BBGGRR.
         border: COLORREF(u32::from(b.0) | u32::from(b.1) << 8 | u32::from(b.2) << 16),
+        dark: c.dark,
     }
 }
 
@@ -509,7 +521,7 @@ fn with_state<R>(hwnd: HWND, f: impl FnOnce(&mut State) -> R) -> Option<R> {
     })
 }
 
-fn wide(s: &str) -> Vec<u16> {
+pub(crate) fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().collect()
 }
 
@@ -566,11 +578,17 @@ unsafe extern "system" fn backdrop_proc(
 
 // DWM backdrops require a redirected window. Keep the material directly below
 // the layered candidate surface, which is also used in immersive hosts.
-struct Backdrop {
+pub(crate) struct Backdrop {
     alive: Rc<std::cell::Cell<bool>>,
     hwnd: HWND,
     appearance: (bool, AcrylicBlur),
     composition: Option<BlurComposition>,
+}
+
+impl Backdrop {
+    pub(crate) fn hwnd(&self) -> HWND {
+        self.hwnd
+    }
 }
 
 impl Drop for Backdrop {
@@ -584,7 +602,8 @@ impl Drop for Backdrop {
     }
 }
 
-fn create_backdrop(owner: Option<HWND>, dark: bool, blur: AcrylicBlur) -> Result<Backdrop> {
+pub(crate) fn create_backdrop(owner: Option<HWND>, dark: bool, blur: AcrylicBlur) -> Result<Backdrop> {
+    register_class();
     unsafe {
         let hwnd = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
@@ -1224,12 +1243,12 @@ impl Drop for CandidateWindow {
     }
 }
 
-struct RainbowBorder {
+pub(crate) struct RainbowBorder {
     colors: ID2D1LinearGradientBrush,
     glint: ID2D1LinearGradientBrush,
 }
 
-fn make_rainbow_border(rt: &ID2D1RenderTarget) -> Result<RainbowBorder> {
+pub(crate) fn make_rainbow_border(rt: &ID2D1RenderTarget) -> Result<RainbowBorder> {
     // Match the first and last color so the repeating gradient has no seam.
     let colors = [
         (255, 20, 103),
@@ -1274,7 +1293,7 @@ fn make_rainbow_border(rt: &ID2D1RenderTarget) -> Result<RainbowBorder> {
     })
 }
 
-fn draw_rainbow_border(
+pub(crate) fn draw_rainbow_border(
     rt: &ID2D1RenderTarget,
     brushes: &RainbowBorder,
     width: f32,
@@ -1334,7 +1353,7 @@ enum RenderBackend {
 
 /// The Search compositor can leave an HWND render target blank. An owned
 /// layered popup can receive the complete candidate image in one update.
-struct LayeredBitmap {
+pub(crate) struct LayeredBitmap {
     dc: HDC,
     bitmap: HBITMAP,
     previous: HGDIOBJ,
@@ -1342,7 +1361,7 @@ struct LayeredBitmap {
 }
 
 impl LayeredBitmap {
-    fn new(size: D2D_SIZE_U) -> Result<Self> {
+    pub(crate) fn new(size: D2D_SIZE_U) -> Result<Self> {
         let info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
@@ -1387,7 +1406,11 @@ impl LayeredBitmap {
         }
     }
 
-    fn present(&self, hwnd: HWND, alpha: u8, per_pixel_alpha: bool) -> Result<()> {
+    pub(crate) fn dc(&self) -> HDC {
+        self.dc
+    }
+
+    pub(crate) fn present(&self, hwnd: HWND, alpha: u8, per_pixel_alpha: bool) -> Result<()> {
         let size = SIZE {
             cx: self.size.width as i32,
             cy: self.size.height as i32,
