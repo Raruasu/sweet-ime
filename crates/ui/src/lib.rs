@@ -87,12 +87,7 @@ fn install_fonts(ctx: &egui::Context) {
             .or_insert_with_key(|path| std::fs::read(path).ok().map(egui::FontData::from_owned));
         if let Some(mut data) = data.clone() {
             data.index = index;
-            match name.as_str() {
-                // Yu Gothic UI uses standard Windows UI line metrics; center ink cleanly at -0.05.
-                "yugothic" => data.tweak.y_offset_factor = -0.05,
-                "meiryo" | "hiragino" | "ja" => data.tweak.y_offset_factor = 0.25,
-                _ => {}
-            }
+            data.tweak.y_offset_factor = y_offset_factor_for(&name);
             fonts
                 .font_data
                 .insert(name.clone(), std::sync::Arc::new(data));
@@ -106,6 +101,21 @@ fn install_fonts(ctx: &egui::Context) {
         }
     }
     ctx.set_fonts(fonts);
+}
+
+/// Vertical glyph nudge for a primary font, as a fraction of the font size.
+///
+/// egui centers the line box, but each font puts its ink at a different
+/// height inside it. Measured against the ink bounds: Yu Gothic UI needs
+/// -0.05, Noto Sans CJK (fontconfig's Linux Japanese match) needs -0.15,
+/// and Meiryo / Hiragino need +0.25.
+fn y_offset_factor_for(name: &str) -> f32 {
+    match name {
+        "yugothic" => -0.05,
+        "meiryo" | "hiragino" => 0.25,
+        "ja" => -0.15,
+        _ => 0.0,
+    }
 }
 
 /// UI fonts in fallback order, as (name, file, face index).
@@ -863,6 +873,15 @@ pub fn primary_button(ui: &egui::Ui, text: &str) -> egui::Button<'static> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn primary_font_vertical_offsets_follow_the_font_metrics() {
+        assert_eq!(super::y_offset_factor_for("yugothic"), -0.05);
+        assert_eq!(super::y_offset_factor_for("meiryo"), 0.25);
+        assert_eq!(super::y_offset_factor_for("hiragino"), 0.25);
+        assert_eq!(super::y_offset_factor_for("ja"), -0.15);
+        assert_eq!(super::y_offset_factor_for("fontconfig-3"), 0.0);
+    }
+
     #[test]
     fn fontconfig_keeps_multilingual_fallbacks_after_japanese() {
         let fonts = super::fontconfig_fonts(concat!(
