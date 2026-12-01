@@ -1,6 +1,6 @@
 //! GPT-2 forward pass with a KV cache, loading HF safetensors (F32/BF16/F16).
 
-use std::cell::RefCell;
+use std::sync::Mutex;
 
 use crate::kernels::{
     Q8Matrix, attention_row_f32, gelu_f32, layer_norm_f32, log_normalizer_f32, matmul_q8_bias,
@@ -25,24 +25,21 @@ struct ForwardScratch {
 }
 
 impl ForwardScratch {
-    fn trim(&mut self, max_elems: usize, max_logits: usize) {
-        for buf in [
-            &mut self.x,
-            &mut self.h,
-            &mut self.qkv,
-            &mut self.att,
-            &mut self.ff,
-            &mut self.hf,
-        ] {
-            if buf.capacity() > max_elems {
+    fn trim(&mut self, e: usize, vsz: usize) {
+        let trim_buf = |buf: &mut Vec<f32>, cap: usize| {
+            if buf.capacity() > cap {
                 buf.clear();
-                buf.shrink_to(max_elems);
+                buf.shrink_to(cap);
             }
-        }
-        if self.logits.capacity() > max_logits {
-            self.logits.clear();
-            self.logits.shrink_to(max_logits);
-        }
+        };
+        let row_cap = 64 * e;
+        trim_buf(&mut self.x, row_cap);
+        trim_buf(&mut self.h, row_cap);
+        trim_buf(&mut self.att, row_cap);
+        trim_buf(&mut self.hf, row_cap);
+        trim_buf(&mut self.qkv, 64 * 3 * e);
+        trim_buf(&mut self.ff, 64 * 4 * e);
+        trim_buf(&mut self.logits, 32 * vsz);
         if self.anc_data.capacity() > 4096 {
             self.anc_data.clear();
             self.anc_data.shrink_to(4096);
@@ -58,9 +55,9 @@ fn scratch_prefix(buffer: &mut Vec<f32>, len: usize) -> &mut [f32] {
     &mut buffer[..len]
 }
 
-thread_local! {
-    static FORWARD_SCRATCH: RefCell<ForwardScratch> = RefCell::new(ForwardScratch::default());
-}
+/// Shared single-slot scratch buffer: avoids retaining one multi-megabyte
+/// scratch buffer per Rayon worker thread in long-running IME processes.
+static FORWARD_SCRATCH: Mutex<Option<ForwardScratch>> = Mutex::new(None);
 
 #[derive(Clone, Copy, Debug)]
 pub struct Config {
@@ -167,9 +164,13 @@ fn layer_norm(x: &[f32], w: &[f32], b: &[f32], eps: f32, out: &mut [f32]) {
 }
 
 fn gelu_new(v: &mut [f32]) {
-    if v.len() >= 131_072 {
+    if v.len() >= 49_152 {
         use rayon::prelude::*;
-        crate::kernels::pool().install(|| v.par_chunks_mut(16_384).for_each(gelu_f32));
+        if crate::kernels::pool().current_thread_index().is_some() {
+            v.par_chunks_mut(16_384).for_each(gelu_f32);
+        } else {
+            crate::kernels::pool().install(|| v.par_chunks_mut(16_384).for_each(gelu_f32));
+        }
     } else {
         gelu_f32(v);
     }
@@ -259,21 +260,24 @@ impl Model {
     }
 
     /// Consumes logits directly from the reusable forward scratch buffer.
-    pub(crate) fn forward_with<T>(
+    pub(crate) fn forward_with<T: Send>(
         &self,
         tokens: &[u32],
         cache: &mut KvCache,
         want_all: bool,
-        consume: impl FnOnce(&[f32]) -> T,
+        consume: impl FnOnce(&[f32]) -> T + Send,
     ) -> T {
-        self.forward_impl(
-            tokens,
-            None,
-            cache,
-            tokens.len(),
-            if want_all { 0 } else { tokens.len().saturating_sub(1) },
-            consume,
-        )
+        let from = if want_all { 0 } else { tokens.len().saturating_sub(1) };
+        if crate::kernels::pool().current_thread_index().is_some() {
+            self.forward_impl(tokens, None, cache, tokens.len(), from, consume)
+        } else {
+            let cancel = sweet_engine::cancel::current();
+            crate::kernels::pool().install(|| {
+                in_pool_with(cancel, || {
+                    self.forward_impl(tokens, None, cache, tokens.len(), from, consume)
+                })
+            })
+        }
     }
 
     /// Tree attention: evaluates a whole token trie in one pass. `parents[i]`
@@ -340,9 +344,12 @@ impl Model {
         let d = self.store.data();
         let (wte, wpe) = (&d[self.wte.clone()], &d[self.wpe.clone()]);
         let rows = t - logits_from.min(t - 1);
-        // Take scratch out of the TLS cell for the duration of this call so
-        // Rayon work-stealing can safely run nested inferences on this thread.
-        let mut scratch = FORWARD_SCRATCH.with(|cell| cell.take());
+        // Take scratch out of the shared slot for the duration of this call.
+        let mut scratch = FORWARD_SCRATCH
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+            .unwrap_or_default();
         let out_val = {
             let ForwardScratch {
                 x,
@@ -442,12 +449,21 @@ impl Model {
                     };
                     if active >= 16 {
                         use rayon::prelude::*;
-                        att.par_chunks_exact_mut(e)
-                            .enumerate()
-                            .for_each_init(
-                                || vec![0f32; max_ctx],
-                                |row_scores, (i, att_row)| run_row(start + i, att_row, row_scores),
-                            );
+                        if max_ctx <= 256 {
+                            att.par_chunks_exact_mut(e)
+                                .enumerate()
+                                .for_each(|(i, att_row)| {
+                                    let mut row_scores = [0f32; 256];
+                                    run_row(start + i, att_row, &mut row_scores[..max_ctx]);
+                                });
+                        } else {
+                            att.par_chunks_exact_mut(e)
+                                .enumerate()
+                                .for_each_init(
+                                    || vec![0f32; max_ctx],
+                                    |row_scores, (i, att_row)| run_row(start + i, att_row, row_scores),
+                                );
+                        }
                     } else {
                         for (i, att_row) in att.chunks_exact_mut(e).enumerate() {
                             run_row(start + i, att_row, scores);
@@ -486,10 +502,11 @@ impl Model {
             consume(logits)
         };
         // Keep steady-state memory bounded after unusually large batches.
-        scratch.trim(256 * 4 * e, 64 * vsz);
-        FORWARD_SCRATCH.with(|cell| {
-            *cell.borrow_mut() = scratch;
-        });
+        scratch.trim(e, vsz);
+        let mut slot = FORWARD_SCRATCH.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.is_none() {
+            *slot = Some(scratch);
+        }
         let save_n = save_kv_prefix.min(t);
         if save_n > 0 && !cancelled {
             cache.len = past + save_n;
