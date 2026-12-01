@@ -391,6 +391,8 @@ pub struct Session {
     undo: Option<String>,
     /// A commit just reported (see [`Session::take_report`]).
     report: Option<crate::reports::Report>,
+    /// First-candidate text captured after a pick changed the selection.
+    pending_original: Option<String>,
     simeji_request: Option<u64>,
 }
 
@@ -425,6 +427,7 @@ impl Session {
             last_commit: None,
             undo: None,
             report: None,
+            pending_original: None,
             simeji_request: None,
         }
     }
@@ -604,6 +607,17 @@ impl Session {
         }
         s.selected = idx;
         cv.window = false;
+        // The pick has changed the selection, so the first-candidate snapshot
+        // taken before this call is stale. Capture it now, while the
+        // conversion still exists, for the commit this call is about to make.
+        self.pending_original = (self.capture_feedback
+            && !self.private
+            && !cv
+                .segs
+                .iter()
+                .any(|seg| seg.predicted || seg.cloud.contains(&seg.selected))
+            && cv.segs.iter().any(|seg| seg.selected != 0))
+            .then(|| cv.segs.iter().map(|seg| seg.cands[0].as_str()).collect());
         if cv.focus + 1 < cv.segs.len() {
             cv.focus += 1;
         } else {
@@ -743,8 +757,19 @@ impl Session {
 
     fn remember_commit(
         &mut self,
-        (kana, raw, literal, commit_start, original_candidate): (String, String, bool, usize, Option<String>),
+        (kana, raw, literal, commit_start, mut original_candidate): (
+            String,
+            String,
+            bool,
+            usize,
+            Option<String>,
+        ),
     ) {
+        // A click or number-key pick captured the first candidates after
+        // changing the selection; it supersedes the pre-key snapshot.
+        if let Some(pending) = self.pending_original.take() {
+            original_candidate = Some(pending);
+        }
         if self.commit.len() > commit_start && !self.is_active() && !kana.is_empty() {
             self.last_commit = Some(LastCommit {
                 text: self.commit[commit_start..].to_string(),

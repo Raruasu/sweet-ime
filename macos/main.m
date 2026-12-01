@@ -17,6 +17,7 @@ static NSRange NoReplacement(void) {
 
 static NSDictionary *Snapshot(SweetContext *context) {
     const char *snapshot = sweet_macos_snapshot(context);
+    if (!snapshot) return nil;
     NSData *data = [NSData dataWithBytes:snapshot length:strlen(snapshot)];
     return [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
 }

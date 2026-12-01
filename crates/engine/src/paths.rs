@@ -115,7 +115,11 @@ fn read_limited(path: &std::path::Path, limit: u64) -> std::io::Result<Vec<u8>> 
 /// Reads a settings file with a size limit. Settings are small; anything
 /// larger is treated as unreadable so a planted file cannot exhaust memory.
 fn read_setting(path: &std::path::Path) -> std::io::Result<String> {
-    let bytes = read_limited(path, MAX_SETTING_BYTES)?;
+    read_setting_text(path, MAX_SETTING_BYTES)
+}
+
+fn read_setting_text(path: &std::path::Path, limit: u64) -> std::io::Result<String> {
+    let bytes = read_limited(path, limit)?;
     String::from_utf8(bytes)
         .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "the file is not UTF-8"))
 }
@@ -247,7 +251,11 @@ pub fn save_user_theme(theme: &crate::UserTheme) -> std::io::Result<()> {
         std::fs::create_dir_all(d)?;
     }
     std::fs::write(p, theme.to_text())?;
-    settings_saved()
+    // The local file is the source of truth. A failed shared-copy sync must
+    // not make the caller treat the color change as failed and skip saving
+    // the selected theme.
+    let _ = settings_saved();
+    Ok(())
 }
 
 /// Named user-theme presets (`user_themes.txt`).
@@ -259,7 +267,9 @@ pub fn load_saved_user_themes() -> std::io::Result<Vec<crate::theme::SavedUserTh
     let Some(p) = saved_user_themes_file() else {
         return Ok(Vec::new());
     };
-    match read_setting(&p) {
+    // Match the 8 MiB write limit in user_file, so a saved preset file is
+    // always readable again.
+    match read_setting_text(&p, 8 * 1024 * 1024) {
         Ok(text) => Ok(crate::theme::parse_saved_user_themes(&text)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(e) => Err(e),

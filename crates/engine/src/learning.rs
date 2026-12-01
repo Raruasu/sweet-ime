@@ -136,7 +136,15 @@ impl UserHistory {
         }
         let text = match crate::user_file::read(&path) {
             Ok(text) => text,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return,
+            // The file vanished after the metadata check: drop the cache, as
+            // if it had already been gone when metadata ran.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                self.entries.clear();
+                self.max_reading_len = 0;
+                self.mtime = None;
+                self.unreadable = false;
+                return;
+            }
             Err(_) => {
                 self.unreadable = true;
                 return;
@@ -328,6 +336,12 @@ impl UserHistory {
     /// Returns how many entries went.
     pub fn forget_recent(&mut self, within: std::time::Duration) -> io::Result<usize> {
         self.reload_if_changed();
+        if self.unreadable {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "the learning history could not be read",
+            ));
+        }
         let cutoff = now().saturating_sub(within.as_millis() as u64);
         let before = self.len();
         for v in self.entries.values_mut() {

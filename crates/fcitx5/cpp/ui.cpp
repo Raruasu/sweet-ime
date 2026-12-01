@@ -1745,11 +1745,11 @@ public:
                                 ensureTimer();
                             }
                         });
-                    const bool isReady = popup->ready();
                     wlPopups_[name] = std::move(popup);
-                    if (isReady) {
-                        notifyAvailability();
-                    }
+                    // Notify even when the popup is not ready yet: availability
+                    // already changed, and an existing XCB selection must be
+                    // re-evaluated.
+                    notifyAvailability();
                 });
             wlClosed_ = wayland->call<fcitx::IWaylandModule::addConnectionClosedCallback>(
                 [this](const std::string &name, wl_display *) {

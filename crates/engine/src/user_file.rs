@@ -42,15 +42,42 @@ pub fn is_encrypted_bytes(bytes: &[u8]) -> bool {
 /// The largest user file this app loads (history, dictionary, reports).
 const MAX_USER_FILE_BYTES: u64 = 8 * 1024 * 1024;
 
-/// The text of a user file, decrypted if needed.
-pub fn read(path: &Path) -> io::Result<String> {
-    if !std::fs::metadata(path)?.is_file() {
+/// Opens a regular file and checks the object that was actually opened, not
+/// the pathname. On Unix the nonblocking flag avoids waiting on a FIFO that
+/// replaced the file after a path check.
+fn open_regular(path: &Path) -> io::Result<std::fs::File> {
+    #[cfg(unix)]
+    let file = {
+        use std::os::unix::fs::OpenOptionsExt;
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        const O_NONBLOCK: i32 = 0o4000;
+        #[cfg(target_os = "macos")]
+        const O_NONBLOCK: i32 = 0x0004;
+        #[cfg(not(any(
+            target_os = "linux",
+            target_os = "android",
+            target_os = "macos"
+        )))]
+        const O_NONBLOCK: i32 = 0;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(O_NONBLOCK)
+            .open(path)?
+    };
+    #[cfg(not(unix))]
+    let file = std::fs::File::open(path)?;
+    if !file.metadata()?.is_file() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "the user file is not a regular file",
         ));
     }
-    let file = std::fs::File::open(path)?;
+    Ok(file)
+}
+
+/// The text of a user file, decrypted if needed.
+pub fn read(path: &Path) -> io::Result<String> {
+    let file = open_regular(path)?;
     let mut bytes = Vec::new();
     file.take(MAX_USER_FILE_BYTES + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_USER_FILE_BYTES {
@@ -121,13 +148,12 @@ pub fn write(path: &Path, text: &str) -> io::Result<()> {
 /// Rewrites an encrypted file as plain text. Returns whether it did. A file
 /// that cannot be decrypted is an error and stays as it is.
 pub fn unprotect_existing(path: &Path) -> io::Result<bool> {
-    match std::fs::metadata(path) {
-        Ok(meta) if meta.is_file() => {}
-        Ok(_) => return Ok(false),
+    let mut file = match open_regular(path) {
+        Ok(file) => file,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) if e.kind() == io::ErrorKind::InvalidData => return Ok(false),
         Err(e) => return Err(e),
-    }
-    let mut file = std::fs::File::open(path)?;
+    };
     // Only read the header here: a plain file may be large, and callers run
     // this for every user file on startup.
     let mut head = [0u8; HEADER_LEN];
@@ -352,8 +378,11 @@ mod key_store {
             return None;
         }
         match fetch() {
-            Ok(key) => state.key = key,
-            Err(()) => state.failed_at = Some(Instant::now()),
+            Ok(Some(key)) => state.key = Some(key),
+            // An absent key is as expensive to look up as a failed one;
+            // throttle both so a legacy file cannot cause a keyring call on
+            // every learning operation.
+            Ok(None) | Err(()) => state.failed_at = Some(Instant::now()),
         }
         state.key
     }

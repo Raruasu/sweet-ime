@@ -265,7 +265,10 @@ impl eframe::App for Prompt {
                             ui.label(RichText::new(manual).small().weak());
                         }
                         ui.horizontal(|ui| {
-                            if manual.is_none() && ui.add(sweet_ui::primary_button(ui, "更新する")).clicked() {
+                            if manual.is_none()
+                                && r.installer.is_some()
+                                && ui.add(sweet_ui::primary_button(ui, "更新する")).clicked()
+                            {
                                 u.install(&ctx);
                             }
                             if ui.add(egui::Button::new("あとで").min_size(Vec2::new(90.0, 34.0))).clicked() {
@@ -276,6 +279,15 @@ impl eframe::App for Prompt {
                                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                             }
                         });
+                        if manual.is_none() && r.installer.is_none() {
+                            ui.label(
+                                RichText::new(
+                                    "このリリースには、この環境用のインストーラーがありません。",
+                                )
+                                .small()
+                                .weak(),
+                            );
+                        }
                         if !r.page.is_empty() {
                             ui.hyperlink_to("リリースノート", &r.page);
                         }
