@@ -175,6 +175,24 @@ impl Converter {
         let Some((kanji_id, arabic_id)) = self.number_pos else {
             return;
         };
+        // Keep digit width consistent within one conversion: a reading that
+        // already carries full-width digits (３年９月) gets １５日, not 15日.
+        let wide = text.chars().any(|c| ('０'..='９').contains(&c));
+        let widen = |s: &str| -> String {
+            if !wide {
+                return s.to_owned();
+            }
+            s.chars()
+                .map(|c| {
+                    if c.is_ascii_digit() {
+                        char::from_u32(u32::from(c) + 0xFEE0).unwrap_or(c)
+                    } else {
+                        c
+                    }
+                })
+                .collect()
+        };
+        let digits = |value: u64| widen(&value.to_string());
         for (pos, _) in text.char_indices() {
             for n in crate::number::parse_prefixes(&text[pos..]) {
                 let (start, end) = (pos, pos + n.len);
@@ -202,20 +220,21 @@ impl Converter {
                     });
                 };
                 push(kanji_id, cost, crate::number::to_kanji(n.value));
-                push(arabic_id, cost + NUMBER_ARABIC_EXTRA, n.value.to_string());
+                push(arabic_id, cost + NUMBER_ARABIC_EXTRA, digits(n.value));
                 if let Some(s) = crate::number::to_arabic_big(n.value) {
+                    let s = widen(&s);
                     push(arabic_id, cost + NUMBER_ARABIC_EXTRA - 100, s);
                 } else if (200..=900).contains(&n.value) && n.value % 100 == 0 {
                     push(
                         arabic_id,
                         cost + NUMBER_ARABIC_EXTRA + 200,
-                        format!("{}百", n.value / 100),
+                        format!("{}百", digits(n.value / 100)),
                     );
                 } else if (2000..=9000).contains(&n.value) && n.value % 1000 == 0 {
                     push(
                         arabic_id,
                         cost + NUMBER_ARABIC_EXTRA + 200,
-                        format!("{}千", n.value / 1000),
+                        format!("{}千", digits(n.value / 1000)),
                     );
                 }
             }

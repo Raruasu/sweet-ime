@@ -48,6 +48,26 @@ fn normalize(s: &str) -> Cow<'_, str> {
     }
 }
 
+/// The model sometimes mixes digit widths (`３年９月15日`). One conversion
+/// keeps a single width: full width when it already uses any full-width digit.
+fn unify_digit_width(s: &str) -> Cow<'_, str> {
+    if s.chars().any(|c| ('０'..='９').contains(&c)) && s.bytes().any(|b| b.is_ascii_digit()) {
+        Cow::Owned(
+            s.chars()
+                .map(|c| {
+                    if c.is_ascii_digit() {
+                        char::from_u32(u32::from(c) + 0xFEE0).unwrap_or(c)
+                    } else {
+                        c
+                    }
+                })
+                .collect(),
+        )
+    } else {
+        Cow::Borrowed(s)
+    }
+}
+
 impl Zenz {
     /// Loads either a packed `.swz` file or a Hugging Face model directory.
     pub fn load(path: impl AsRef<Path>) -> io::Result<Self> {
@@ -424,6 +444,9 @@ pub struct ZenzReranker {
     pub n: usize,
     /// Number of lattice candidates to offer for a long reading without context.
     pub n_without_context: usize,
+    /// Number of lattice candidates to offer for a very long reading without
+    /// context, where several spans can be ambiguous at once.
+    pub n_very_long: usize,
     /// Weight of the lattice cost (in nats, cost / 500) relative to the
     /// model log-probability.
     pub mix: f32,
@@ -433,6 +456,9 @@ pub struct ZenzReranker {
     /// How much higher (in nats) the model must score its own conversion
     /// than the best lattice candidate to use it.
     pub generate_margin: f32,
+    /// The same margin for readings long enough to combine several ambiguous
+    /// spans, where a model generation can beat every lattice candidate.
+    pub generate_margin_long: f32,
     /// How much better (in nats) a reranked candidate must score than the
     /// best lattice candidate before it replaces it. Near-ties keep the
     /// lattice order, which carries the dictionary's own preferences.
@@ -451,20 +477,22 @@ impl ZenzReranker {
         // `override_margin`. Xsmall still needs stronger evidence before its
         // own generation replaces a ranked candidate.
         let cfg = &zenz.model.cfg;
-        let (mix, generate_margin, generate_spelled_margin) =
+        let (mix, generate_margin, generate_margin_long, generate_spelled_margin) =
             match (cfg.n_layer, cfg.n_embd, cfg.vocab_size) {
-                (12, 768, 6000) => (0.70, 2.2, 1.5),
-                (6, 512, 6000) => (0.70, 3.0, 2.0),
-                _ => (0.70, 2.2, 1.5),
+                (12, 768, 6000) => (0.70, 2.2, 1.5, 1.5),
+                (6, 512, 6000) => (0.70, 3.0, 3.0, 2.0),
+                _ => (0.70, 2.2, 1.5, 1.5),
             };
         Self {
             zenz,
             n: 8,
             n_without_context: 10,
+            n_very_long: 20,
             mix,
             override_margin: 0.35,
             generate_min_chars: 10,
             generate_margin,
+            generate_margin_long,
             generate_spelled_margin,
             generate_max_chars: 120,
         }
@@ -499,7 +527,13 @@ impl sweet_engine::Reranker for ZenzReranker {
     fn candidates_for(&self, reading: &str, left_context: &str) -> usize {
         // Longer readings can have several independent ambiguous spans.
         const LONG_READING_CHARS: usize = 16;
-        if left_context.trim().is_empty() && reading.chars().nth(LONG_READING_CHARS - 1).is_some() {
+        const VERY_LONG_READING_CHARS: usize = 24;
+        if !left_context.trim().is_empty() {
+            return self.n;
+        }
+        if reading.chars().nth(VERY_LONG_READING_CHARS - 1).is_some() {
+            self.n_very_long
+        } else if reading.chars().nth(LONG_READING_CHARS - 1).is_some() {
             self.n_without_context
         } else {
             self.n
@@ -616,6 +650,7 @@ impl sweet_engine::Reranker for ZenzReranker {
         best: &sweet_engine::Conversion,
         spelled_cost: &dyn Fn(&str) -> Option<i32>,
     ) -> Option<String> {
+        const LONG_READING_CHARS: usize = 24;
         let reading_chars = reading.chars().count();
         // Long readings combine several ambiguous spans, so the model's own
         // conversion often beats every lattice candidate. On short readings
@@ -639,11 +674,10 @@ impl sweet_engine::Reranker for ZenzReranker {
             return None;
         }
         let draft_ids = self.zenz.tokenizer.encode(&normalize(&best_surface));
-        let generated = self
+        let decoded = self
             .zenz
-            .decode_with_draft_tokens(&prompt_ids, max_tokens, &draft_ids)
-            .trim()
-            .to_string();
+            .decode_with_draft_tokens(&prompt_ids, max_tokens, &draft_ids);
+        let generated = unify_digit_width(decoded.trim());
         if sweet_engine::cancel::is_cancelled() {
             return None;
         }
@@ -674,7 +708,16 @@ impl sweet_engine::Reranker for ZenzReranker {
             return None;
         };
         // Skip the lattice search if neither margin could accept this score.
-        let min_margin = self.generate_margin.min(self.generate_spelled_margin);
+        // Long readings have several ambiguous spans and rarely a dictionary
+        // candidate that spells the intended sentence, so a model generation is
+        // worth accepting on weaker evidence; short readings keep the stronger
+        // margin that protects correct dictionary words.
+        let generate_margin = if reading_chars >= LONG_READING_CHARS {
+            self.generate_margin_long
+        } else {
+            self.generate_margin
+        };
+        let min_margin = generate_margin.min(self.generate_spelled_margin);
         if *generated_score <= *best_score + min_margin {
             return None;
         }
@@ -690,10 +733,10 @@ impl sweet_engine::Reranker for ZenzReranker {
                 };
                 (mix * (cost - best.cost) as f32 / 500.0).max(self.generate_spelled_margin)
             }
-            None => self.generate_margin,
+            None => generate_margin,
         };
         if *generated_score > *best_score + margin {
-            Some(generated)
+            Some(generated.into_owned())
         } else {
             None
         }
@@ -838,6 +881,7 @@ mod tests {
         let reranker = ZenzReranker::new(model);
         let long = "きしゃのきしゃがきしゃできしゃした";
         assert_eq!(reranker.candidates_for(long, "　"), 10);
+        assert_eq!(reranker.candidates_for(&format!("{long}{long}"), "　"), 20);
         assert_eq!(reranker.candidates_for(long, "先ほど、"), 8);
         assert_eq!(reranker.candidates_for("へんしんまち", ""), 8);
         let conv = Converter::new(dict).with_reranker(Box::new(reranker));
@@ -887,3 +931,6 @@ mod tests {
         }
     }
 }
+
+
+

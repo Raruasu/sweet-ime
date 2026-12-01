@@ -63,6 +63,12 @@ fn main() -> Result<()> {
         {
             r.generate_margin = m;
         }
+        if let Some(m) = std::env::var("SWEET_GEN_MARGIN_LONG")
+            .ok()
+            .and_then(|v| v.parse().ok())
+        {
+            r.generate_margin_long = m;
+        }
         if let Some(m) = std::env::var("SWEET_GEN_SPELLED")
             .ok()
             .and_then(|v| v.parse().ok())
