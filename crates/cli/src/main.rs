@@ -42,6 +42,12 @@ fn main() -> Result<()> {
             r.n = n;
             r.n_without_context = n;
         }
+        if let Some(n) = std::env::var("SWEET_RERANK_N_VERY_LONG")
+            .ok()
+            .and_then(|v| v.parse().ok())
+        {
+            r.n_very_long = n;
+        }
         if let Some(m) = std::env::var("SWEET_MIX").ok().and_then(|v| v.parse().ok()) {
             r.mix = m;
         }
