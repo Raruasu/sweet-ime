@@ -7,8 +7,8 @@ use sweet_engine::paths;
 use sweet_ui::badge;
 use sweet_ui::eframe::egui::{self, Color32, Frame, RichText};
 use sweet_ui::{
-    card_frame, card_group, section_header, setting_divider, setting_row,
-    setting_row_custom, toggle,
+    card_frame, card_group, section_header, setting_divider, setting_row, setting_row_custom,
+    toggle,
 };
 
 use super::App;
@@ -670,7 +670,12 @@ fn start_download(
     #[cfg(windows)]
     let mut command = {
         use std::os::windows::process::CommandExt;
-        let mut c = std::process::Command::new("powershell.exe");
+        let system = std::env::var_os("SystemRoot")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+        let mut c = std::process::Command::new(
+            system.join(r"System32\WindowsPowerShell\v1.0\powershell.exe"),
+        );
         c.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
             .arg(&script)
             .args(["-Model", target.repo()])
@@ -860,7 +865,6 @@ fn start_import(src_path: &Path, data_dir: &Path, ctx: egui::Context) -> Result<
         _ => Err(".swz または .gguf ファイルを選択してください。".into()),
     }
 }
-
 
 impl App {
     pub(super) fn poll_download(&mut self) {
@@ -1055,7 +1059,12 @@ impl App {
                                     .size(15.5)
                                     .strong(),
                             );
-                            badge(ui, "使用中", sweet_ui::accent_button_fill(accent), Color32::WHITE);
+                            badge(
+                                ui,
+                                "使用中",
+                                sweet_ui::accent_button_fill(accent),
+                                Color32::WHITE,
+                            );
                         });
                         ui.label(
                             RichText::new(format!("ディスク使用量: {}", human_size(sz)))

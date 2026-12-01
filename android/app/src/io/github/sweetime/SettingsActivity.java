@@ -84,6 +84,8 @@ public final class SettingsActivity extends Activity {
     /** Handles back on a category page (Android 13 and later). */
     private Object backCallback;
     private boolean fontImporting;
+    /** The PackageInstaller session this app started, to check results. */
+    private volatile int installingSession = -1;
 
     @Override
     protected void onCreate(Bundle saved) {
@@ -861,7 +863,7 @@ public final class SettingsActivity extends Activity {
                     updateProgress = "インストールしています…";
                     updateUpdate();
                 });
-                Updater.install(this, apk);
+                installingSession = Updater.install(this, apk);
             } catch (Exception e) {
                 error = Updater.describe(e);
             }
@@ -880,6 +882,10 @@ public final class SettingsActivity extends Activity {
     @SuppressWarnings("deprecation")
     private boolean handleInstallStatus(Intent intent) {
         if (intent == null || !Updater.ACTION_INSTALL_STATUS.equals(intent.getAction())) return false;
+        // Only accept the result of a session this app started: any app can
+        // send an explicit intent to this exported activity.
+        int session = intent.getIntExtra(android.content.pm.PackageInstaller.EXTRA_SESSION_ID, -1);
+        if (installingSession == -1 || session != installingSession) return false;
         // Not again when the activity is recreated.
         setIntent(new Intent(this, SettingsActivity.class));
         int s = intent.getIntExtra(android.content.pm.PackageInstaller.EXTRA_STATUS,

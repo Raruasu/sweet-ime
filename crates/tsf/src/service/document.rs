@@ -141,7 +141,7 @@ pub(super) fn private_field(ctx: &ITfContext, ec: u32) -> Result<bool> {
     }))
 }
 
-fn feedback_field(ctx: &ITfContext, ec: u32) -> bool {
+pub(super) fn feedback_field(ctx: &ITfContext, ec: u32) -> bool {
     input_scopes(ctx, ec, feedback_scopes).unwrap_or(false)
 }
 

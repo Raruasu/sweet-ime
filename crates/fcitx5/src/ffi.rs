@@ -367,6 +367,16 @@ pub unsafe extern "C" fn sweet_set_feedback_field(p: *mut SweetContext, eligible
     guard((), || c.set_feedback_field(eligible))
 }
 
+/// Marks a password or otherwise private field, so conversions are not learned.
+///
+/// # Safety
+/// `p` is a live context.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sweet_set_private(p: *mut SweetContext, private_field: bool) {
+    let c = unsafe { ctx(p) };
+    guard((), || c.set_private(private_field))
+}
+
 /// Sends pending Alpha feedback without waiting for the batch window.
 #[unsafe(no_mangle)]
 pub extern "C" fn sweet_feedback_flush() {

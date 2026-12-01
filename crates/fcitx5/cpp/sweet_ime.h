@@ -47,6 +47,8 @@ void sweet_set_open(SweetContext *ctx, bool open);
 void sweet_set_left_context(SweetContext *ctx, const char *text);
 /* Whether the focused field may contribute Alpha feedback; call before each key press. */
 void sweet_set_feedback_field(SweetContext *ctx, bool eligible);
+/* Marks a password or otherwise private field: conversions are not learned. */
+void sweet_set_private(SweetContext *ctx, bool private_field);
 /* Sends pending Alpha feedback without waiting for the batch window. */
 void sweet_feedback_flush(void);
 

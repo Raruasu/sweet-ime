@@ -366,6 +366,12 @@ impl SweetContext {
         self.session.capture_feedback = self.feedback.is_some();
     }
 
+    /// Marks a password or otherwise private field, so the session never
+    /// learns from it.
+    fn set_private(&mut self, private: bool) {
+        self.session.private = private;
+    }
+
     /// Queues the conversion just committed, if its composition qualified and
     /// the consent has not changed since it started.
     fn report_feedback(&mut self, commit: &str) {

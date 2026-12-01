@@ -138,13 +138,6 @@ Niri で入力欄にフォーカスした直後、最初の文字が直接入力
 ### macOS
 `SweetIME-macOS.zip` を展開し、**Install Sweet IME.command** を開きます（または `Sweet IME.app` を `~/Library/Input Methods` へコピー）。ログインし直したあと、**システム設定 → キーボード → テキスト入力 → 編集 → 日本語** から **Sweet IME** を追加してください。
 
-ターミナルからのインストール・更新も可能です:
-```sh
-installer=$(mktemp -t sweet-ime-install) &&
-  /usr/bin/curl -qfsSL https://raw.githubusercontent.com/frost-1256/sweet-ime/main/macos/install.sh -o "$installer" &&
-  /bin/bash "$installer"
-```
-
 ### Android
 `SweetIME-Android.apk` をインストールし、**Sweet IME** アプリからキーボードを有効にして切り替えます。辞書は同梱されています。
 

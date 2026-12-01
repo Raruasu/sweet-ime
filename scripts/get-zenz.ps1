@@ -44,7 +44,8 @@ try {
     }
     foreach ($f in $files) {
         Write-Host "downloading $f"
-        Invoke-WebRequest "https://huggingface.co/$Model/resolve/main/$f" -OutFile (Join-Path $tmp $f)
+        Invoke-WebRequest "https://huggingface.co/$Model/resolve/main/$f" `
+            -OutFile (Join-Path $tmp $f) -TimeoutSec 900 -MaximumRedirection 5
     }
     New-Item -ItemType Directory -Force (Split-Path $Out) | Out-Null
     $staging = "$Out.new"

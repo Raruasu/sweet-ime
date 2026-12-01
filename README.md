@@ -146,13 +146,6 @@ If the first letter sometimes bypasses the IME after focusing a field on Niri, r
 ### macOS
 Extract `SweetIME-macOS.zip` and open **Install Sweet IME.command** (or copy `Sweet IME.app` to `~/Library/Input Methods`). Log out and back in, then add **Sweet IME** under **System Settings → Keyboard → Text Input → Edit → Japanese**.
 
-Or install / update from Terminal:
-```sh
-installer=$(mktemp -t sweet-ime-install) &&
-  /usr/bin/curl -qfsSL https://raw.githubusercontent.com/frost-1256/sweet-ime/main/macos/install.sh -o "$installer" &&
-  /bin/bash "$installer"
-```
-
 ### Android
 Install `SweetIME-Android.apk`, open **Sweet IME** to enable the keyboard, and select it from the keyboard switcher. The system dictionary is bundled.
 

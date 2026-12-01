@@ -126,8 +126,15 @@ impl UserHistory {
         self.entries.clear();
         self.max_reading_len = 0;
         for (reading, e) in text.lines().filter_map(parse_line) {
-            self.insert(reading, e);
+            let v = self.entries.entry(reading.to_string()).or_default();
+            v.retain(|x| x.surface != e.surface);
+            v.push(e);
+            self.max_reading_len = self.max_reading_len.max(reading.len());
         }
+        for v in self.entries.values_mut() {
+            v.sort_by(|a, b| b.last.cmp(&a.last));
+        }
+        self.evict();
         self.unreadable = false;
         self.mtime = mtime;
     }
@@ -217,6 +224,27 @@ impl UserHistory {
             v.retain(|e| e.last >= cutoff);
         }
         self.entries.retain(|_, v| !v.is_empty());
+        // Entries with the same timestamp all survive the cutoff above; trim
+        // whole readings until the count fits.
+        let mut n = self.len();
+        if n <= MAX_ENTRIES {
+            return;
+        }
+        let mut keys: Vec<(u64, String)> = self
+            .entries
+            .iter()
+            .map(|(reading, v)| (v.first().map_or(0, |e| e.last), reading.clone()))
+            .collect();
+        keys.sort_unstable();
+        for (_, reading) in keys {
+            if n <= MAX_ENTRIES {
+                break;
+            }
+            if let Some(v) = self.entries.get(&reading) {
+                n -= v.len();
+                self.entries.remove(&reading);
+            }
+        }
     }
 
     fn save(&mut self) -> io::Result<()> {

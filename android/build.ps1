@@ -13,7 +13,9 @@
 
 param(
     [switch]$Install,
-    [string]$Dictionary = ''
+    [string]$Dictionary = '',
+    [switch]$RequireReleaseKey,
+    [switch]$NoSign
 )
 
 $ErrorActionPreference = 'Stop'
@@ -131,6 +133,14 @@ $localPass = Join-Path $env:USERPROFILE '.android\sweet-ime-release.pass'
 if (-not $env:SWEET_ANDROID_KEYSTORE -and (Test-Path $localKey) -and (Test-Path $localPass)) {
     $env:SWEET_ANDROID_KEYSTORE = $localKey
     $env:SWEET_ANDROID_KEYSTORE_PASS = (Get-Content -Raw $localPass).Trim()
+}
+if ($NoSign) {
+    Copy-Item "$build\aligned.apk" (Join-Path $out 'SweetIME-Android-unsigned.apk') -Force
+    Write-Host "APK (unsigned): $(Join-Path $out 'SweetIME-Android-unsigned.apk')"
+    return
+}
+if ($RequireReleaseKey -and -not ($env:SWEET_ANDROID_KEYSTORE -and $env:SWEET_ANDROID_KEYSTORE_PASS)) {
+    throw 'a release signing key is required (SWEET_ANDROID_KEYSTORE / SWEET_ANDROID_KEYSTORE_PASS)'
 }
 if ($env:SWEET_ANDROID_KEYSTORE -and $env:SWEET_ANDROID_KEYSTORE_PASS) {
     # The release key (CI secrets): updates keep the same signature.

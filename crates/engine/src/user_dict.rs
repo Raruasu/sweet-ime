@@ -213,6 +213,13 @@ impl UserDictionary {
     /// Parses TSV lines, skipping comments, malformed rows and duplicates.
     /// Returns how many words were added.
     fn parse_into(&mut self, text: &str) -> usize {
+        // A HashSet keeps loading linear; `self.contains` over every word
+        // would be O(n²) and runs in every host process at startup.
+        let mut seen: std::collections::HashSet<(String, String)> = self
+            .words
+            .iter()
+            .map(|w| (w.reading.clone(), w.surface.clone()))
+            .collect();
         let mut added = 0;
         for line in text.lines() {
             let line = line.trim_start_matches('\u{feff}');
@@ -231,7 +238,9 @@ impl UserDictionary {
                 pos: canonical_pos(pos).to_string(),
                 comment: comment.trim().to_string(),
             };
-            if Self::check(&word).is_ok() && !self.contains(&word.reading, &word.surface) {
+            if Self::check(&word).is_ok()
+                && seen.insert((word.reading.clone(), word.surface.clone()))
+            {
                 self.words.push(word);
                 added += 1;
             }

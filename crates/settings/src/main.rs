@@ -252,11 +252,14 @@ impl App {
 /// Opens a folder in the file manager.
 fn open_folder(dir: &std::path::Path) {
     #[cfg(windows)]
-    let opener = "explorer.exe";
+    let opener = std::env::var_os("SystemRoot")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"))
+        .join("explorer.exe");
     #[cfg(target_os = "macos")]
-    let opener = "open";
+    let opener = std::path::PathBuf::from("/usr/bin/open");
     #[cfg(not(any(windows, target_os = "macos")))]
-    let opener = "xdg-open";
+    let opener = std::path::PathBuf::from("/usr/bin/xdg-open");
     let _ = std::process::Command::new(opener).arg(dir).spawn();
 }
 
@@ -723,10 +726,15 @@ fn prepare_debug_dir(dir: &std::path::Path) -> std::io::Result<()> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     std::fs::create_dir_all(dir)?;
-    // S-1-15-2-1 is ALL APPLICATION PACKAGES; M grants modify.
-    let status = std::process::Command::new("icacls")
+    // S-1-15-2-1 is ALL APPLICATION PACKAGES; W grants write and append but
+    // not delete, so an app container cannot rewrite or remove the log.
+    let icacls = std::env::var_os("SystemRoot")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"))
+        .join(r"System32\icacls.exe");
+    let status = std::process::Command::new(icacls)
         .arg(dir)
-        .args(["/grant", "*S-1-15-2-1:(OI)(CI)M", "/Q"])
+        .args(["/grant", "*S-1-15-2-1:(OI)(CI)W", "/Q"])
         .creation_flags(CREATE_NO_WINDOW)
         .status()?;
     if status.success() {

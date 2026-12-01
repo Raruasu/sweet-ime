@@ -402,16 +402,18 @@ final class Updater {
     /**
      * Hands `apk` to the system installer. Its status (including the
      * confirmation to show) comes back to SettingsActivity as
-     * ACTION_INSTALL_STATUS. Blocks while the APK is copied.
+     * ACTION_INSTALL_STATUS. Returns the session id so the activity can
+     * reject status intents from other apps. Blocks while the APK is copied.
      */
-    static void install(Context c, File apk) throws IOException {
+    static int install(Context c, File apk) throws IOException {
         PackageInstaller pi = c.getPackageManager().getPackageInstaller();
         PackageInstaller.SessionParams params =
                 new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
         params.setAppPackageName(c.getPackageName());
         if (Build.VERSION.SDK_INT >= 31) {
-            // Updates without asking when this app installed itself last time.
-            params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED);
+            // Updates ask the installer for confirmation; the user still sees
+            // the system prompt before the APK is installed.
+            params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_REQUIRED);
         }
         int id = pi.createSession(params);
         try (PackageInstaller.Session s = pi.openSession(id)) {
@@ -430,6 +432,7 @@ final class Updater {
             pi.abandonSession(id);
             throw e;
         }
+        return id;
     }
 
     static String describe(Exception e) {

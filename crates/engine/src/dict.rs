@@ -177,7 +177,6 @@ pub struct Dictionary {
     ent_count: usize,
     str_off: usize,
     str_end: usize,
-    str_utf8: bool,
     conn_off: usize,
     /// Precomputed coarse POS class and feature flags per POS id (`dim` bytes).
     pos_meta: Box<[u8]>,
@@ -264,7 +263,6 @@ impl Dictionary {
         if version >= 3 {
             fst.as_fst().verify().map_err(|e| invalid(&e.to_string()))?;
         }
-        let str_utf8 = std::str::from_utf8(&b[str_off..str_end]).is_ok();
         let mut pos_meta = Vec::with_capacity(dim);
         let feat_offs: Box<[u32]> = if feat_off != 0 {
             let mut offs = Vec::with_capacity(dim + 1);
@@ -300,7 +298,6 @@ impl Dictionary {
             ent_count,
             str_off,
             str_end,
-            str_utf8,
             conn_off,
             pos_meta: pos_meta.into_boxed_slice(),
             feat_base: feat_off,
@@ -328,8 +325,7 @@ impl Dictionary {
         }
         let start = self.feat_base + self.feat_offs[i] as usize + 2;
         let end = self.feat_base + self.feat_offs[i + 1] as usize;
-        // SAFETY: offsets and UTF-8 validity were checked in `Dictionary::open`.
-        Some(unsafe { std::str::from_utf8_unchecked(&self.map[start..end]) })
+        std::str::from_utf8(&self.map[start..end]).ok()
     }
 
     pub fn pos_count(&self) -> usize {
@@ -397,10 +393,6 @@ impl Dictionary {
     fn entries(&self, packed: u64) -> impl Iterator<Item = Entry<'_>> {
         let b: &[u8] = &self.map;
         let str_bytes = &b[self.str_off..self.str_end];
-        let str_table = self
-            .str_utf8
-            // SAFETY: `self.str_utf8` was verified in `Dictionary::open`.
-            .then(|| unsafe { std::str::from_utf8_unchecked(str_bytes) });
         self.entry_range(packed).into_iter().flatten().filter_map(move |i| {
             let o = self.ent_off + i * ENTRY_LEN;
             let lid = rd_u16(b, o);
@@ -411,10 +403,10 @@ impl Dictionary {
             let slen = rd_u16(b, o + 6) as usize;
             let soff = rd_u32(b, o + 8) as usize;
             let end = soff.checked_add(slen)?;
-            let surface = match str_table {
-                Some(s) => s.get(soff..end)?,
-                None => std::str::from_utf8(str_bytes.get(soff..end)?).ok()?,
-            };
+            // Validate each surface instead of trusting the whole table once:
+            // a file changed while mapped must not yield an invalid `&str`,
+            // and this stays O(surface) rather than O(table).
+            let surface = std::str::from_utf8(str_bytes.get(soff..end)?).ok()?;
             Some(Entry {
                 lid,
                 rid,
