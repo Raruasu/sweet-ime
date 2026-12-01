@@ -16,3 +16,4 @@
 .env.*
 .wrangler/
 sweet-ime-signing*
+/SECURITY-AUDIT.md
