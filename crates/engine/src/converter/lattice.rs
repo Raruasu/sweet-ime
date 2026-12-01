@@ -308,6 +308,13 @@ fn context_bonus(before: &str, reading: &str, after: &str, surface: &str) -> i32
         1500
     } else if surface == "感じ"
         && reading == "かんじ"
+        && !(before.contains("ひらがな")
+            || before.contains("かたかな")
+            || before.contains("ろーまじ")
+            || before.contains("かなに")
+            || before.contains("かなを")
+            || before.contains("かなと")
+            || before.contains("もじ"))
         && (before.ends_with("いい")
             || before.ends_with("よい")
             || before.ends_with("こんな")
@@ -317,7 +324,27 @@ fn context_bonus(before: &str, reading: &str, after: &str, surface: &str) -> i32
             || before.ends_with("おなじ")
             || before.ends_with("へんな")
             || before.ends_with("いやな")
-            || before.ends_with("すてきな"))
+            || before.ends_with("すてきな")
+            || before.ends_with("いう")
+            || before.ends_with("みたいな")
+            || before.ends_with("って")
+            || after.starts_with("がする")
+            || after.starts_with("がし")
+            || after.starts_with("がいい")
+            || after.starts_with("がよい")
+            || after.starts_with("がわる")
+            || after.starts_with("になる")
+            || after.starts_with("になっ")
+            || after.starts_with("になり")
+            || after.starts_with("にする")
+            || after.starts_with("にし")
+            || after.starts_with("かも")
+            || after.starts_with("かな")
+            || after.starts_with("だよね")
+            || after.starts_with("なんだ")
+            || after.starts_with("だけど")
+            || after.starts_with("ですね")
+            || after.starts_with("でした"))
     {
         1200
     } else if surface == "ジム"
@@ -622,11 +649,18 @@ impl Converter {
                         end: x.end,
                         lid: x.lid,
                         rid: x.rid,
-                        wcost: x.cost + if x.origin == Origin::Learned {
-                            standalone_penalty(text, &x.surface)
-                        } else {
-                            0
-                        },
+                        wcost: x.cost
+                            + if x.origin == Origin::Learned {
+                                standalone_penalty(text, &x.surface)
+                                    - context_bonus(
+                                        &text[..x.start],
+                                        &text[x.start..x.end],
+                                        &text[x.end..],
+                                        &x.surface,
+                                    )
+                            } else {
+                                0
+                            },
                         surface: &x.surface,
                         best: i32::MAX,
                         origin: Some(x.origin),

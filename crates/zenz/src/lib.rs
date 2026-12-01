@@ -547,12 +547,17 @@ impl sweet_engine::Reranker for ZenzReranker {
         // where another word is plausible. Keep the original as an option, and
         // reduce lattice cost weight so the lattice's repetition bias does not
         // override distinct homophones.
+        let mid_sentence = !left_context.trim_end().is_empty()
+            && !left_context
+                .trim_end()
+                .ends_with(['。', '！', '？', '.', '!', '?']);
         let (repetition_weight, effective_mix) = match repeated {
             Some((_, count, _)) if count >= 3 => (3.2, self.mix.min(0.12)),
             Some(_) => (2.7, self.mix.min(0.12)),
-            // When preceding left context is available, the lattice is blind to
-            // it while zenz sees it directly, so let zenz carry more weight.
-            None if !left_context.is_empty() => (2.7, self.mix.min(0.28)),
+            // When preceding left context continues the same sentence, the
+            // lattice is blind to it while zenz sees it directly, so let zenz
+            // carry more weight.
+            None if mid_sentence => (2.7, self.mix.min(0.28)),
             None => (2.7, self.mix),
         };
         (0..eligible.len())
@@ -825,6 +830,32 @@ mod tests {
                 conv.convert_best(reading, &[], "")[0].surface(),
                 expected,
                 "{reading}"
+            );
+        }
+    }
+
+    #[test]
+    fn prefers_kanji_feeling_after_sentence_boundary_and_in_common_phrases() {
+        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/");
+        let Ok(model) = Zenz::load(format!("{root}zenz-v3.1-small.swz")) else {
+            return;
+        };
+        let Ok(dict) = Dictionary::open(format!("{root}system.dict")) else {
+            return;
+        };
+        let conv = Converter::new(dict).with_reranker(Box::new(ZenzReranker::new(model)));
+        for (ctx, reading, expected) in [
+            ("", "かんじ", "感じ"),
+            ("今日はいい天気です。", "かんじ", "感じ"),
+            ("今日はいい天気です。", "かんじにする", "感じにする"),
+            ("今日はいい天気です。", "かんじにした", "感じにした"),
+            ("日本語の", "かんじ", "漢字"),
+            ("ひらがなを", "かんじにする", "漢字にする"),
+        ] {
+            assert_eq!(
+                conv.convert_best(reading, &[], ctx)[0].surface(),
+                expected,
+                "ctx={ctx:?} reading={reading:?}"
             );
         }
     }

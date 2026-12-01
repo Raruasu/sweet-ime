@@ -2356,3 +2356,24 @@ fn leading_particle_kana_does_not_split_words_like_haika() {
     assert_eq!(c.convert("はいかの", &[], 1)[0].surface(), "配下の");
     assert_eq!(c.convert("はいかにある", &[], 1)[0].surface(), "配下にある");
 }
+
+#[test]
+fn learned_kanji_does_not_override_learned_kanji_feeling_in_noun_positions() {
+    let Some(c) = converter() else { return };
+    // Learning both standalone words must keep 感じ usable as a noun before particles,
+    // not only as the verb stem 連用形 that won standalone.
+    c.learn("かんじ", "感じ");
+    c.learn("かんじ", "漢字");
+    for (reading, expected) in [
+        ("かんじ", "感じ"),
+        ("かんじになる", "感じになる"),
+        ("かんじにした", "感じにした"),
+        ("かんじがする", "感じがする"),
+        ("そんなかんじ", "そんな感じ"),
+        ("ぺーじをひらくときにわんてんぽおくれるかんじになる", "ページを開くときにワンテンポ遅れる感じになる"),
+        ("かんじをかく", "漢字を書く"),
+        ("かんじのよみ", "漢字の読み"),
+    ] {
+        assert_eq!(c.convert(reading, &[], 1)[0].surface(), expected, "{reading}");
+    }
+}
