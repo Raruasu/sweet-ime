@@ -304,7 +304,7 @@ impl UserHistory {
     }
 
     /// Calls `f(len_bytes, entry)` for learned readings that are a prefix of `text`.
-    pub fn common_prefix(&self, text: &str, mut f: impl FnMut(usize, &Learned)) {
+    pub fn common_prefix<'a>(&'a self, text: &str, mut f: impl FnMut(usize, &'a Learned)) {
         if self.entries.is_empty() {
             return;
         }

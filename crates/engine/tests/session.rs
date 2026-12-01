@@ -841,6 +841,48 @@ fn candidate_window_and_selection() {
 }
 
 #[test]
+fn motion_compounds_split_into_editable_segments() {
+    let Some(c) = converter() else { return };
+    for (reading, expected) in [
+        ("えいがをみにいく", vec!["映画を", "見に", "行く"]),
+        ("たべにくる", vec!["食べに", "来る"]),
+        ("あそびにいった", vec!["遊びに", "行った"]),
+        ("てつだってくれる", vec!["手伝ってくれる"]),
+        ("みにくい", vec!["醜い"]),
+    ] {
+        let results = c.convert_best(reading, &[], "");
+        let actual: Vec<_> = results[0].segments.iter().map(|s| s.surface.as_str()).collect();
+        assert_eq!(actual, expected, "{reading}");
+    }
+    let mut session = plain();
+    type_str(&mut session, &c, "miniiku");
+    session.handle(&c, Key::Space);
+    let preedit = session.preedit();
+    assert_eq!(preedit.text, "見に行く");
+    assert_eq!(preedit.spans.len(), 2);
+    session.handle(&c, Key::Right);
+    assert_eq!(session.preedit().spans[1].2, SpanAttr::Focused);
+    session.handle(&c, Key::Space);
+    let candidates = session.candidates().expect("second clause candidates");
+    assert!(candidates.items.iter().any(|item| item == "行く"));
+}
+
+#[test]
+fn return_to_original_form_keeps_editable_bunsetsu() {
+    let Some(c) = converter() else { return };
+    for (reading, expected) in [
+        ("もとにもどして", ["元に", "戻して"]),
+        ("もとにもどした", ["元に", "戻した"]),
+        ("はこにもどして", ["箱に", "戻して"]),
+        ("ほんにもどして", ["本に", "戻して"]),
+    ] {
+        let results = c.convert_best(reading, &[], "");
+        let actual: Vec<_> = results[0].segments.iter().map(|s| s.surface.as_str()).collect();
+        assert_eq!(actual, expected, "{reading}");
+    }
+}
+
+#[test]
 fn resize_segment() {
     let Some(c) = converter() else { return };
     let mut s = plain();

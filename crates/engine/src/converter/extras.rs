@@ -266,17 +266,30 @@ impl Converter {
             "皿" => 56, "玉" => 57, "つ目" => 58,
             _ => return None,
         };
-        static TABLE: std::sync::OnceLock<Vec<Box<str>>> = std::sync::OnceLock::new();
+        struct CounterTable {
+            arena: Box<str>,
+            offs: Box<[u16]>,
+        }
+        static TABLE: std::sync::OnceLock<CounterTable> = std::sync::OnceLock::new();
         let table = TABLE.get_or_init(|| {
-            let mut v = Vec::with_capacity(9 * COUNTERS.len());
+            let count = 9 * COUNTERS.len();
+            let mut arena = String::with_capacity(count * 4);
+            let mut offs = Vec::with_capacity(count + 1);
             for d in '1'..='9' {
                 for c in COUNTERS {
-                    v.push(format!("{d}{c}").into_boxed_str());
+                    offs.push(arena.len() as u16);
+                    arena.push(d);
+                    arena.push_str(c);
                 }
             }
-            v
+            offs.push(arena.len() as u16);
+            CounterTable {
+                arena: arena.into_boxed_str(),
+                offs: offs.into_boxed_slice(),
+            }
         });
-        Some(&table[digit_idx * COUNTERS.len() + counter_idx])
+        let idx = digit_idx * COUNTERS.len() + counter_idx;
+        Some(&table.arena[table.offs[idx] as usize..table.offs[idx + 1] as usize])
     }
 
     /// Every extra lattice word for `text`: learned and user dictionary
@@ -549,19 +562,27 @@ impl Converter {
         if !text.bytes().any(|b| b.is_ascii_alphabetic()) {
             return;
         }
-        for (reading, spelling) in crate::english::romaji_readings() {
-            for (start, _) in text.match_indices(reading.as_str()) {
-                out.push(Extra {
-                    start,
-                    end: start + reading.len(),
-                    lid: id,
-                    rid: id,
-                    cost: SPELLING_COST,
-                    surface: (*spelling).to_string(),
-                    origin: Origin::Spelling,
-                });
-                let end = start + reading.len();
-                self.n_row_after(spelling, reading, &text[end..], end, out);
+        let bundled = crate::english::romaji_reading_index();
+        for (start, _) in text.char_indices() {
+            let rest = &text[start..];
+            for (i, c) in rest.char_indices() {
+                let len = i + c.len_utf8();
+                if len > bundled.max_len {
+                    break;
+                }
+                for &(reading, spelling) in bundled.lookup_all(&rest[..len]) {
+                    let end = start + len;
+                    out.push(Extra {
+                        start,
+                        end,
+                        lid: id,
+                        rid: id,
+                        cost: SPELLING_COST,
+                        surface: spelling.to_string(),
+                        origin: Origin::Spelling,
+                    });
+                    self.n_row_after(spelling, reading, &text[end..], end, out);
+                }
             }
         }
         if !self.english_words_enabled() {
@@ -631,17 +652,9 @@ impl Converter {
         if !text.contains(['し', 'ち', 'ん']) {
             return;
         }
-        static ROMAJI: std::sync::OnceLock<std::collections::HashMap<&'static str, &'static str>> =
-            std::sync::OnceLock::new();
-        let romaji = ROMAJI.get_or_init(|| {
-            let mut index = std::collections::HashMap::new();
-            for (reading, spelling) in crate::english::romaji_readings() {
-                index.entry(reading.as_str()).or_insert(*spelling);
-            }
-            index
-        });
+        let romaji = crate::english::romaji_reading_index();
         let lookup_spelling = |cand: &str| -> Option<(&'static str, i32)> {
-            if let Some(&spelling) = romaji.get(cand) {
+            if let Some(spelling) = romaji.get(cand) {
                 return Some((spelling, SPELLING_COST));
             }
             if self.english_words_enabled()
@@ -831,22 +844,24 @@ impl Converter {
             }
         };
         let mut out = Vec::new();
+        let mut hits = Vec::new();
         for (pos, _) in text.char_indices() {
+            hits.clear();
+            h.common_prefix(&text[pos..], |l, e| hits.push((l, e)));
+            if hits.is_empty() {
+                continue;
+            }
             // A learned word does not split a longer non-noun dictionary word
             // typed at the same place: たま -> 多摩 must not turn たまにする
             // into 多摩にする. Longer nouns (上二ケ, 京野) are mostly rare names.
             let mut longest = 0;
             self.dict.common_prefix(&text[pos..], |l, d| {
                 // Dictionaries without POS features keep the old behavior.
-                if self
-                    .dict
-                    .feature(d.lid)
-                    .is_some_and(|f| !f.starts_with("名詞"))
-                {
+                if self.dict.is_known_non_noun(d.lid) {
                     longest = longest.max(l);
                 }
             });
-            h.common_prefix(&text[pos..], |l, e| {
+            for &(l, e) in &hits {
                 let base = self
                     .dict
                     .lookup_entries(&text[pos..pos + l])
@@ -869,7 +884,7 @@ impl Converter {
                     surface: e.surface.clone(),
                     origin: Origin::Learned,
                 });
-            });
+            }
         }
         out
     }

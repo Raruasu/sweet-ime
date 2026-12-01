@@ -779,7 +779,9 @@ impl App {
             ui,
             "Sweet IME",
             concat!("バージョン ", env!("CARGO_PKG_VERSION")),
-            |_| {},
+            |ui| {
+                ui.hyperlink_to("GitHub リポジトリ", "https://github.com/frost-1256/sweet-ime");
+            },
         );
         if update_ui::section(ui, &mut self.updater, &mut self.opts.update_check) {
             self.save();

@@ -33,11 +33,13 @@ impl Hasher for PairHasher {
 type PairMap<K, V> = HashMap<K, V, BuildHasherDefault<PairHasher>>;
 
 pub struct Tokenizer {
-    decoder: Vec<String>,
+    decoder_bytes: Box<[u8]>,
+    decoder_offs: Box<[u32]>,
     /// Merge table keyed by `(left_id, right_id) -> (rank, merged_id)`.
     merges: PairMap<(u32, u32), (u32, u32)>,
+    /// Verified single-token fast path for pre-tokenized pieces (`bytes -> token_id`).
+    piece_to_id: PairMap<Box<[u8]>, u32>,
     byte_to_id: [u32; 256],
-    char_to_byte: HashMap<char, u8>,
     pub bos: u32,
     pub eos: u32,
 }
@@ -169,10 +171,6 @@ impl Tokenizer {
                 }
             }
         }
-        let mut decoder = vec![String::new(); decoder_len];
-        for (k, v) in &vocab {
-            decoder[*v as usize] = k.clone();
-        }
         let byte_to_char = bytes_to_unicode();
         let mut byte_to_id = [MISSING_ID; 256];
         let mut ch_buf = [0u8; 4];
@@ -182,22 +180,58 @@ impl Tokenizer {
                 byte_to_id[b] = id;
             }
         }
-        let char_to_byte = byte_to_char.iter().enumerate().map(|(b, c)| (*c, b as u8)).collect();
-        Ok(Self {
-            decoder,
+        let char_to_byte: HashMap<char, u8> =
+            byte_to_char.iter().enumerate().map(|(b, c)| (*c, b as u8)).collect();
+        let mut raw_tokens: Vec<Option<&str>> = vec![None; decoder_len];
+        for (k, &v) in &vocab {
+            raw_tokens[v as usize] = Some(k.as_str());
+        }
+        let mut decoder_bytes = Vec::with_capacity(decoder_len * 4);
+        let mut decoder_offs = Vec::with_capacity(decoder_len + 1);
+        for entry in &raw_tokens {
+            decoder_offs.push(decoder_bytes.len() as u32);
+            if let Some(tok) = entry {
+                for c in tok.chars() {
+                    if let Some(&b) = char_to_byte.get(&c) {
+                        decoder_bytes.push(b);
+                    }
+                }
+            }
+        }
+        decoder_offs.push(decoder_bytes.len() as u32);
+        let mut tok = Self {
+            decoder_bytes: decoder_bytes.into_boxed_slice(),
+            decoder_offs: decoder_offs.into_boxed_slice(),
             merges,
+            piece_to_id: PairMap::default(),
             byte_to_id,
-            char_to_byte,
             bos,
             eos,
-        })
+        };
+        let mut parts = Vec::with_capacity(32);
+        let mut check = Vec::with_capacity(8);
+        let mut piece_to_id = PairMap::default();
+        for id in 0..decoder_len {
+            let s = tok.decoder_offs[id] as usize;
+            let e = tok.decoder_offs[id + 1] as usize;
+            let bytes = &tok.decoder_bytes[s..e];
+            if bytes.len() >= 2 && bytes.len() <= 24 {
+                check.clear();
+                tok.bpe_bytes_slow(bytes, &mut parts, &mut check);
+                if check.as_slice() == [id as u32] {
+                    piece_to_id.insert(bytes.into(), id as u32);
+                }
+            }
+        }
+        tok.piece_to_id = piece_to_id;
+        Ok(tok)
     }
 
     pub fn vocab_size(&self) -> usize {
-        self.decoder.len()
+        self.decoder_offs.len().saturating_sub(1)
     }
 
-    fn bpe_bytes(&self, bytes: &[u8], parts: &mut Vec<u32>, out: &mut Vec<u32>) {
+    fn bpe_bytes_slow(&self, bytes: &[u8], parts: &mut Vec<u32>, out: &mut Vec<u32>) {
         parts.clear();
         parts.extend(bytes.iter().map(|&b| self.byte_to_id[b as usize]));
         loop {
@@ -220,6 +254,22 @@ impl Tokenizer {
         out.extend(parts.iter().map(|&id| if id == MISSING_ID { 0 } else { id }));
     }
 
+    #[inline]
+    fn bpe_bytes(&self, bytes: &[u8], parts: &mut Vec<u32>, out: &mut Vec<u32>) {
+        if bytes.len() == 1 {
+            let id = self.byte_to_id[bytes[0] as usize];
+            out.push(if id == MISSING_ID { 0 } else { id });
+            return;
+        }
+        if bytes.len() <= 24
+            && let Some(&id) = self.piece_to_id.get(bytes)
+        {
+            out.push(id);
+            return;
+        }
+        self.bpe_bytes_slow(bytes, parts, out);
+    }
+
     pub fn encode(&self, text: &str) -> Vec<u32> {
         let mut out = Vec::with_capacity(text.len() / 2 + 4);
         let mut parts = Vec::with_capacity(32);
@@ -230,14 +280,14 @@ impl Tokenizer {
     }
 
     pub fn decode(&self, ids: &[u32]) -> String {
-        let mut bytes = Vec::new();
+        let mut bytes = Vec::with_capacity(ids.len() * 4);
+        let max_id = self.vocab_size();
         for &id in ids {
-            if let Some(tok) = self.decoder.get(id as usize) {
-                for c in tok.chars() {
-                    if let Some(&b) = self.char_to_byte.get(&c) {
-                        bytes.push(b);
-                    }
-                }
+            let idx = id as usize;
+            if idx < max_id {
+                let s = self.decoder_offs[idx] as usize;
+                let e = self.decoder_offs[idx + 1] as usize;
+                bytes.extend_from_slice(&self.decoder_bytes[s..e]);
             }
         }
         String::from_utf8(bytes)

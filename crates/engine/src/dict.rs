@@ -67,17 +67,76 @@ impl PosClass {
 
     /// Classify from an id.def feature string such as `名詞,接尾,一般,*,*,*,*`.
     pub fn classify(feature: &str) -> Self {
-        let f: Vec<&str> = feature.split(',').collect();
-        let p0 = f.first().copied().unwrap_or("");
-        let p1 = f.get(1).copied().unwrap_or("");
+        let mut it = feature.split(',');
+        let p0 = it.next().unwrap_or("");
+        let p1 = it.next().unwrap_or("");
+        let p2 = it.next().unwrap_or("");
         match p0 {
             "BOS/EOS" => Self::Boundary,
             "助詞" | "助動詞" => Self::Functional,
+            "その他" if p1 == "間投" => Self::Functional,
+            "記号" if matches!(p1, "読点" | "句点" | "括弧閉") => Self::Functional,
             "接頭詞" => Self::Prefix,
-            "名詞" | "動詞" | "形容詞" if p1 == "接尾" => Self::Functional,
+            "記号" if p1 == "括弧開" => Self::Prefix,
+            "名詞" | "動詞" | "形容詞" if matches!(p1, "接尾" | "接尾可能") => Self::Functional,
             "動詞" | "形容詞" if p1 == "非自立" => Self::Functional,
-            "名詞" if p1 != "非自立" && p1 != "代名詞" => Self::Noun,
+            "名詞" if matches!(p1, "特殊" | "非自立") && p2 == "助動詞語幹" => {
+                Self::Functional
+            }
+            "名詞" if p1 == "動詞非自立的" => Self::Functional,
+            "名詞"
+                if !matches!(
+                    p1,
+                    "非自立"
+                        | "代名詞"
+                        | "副詞可能"
+                        | "接続詞的"
+                        | "ナイ形容詞語幹"
+                        | "引用文字列"
+                ) =>
+            {
+                Self::Noun
+            }
             _ => Self::Content,
+        }
+    }
+}
+
+const META_CLASS_MASK: u8 = 0x07;
+const META_BOS_AUX: u8 = 0x08;
+const META_NON_NOUN: u8 = 0x10;
+fn classify_meta(feature: &str) -> u8 {
+    let mut meta = PosClass::classify(feature) as u8;
+    if feature.starts_with("動詞,非自立,") || feature.starts_with("形容詞,非自立,") {
+        meta |= META_BOS_AUX;
+    }
+    if !feature.starts_with("名詞") {
+        meta |= META_NON_NOUN;
+    }
+    meta
+}
+
+#[cfg(test)]
+mod metadata_tests {
+    use super::{META_BOS_AUX, META_CLASS_MASK, META_NON_NOUN, PosClass, classify_meta};
+
+    #[test]
+    fn cached_feature_flags_match_the_original_prefix_checks() {
+        for feature in [
+            "動詞,非自立,*,*,一段,基本形,来る",
+            "形容詞,非自立,*,*,形容詞,基本形,ない",
+            "動詞,自立,*,*,一段,基本形,来る",
+            "名詞,非自立,一般,*,*,*,こと",
+            "名詞,一般,*,*,*,*,*",
+            "",
+        ] {
+            let meta = classify_meta(feature);
+            assert_eq!(meta & META_CLASS_MASK, PosClass::classify(feature) as u8);
+            assert_eq!(
+                meta & META_BOS_AUX != 0,
+                feature.starts_with("動詞,非自立,") || feature.starts_with("形容詞,非自立,")
+            );
+            assert_eq!(meta & META_NON_NOUN != 0, !feature.starts_with("名詞"));
         }
     }
 }
@@ -118,10 +177,14 @@ pub struct Dictionary {
     ent_count: usize,
     str_off: usize,
     str_end: usize,
+    str_utf8: bool,
     conn_off: usize,
-    class_off: usize,
-    /// id.def feature strings, when the file has them.
-    features: Vec<Box<str>>,
+    /// Precomputed coarse POS class and feature flags per POS id (`dim` bytes).
+    pos_meta: Box<[u8]>,
+    /// Start of the POS feature section in `map`, or 0 when absent.
+    feat_base: usize,
+    /// Relative byte offsets from `feat_base` for each feature record (`dim + 1` entries).
+    feat_offs: Box<[u32]>,
 }
 
 fn rd_u64(b: &[u8], o: usize) -> u64 {
@@ -201,30 +264,72 @@ impl Dictionary {
         if version >= 3 {
             fst.as_fst().verify().map_err(|e| invalid(&e.to_string()))?;
         }
-        let mut features = Vec::new();
-        if feat_off != 0 {
+        let str_utf8 = std::str::from_utf8(&b[str_off..str_end]).is_ok();
+        let mut pos_meta = Vec::with_capacity(dim);
+        let feat_offs: Box<[u32]> = if feat_off != 0 {
+            let mut offs = Vec::with_capacity(dim + 1);
             let mut o = feat_off;
             for _ in 0..dim {
+                let rel = u32::try_from(o - feat_off)
+                    .map_err(|_| invalid("POS feature section too large"))?;
+                offs.push(rel);
                 let start = section_end(o, 2, 1)?;
                 let n = rd_u16(b, o) as usize;
                 let end = section_end(start, n, 1)?;
-                let s = &b[start..end];
-                features.push(std::str::from_utf8(s).map_err(|_| invalid("bad POS feature"))?.into());
+                let feat = std::str::from_utf8(&b[start..end])
+                    .map_err(|_| invalid("bad POS feature"))?;
+                pos_meta.push(classify_meta(feat));
                 o = end;
             }
-        }
-        Ok(Self { map, fst, dim, unk_id, ent_off, ent_count, str_off, str_end, conn_off, class_off, features })
+            let end_rel = u32::try_from(o - feat_off)
+                .map_err(|_| invalid("POS feature section too large"))?;
+            offs.push(end_rel);
+            offs.into_boxed_slice()
+        } else {
+            for i in 0..dim {
+                pos_meta.push(PosClass::from_u8(b[class_off + i]) as u8);
+            }
+            Box::new([])
+        };
+        Ok(Self {
+            map,
+            fst,
+            dim,
+            unk_id,
+            ent_off,
+            ent_count,
+            str_off,
+            str_end,
+            str_utf8,
+            conn_off,
+            pos_meta: pos_meta.into_boxed_slice(),
+            feat_base: feat_off,
+            feat_offs,
+        })
     }
 
     /// The POS id whose id.def feature is exactly `feature`, if the
     /// dictionary records features.
     pub fn pos_id(&self, feature: &str) -> Option<u16> {
-        self.features.iter().position(|f| &**f == feature).map(|i| i as u16)
+        if self.feat_offs.is_empty() {
+            return None;
+        }
+        (0..self.dim)
+            .find(|&i| self.feature(i as u16) == Some(feature))
+            .map(|i| i as u16)
     }
 
     /// The id.def feature of a POS id, if the dictionary records features.
+    #[inline]
     pub fn feature(&self, id: u16) -> Option<&str> {
-        self.features.get(usize::from(id)).map(|f| &**f)
+        let i = usize::from(id);
+        if i + 1 >= self.feat_offs.len() {
+            return None;
+        }
+        let start = self.feat_base + self.feat_offs[i] as usize + 2;
+        let end = self.feat_base + self.feat_offs[i + 1] as usize;
+        // SAFETY: offsets and UTF-8 validity were checked in `Dictionary::open`.
+        Some(unsafe { std::str::from_utf8_unchecked(&self.map[start..end]) })
     }
 
     pub fn pos_count(&self) -> usize {
@@ -268,8 +373,19 @@ impl Dictionary {
 
     #[inline]
     pub fn pos_class(&self, id: u16) -> PosClass {
-        PosClass::from_u8(self.map[self.class_off + id as usize])
+        PosClass::from_u8(self.pos_meta[id as usize] & META_CLASS_MASK)
     }
+
+    #[inline]
+    pub(crate) fn is_bos_auxiliary(&self, id: u16) -> bool {
+        self.pos_meta.get(id as usize).is_some_and(|m| m & META_BOS_AUX != 0)
+    }
+
+    #[inline]
+    pub(crate) fn is_known_non_noun(&self, id: u16) -> bool {
+        self.pos_meta.get(id as usize).is_some_and(|m| m & META_NON_NOUN != 0)
+    }
+
 
     fn entry_range(&self, packed: u64) -> Option<std::ops::Range<usize>> {
         let first = usize::try_from(packed >> 24).ok()?;
@@ -280,6 +396,11 @@ impl Dictionary {
 
     fn entries(&self, packed: u64) -> impl Iterator<Item = Entry<'_>> {
         let b: &[u8] = &self.map;
+        let str_bytes = &b[self.str_off..self.str_end];
+        let str_table = self
+            .str_utf8
+            // SAFETY: `self.str_utf8` was verified in `Dictionary::open`.
+            .then(|| unsafe { std::str::from_utf8_unchecked(str_bytes) });
         self.entry_range(packed).into_iter().flatten().filter_map(move |i| {
             let o = self.ent_off + i * ENTRY_LEN;
             let lid = rd_u16(b, o);
@@ -289,12 +410,16 @@ impl Dictionary {
             }
             let slen = rd_u16(b, o + 6) as usize;
             let soff = rd_u32(b, o + 8) as usize;
-            let surface = b[self.str_off..self.str_end].get(soff..soff.checked_add(slen)?)?;
+            let end = soff.checked_add(slen)?;
+            let surface = match str_table {
+                Some(s) => s.get(soff..end)?,
+                None => std::str::from_utf8(str_bytes.get(soff..end)?).ok()?,
+            };
             Some(Entry {
                 lid,
                 rid,
                 cost: rd_u16(b, o + 4) as i16,
-                surface: std::str::from_utf8(surface).ok()?,
+                surface,
             })
         })
     }
@@ -384,15 +509,62 @@ impl Dictionary {
         limit: usize,
         mut visit: impl FnMut(&str, Entry<'s>),
     ) {
+        self.scan_predictions(prefix, false, limit, |reading, entry| {
+            visit(reading, entry);
+            true
+        });
+    }
+
+    /// Visits dictionary words strictly longer than `prefix` (up to `limit`
+    /// distinct readings). Returning `false` from `visit` skips the remaining
+    /// (higher-cost) homophones of the current reading.
+    pub(crate) fn for_each_completion<'s>(
+        &'s self,
+        prefix: &str,
+        limit: usize,
+        visit: impl FnMut(&str, Entry<'s>) -> bool,
+    ) {
+        self.scan_predictions(prefix, true, limit, visit);
+    }
+
+    fn scan_predictions<'s>(
+        &'s self,
+        prefix: &str,
+        strictly_longer: bool,
+        limit: usize,
+        mut visit: impl FnMut(&str, Entry<'s>) -> bool,
+    ) {
         use fst::{IntoStreamer, Streamer};
-        let mut upper = prefix.as_bytes().to_vec();
+        if limit == 0 {
+            return;
+        }
+        let mut upper = Vec::with_capacity(prefix.len() + 1);
+        upper.extend_from_slice(prefix.as_bytes());
         upper.push(0xff);
-        let mut stream = self.fst.range().ge(prefix).lt(upper).into_stream();
+        let range = self.fst.range();
+        let mut stream = if strictly_longer {
+            range.gt(prefix).lt(upper).into_stream()
+        } else {
+            range.ge(prefix).lt(upper).into_stream()
+        };
         let mut n = 0;
         while let Some((k, v)) = stream.next() {
-            let reading = String::from_utf8_lossy(k);
-            for e in self.entries(v) {
-                visit(&reading, e);
+            match std::str::from_utf8(k) {
+                Ok(reading) => {
+                    for e in self.entries(v) {
+                        if !visit(reading, e) {
+                            break;
+                        }
+                    }
+                }
+                Err(_) => {
+                    let reading = String::from_utf8_lossy(k);
+                    for e in self.entries(v) {
+                        if !visit(&reading, e) {
+                            break;
+                        }
+                    }
+                }
             }
             n += 1;
             if n >= limit {

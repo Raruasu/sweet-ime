@@ -9,7 +9,7 @@ pub(crate) fn pool() -> &'static rayon::ThreadPool {
     POOL.get_or_init(|| {
         let n = std::thread::available_parallelism()
             .map_or(1, |n| n.get())
-            .clamp(1, 8);
+            .clamp(1, 6);
         rayon::ThreadPoolBuilder::new()
             .num_threads(n)
             .thread_name(|i| format!("sweet-zenz-{i}"))
@@ -227,7 +227,7 @@ impl QuantizedRows {
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[target_feature(enable = "avx2")]
-fn quantize_rows_avx2(
+unsafe fn quantize_rows_avx2(
     x: &[f32],
     m: usize,
     k: usize,
@@ -235,7 +235,80 @@ fn quantize_rows_avx2(
     q: &mut [i8],
     scales: &mut [f32],
 ) {
-    quantize_rows(x, m, k, k_pad, q, scales);
+    #[cfg(target_arch = "x86")]
+    use std::arch::x86::*;
+    #[cfg(target_arch = "x86_64")]
+    use std::arch::x86_64::*;
+
+    let groups = k_pad / GROUP;
+    let abs_mask = _mm256_castsi256_ps(_mm256_set1_epi32(0x7fff_ffff));
+    let pos_127 = _mm256_set1_ps(127.0);
+    let neg_127 = _mm256_set1_ps(-127.0);
+    for i in 0..m {
+        for g in 0..groups {
+            let lo = g * GROUP;
+            if lo >= k {
+                break;
+            }
+            let hi = (lo + GROUP).min(k);
+            if hi - lo == GROUP {
+                unsafe {
+                    let sp = x.as_ptr().add(i * k + lo);
+                    let v0 = _mm256_loadu_ps(sp);
+                    let v1 = _mm256_loadu_ps(sp.add(8));
+                    let v2 = _mm256_loadu_ps(sp.add(16));
+                    let v3 = _mm256_loadu_ps(sp.add(24));
+                    let m01 = _mm256_max_ps(
+                        _mm256_and_ps(v0, abs_mask),
+                        _mm256_and_ps(v1, abs_mask),
+                    );
+                    let m23 = _mm256_max_ps(
+                        _mm256_and_ps(v2, abs_mask),
+                        _mm256_and_ps(v3, abs_mask),
+                    );
+                    let mv = _mm256_max_ps(m01, m23);
+                    let hi128 = _mm256_extractf128_ps(mv, 1);
+                    let lo128 = _mm256_castps256_ps128(mv);
+                    let m128 = _mm_max_ps(lo128, hi128);
+                    let m64 = _mm_max_ps(m128, _mm_movehl_ps(m128, m128));
+                    let m32 = _mm_max_ss(m64, _mm_shuffle_ps(m64, m64, 1));
+                    let max_abs = _mm_cvtss_f32(m32);
+                    if !(max_abs > 0.0 && max_abs.is_finite()) {
+                        continue;
+                    }
+                    scales[i * groups + g] = max_abs / 127.0;
+                    let vinv = _mm256_set1_ps(127.0 / max_abs);
+                    let cvt = |v: __m256| {
+                        let s = _mm256_mul_ps(v, vinv);
+                        _mm256_cvtps_epi32(_mm256_max_ps(_mm256_min_ps(s, pos_127), neg_127))
+                    };
+                    let i0 = cvt(v0);
+                    let i1 = cvt(v1);
+                    let i2 = cvt(v2);
+                    let i3 = cvt(v3);
+                    let s01 = _mm256_permute4x64_epi64::<0xD8>(_mm256_packs_epi32(i0, i1));
+                    let s23 = _mm256_permute4x64_epi64::<0xD8>(_mm256_packs_epi32(i2, i3));
+                    let b0123 = _mm256_permute4x64_epi64::<0xD8>(_mm256_packs_epi16(s01, s23));
+                    _mm256_storeu_si256(q.as_mut_ptr().add(i * k_pad + lo) as *mut __m256i, b0123);
+                }
+                continue;
+            }
+            let src = &x[i * k + lo..i * k + hi];
+            let mut max_abs = 0f32;
+            for &v in src {
+                max_abs = max_abs.max(v.abs());
+            }
+            if !(max_abs > 0.0 && max_abs.is_finite()) {
+                continue;
+            }
+            scales[i * groups + g] = max_abs / 127.0;
+            let inv = 127.0 / max_abs;
+            let dst = &mut q[i * k_pad + lo..i * k_pad + hi];
+            for (d, &v) in dst.iter_mut().zip(src) {
+                *d = (v * inv).round_ties_even().clamp(-127.0, 127.0) as i8;
+            }
+        }
+    }
 }
 
 /// Written so that the compiler vectorizes it for the enabled features.
@@ -300,24 +373,15 @@ pub fn matmul_q8_bias(
     let mut act = ACTIVATIONS.take();
     act.quantize(x, m, k);
     let work = m.saturating_mul(k).saturating_mul(n);
-    let threads = if work < 1 << 17 {
+    let threads = if work < 1 << 18 {
         1
     } else {
         // Small single-token projections do not have enough work for all workers.
         pool()
             .current_num_threads()
             .min((n_blocks / 2).max(1))
-            .min(work.div_ceil(1 << 16))
+            .min(work.div_ceil(1 << 17))
     };
-    // Several smaller tasks per worker let faster cores take more of them,
-    // so a slow core (an efficiency core, or one shared with another
-    // thread) does not hold up the whole product.
-    let tasks = if threads == 1 {
-        1
-    } else {
-        (threads * 4).min(work.div_ceil(1 << 15)).max(threads)
-    };
-    let chunk_blocks = n_blocks.div_ceil(tasks).max(1);
     let yp = SendPtr(y.as_mut_ptr());
     let act_ref = &act;
     let run = |b0: usize, b1: usize| {
@@ -328,13 +392,24 @@ pub fn matmul_q8_bias(
     if threads == 1 {
         run(0, n_blocks);
     } else {
-        pool().scope(|s| {
-            let mut b0 = 0;
-            while b0 < n_blocks {
-                let b1 = (b0 + chunk_blocks).min(n_blocks);
-                s.spawn(move |_| run(b0, b1));
-                b0 = b1;
+        // Dynamic lock-free strip claiming: faster cores naturally take more
+        // strips while spawning only `threads - 1` scope tasks instead of `4 * threads`.
+        let step = (n_blocks / (threads * 4)).clamp(1, 8);
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let worker = || {
+            loop {
+                let b0 = next.fetch_add(step, std::sync::atomic::Ordering::Relaxed);
+                if b0 >= n_blocks {
+                    break;
+                }
+                run(b0, (b0 + step).min(n_blocks));
             }
+        };
+        pool().scope(|s| {
+            for _ in 1..threads {
+                s.spawn(|_| worker());
+            }
+            worker();
         });
     }
     ACTIVATIONS.set(act);
@@ -526,9 +601,14 @@ unsafe fn micro_q8_avx2<const R: usize>(
     use std::arch::x86::*;
     #[cfg(target_arch = "x86_64")]
     use std::arch::x86_64::*;
+    #[repr(align(32))]
+    struct AlignedTile<const N: usize>([[f32; 16]; N]);
     unsafe {
         let ones = _mm256_set1_epi16(1);
-        let mut facc = [[_mm256_setzero_ps(); 2]; R];
+        // Keep float accumulators in L1-aligned stack across groups so the hot
+        // `kk4` inner loop uses <= 15 YMM registers with zero stack spills even
+        // at R = 4 on x86_64.
+        let mut tile = AlignedTile([[0f32; 16]; R]);
         let xq = a.q.as_ptr().add(i * a.k_pad);
         let xs = a.scales.as_ptr().add(i * a.groups);
         for g in 0..a.groups {
@@ -540,7 +620,7 @@ unsafe fn micro_q8_avx2<const R: usize>(
                 for r in 0..R {
                     let x4 = (xq.add(r * a.k_pad + kk4 * 4) as *const i32).read_unaligned();
                     let xv = _mm256_set1_epi32(x4);
-                    let xa = _mm256_sign_epi8(xv, xv);
+                    let xa = _mm256_abs_epi8(xv);
                     let p0 = _mm256_maddubs_epi16(xa, _mm256_sign_epi8(w0, xv));
                     let p1 = _mm256_maddubs_epi16(xa, _mm256_sign_epi8(w1, xv));
                     iacc[r][0] = _mm256_add_epi32(iacc[r][0], _mm256_madd_epi16(p0, ones));
@@ -549,17 +629,40 @@ unsafe fn micro_q8_avx2<const R: usize>(
             }
             for r in 0..R {
                 let sx = _mm256_set1_ps(*xs.add(r * a.groups + g));
-                for h in 0..2 {
-                    facc[r][h] = _mm256_fmadd_ps(_mm256_cvtepi32_ps(iacc[r][h]), sx, facc[r][h]);
-                }
+                let tp = tile.0[r].as_mut_ptr();
+                let f0 = _mm256_fmadd_ps(_mm256_cvtepi32_ps(iacc[r][0]), sx, _mm256_load_ps(tp));
+                let f1 = _mm256_fmadd_ps(
+                    _mm256_cvtepi32_ps(iacc[r][1]),
+                    sx,
+                    _mm256_load_ps(tp.add(8)),
+                );
+                _mm256_store_ps(tp, f0);
+                _mm256_store_ps(tp.add(8), f1);
             }
         }
-        let mut tile = [[0f32; 16]; R];
-        for r in 0..R {
-            _mm256_storeu_ps(tile[r].as_mut_ptr(), facc[r][0]);
-            _mm256_storeu_ps(tile[r].as_mut_ptr().add(8), facc[r][1]);
+        if j + 16 <= n {
+            let sc0 = _mm256_loadu_ps(scales.add(j));
+            let sc1 = _mm256_loadu_ps(scales.add(j + 8));
+            let (b0, b1) = if bp.is_null() {
+                (_mm256_setzero_ps(), _mm256_setzero_ps())
+            } else {
+                (_mm256_loadu_ps(bp.add(j)), _mm256_loadu_ps(bp.add(j + 8)))
+            };
+            for r in 0..R {
+                let tp = tile.0[r].as_ptr();
+                let mut v0 = _mm256_fmadd_ps(_mm256_load_ps(tp), sc0, b0);
+                let mut v1 = _mm256_fmadd_ps(_mm256_load_ps(tp.add(8)), sc1, b1);
+                let yp = y.add((i + r) * n + j);
+                if accumulate {
+                    v0 = _mm256_add_ps(_mm256_loadu_ps(yp), v0);
+                    v1 = _mm256_add_ps(_mm256_loadu_ps(yp.add(8)), v1);
+                }
+                _mm256_storeu_ps(yp, v0);
+                _mm256_storeu_ps(yp.add(8), v1);
+            }
+        } else {
+            store_tile(&tile.0, scales, bp, y, i, j, n, accumulate);
         }
-        store_tile(&tile, scales, bp, y, i, j, n, accumulate);
     }
 }
 

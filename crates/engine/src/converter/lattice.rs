@@ -182,15 +182,6 @@ fn standalone_penalty(input: &str, surface: &str) -> i32 {
 /// Auxiliary verbs and adjectives (the くる of 持ってくる) follow another word,
 /// but Mozc connects them to the sentence start more cheaply than the main
 /// verb, so くるじゃん stayed in kana instead of 来るじゃん.
-fn bos_auxiliary_penalty(feature: Option<&str>) -> i32 {
-    if feature.is_some_and(|f| f.starts_with("動詞,非自立,") || f.starts_with("形容詞,非自立,"))
-    {
-        2_000
-    } else {
-        0
-    }
-}
-
 fn bos_particle_penalty(reading: &str, text: &str, surface: &str, class: PosClass) -> i32 {
     if reading.len() < text.len()
         && class == PosClass::Functional
@@ -206,7 +197,9 @@ fn bos_particle_penalty(reading: &str, text: &str, surface: &str, class: PosClas
 /// Prefer common homophones where the surrounding reading already supplies
 /// unambiguous collocation context.
 fn context_bonus(before: &str, reading: &str, after: &str, surface: &str) -> i32 {
-    if surface == "円"
+    if surface == "元" && reading == "もと" && after.starts_with("にもど") {
+        1800
+    } else if surface == "円"
         && reading == "えん"
         && before.ends_with(|ch: char| ch.is_ascii_digit() || ('０'..='９').contains(&ch))
     {
@@ -535,11 +528,17 @@ impl Converter {
                 'こ' => rest.starts_with("こうざ"),
                 'し' => rest.starts_with("しよう"),
                 'ほ' => rest.starts_with("ほうてい"),
+                'も' => rest.starts_with("もと"),
                 'ふ' | 'や' | 'と' | 'じ' => true,
                 _ => false,
             };
             self.dict.common_prefix(rest, |l, e| {
                 if crosses(pos, pos + l) {
+                    return;
+                }
+                // A dictionary compound beginning with the particle hides the
+                // boundary in 元に|戻して and prevents editing either clause.
+                if pos > 0 && rest[..l].starts_with("にもど") && e.surface.starts_with("に戻") {
                     return;
                 }
                 push(
@@ -567,7 +566,7 @@ impl Converter {
                                     text,
                                     e.surface,
                                     self.dict.pos_class(e.lid),
-                                ) + bos_auxiliary_penalty(self.dict.feature(e.lid))
+                                ) + if self.dict.is_bos_auxiliary(e.lid) { 2_000 } else { 0 }
                             } else {
                                 0
                             },
@@ -967,20 +966,100 @@ impl Converter {
     }
 
     fn to_words(&self, lat: &Lattice<'_>, text: &str, path: &[u32]) -> Vec<Word> {
-        path.iter()
-            .map(|&i| {
-                let n = &lat.nodes[i as usize];
-                Word {
-                    reading: text[n.start..n.end].to_string(),
-                    surface: n.surface.to_string(),
-                    lid: n.lid,
-                    rid: n.rid,
-                    cost: n.wcost,
-                    learned: n.origin == Some(Origin::Learned),
-                    user: n.origin == Some(Origin::User),
+        let mut words = Vec::with_capacity(path.len());
+        for &i in path {
+            let n = &lat.nodes[i as usize];
+            let word = Word {
+                reading: text[n.start..n.end].to_string(),
+                surface: n.surface.to_string(),
+                lid: n.lid,
+                rid: n.rid,
+                cost: n.wcost,
+                learned: n.origin == Some(Origin::Learned),
+                user: n.origin == Some(Origin::User),
+            };
+            if let Some(parts) = self.split_motion_compound(&word) {
+                words.extend(parts);
+            } else {
+                words.push(word);
+            }
+        }
+        words
+    }
+
+    /// Recover the clause boundary hidden inside dictionary entries such as
+    /// 見に行く. Only split when both verb forms independently exist in the
+    /// dictionary and their readings and surfaces match the compound exactly.
+    fn split_motion_compound(&self, word: &Word) -> Option<Vec<Word>> {
+        if word.learned || word.user || !word.surface.contains('に') {
+            return None;
+        }
+        for (reading_at, _) in word.reading.match_indices('に') {
+            let suffix_reading = &word.reading[reading_at + 'に'.len_utf8()..];
+            if !(suffix_reading.starts_with("いき")
+                || suffix_reading.starts_with("いく")
+                || suffix_reading.starts_with("いっ")
+                || suffix_reading.starts_with("くる")
+                || suffix_reading.starts_with("きた")
+                || suffix_reading.starts_with("きま"))
+            {
+                continue;
+            }
+            for (surface_at, _) in word.surface.match_indices('に') {
+                let left_reading = &word.reading[..reading_at];
+                let left_surface = &word.surface[..surface_at];
+                let right_surface = &word.surface[surface_at + 'に'.len_utf8()..];
+                if !right_surface.starts_with(['行', '来']) {
+                    continue;
                 }
-            })
-            .collect()
+                let left = self.dict.lookup_entries(left_reading).find(|e| {
+                    e.surface == left_surface
+                        && self.dict.feature(e.rid).is_some_and(|f| {
+                            f.starts_with("動詞,自立,") && f.contains(",連用")
+                        })
+                });
+                let right = self.dict.lookup_entries(suffix_reading).find(|e| {
+                    e.surface == right_surface
+                        && self.dict.feature(e.lid).is_some_and(|f| f.starts_with("動詞,自立,"))
+                });
+                let particle = self.dict.lookup_entries("に").find(|e| {
+                    e.surface == "に"
+                        && self.dict.feature(e.lid).is_some_and(|f| f.starts_with("助詞,格助詞,"))
+                });
+                if let (Some(left), Some(particle), Some(right)) = (left, particle, right) {
+                    return Some(vec![
+                        Word {
+                            reading: left_reading.into(),
+                            surface: left_surface.into(),
+                            lid: left.lid,
+                            rid: left.rid,
+                            cost: word.cost,
+                            learned: false,
+                            user: false,
+                        },
+                        Word {
+                            reading: "に".into(),
+                            surface: "に".into(),
+                            lid: particle.lid,
+                            rid: particle.rid,
+                            cost: 0,
+                            learned: false,
+                            user: false,
+                        },
+                        Word {
+                            reading: suffix_reading.into(),
+                            surface: right_surface.into(),
+                            lid: right.lid,
+                            rid: right.rid,
+                            cost: 0,
+                            learned: false,
+                            user: false,
+                        },
+                    ]);
+                }
+            }
+        }
+        None
     }
 
     /// Group words into bunsetsu. If `boundaries` is non-empty the segments
