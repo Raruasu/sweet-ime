@@ -167,6 +167,7 @@ final class Native {
 
         static State parse(String s) {
             State st = new State();
+            if (s == null) return st;
             String[] f = s.split("\u001f", -1);
             if (f.length < 7) return st;
             st.commit = f[0];

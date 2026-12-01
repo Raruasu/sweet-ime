@@ -1135,6 +1135,7 @@ public final class SweetIme extends InputMethodService implements KeyboardView.L
 
     /** Shows a snapshot from the engine. */
     private void apply(String snapshot) {
+        if (snapshot == null) return;
         InputConnection ic = getCurrentInputConnection();
         if (ic != null) apply(Native.State.parse(snapshot), ic, null);
     }

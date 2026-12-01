@@ -402,7 +402,6 @@ final class KeyboardView extends View {
         invalidate();
     }
 
-    /** Back to the letters (after typing a symbol). */
     /** Drops a pending one-shot Shift (a new editor); Caps Lock stays. */
     void clearShift() {
         if (!capsLock && shift) {
@@ -411,6 +410,7 @@ final class KeyboardView extends View {
         }
     }
 
+    /** Back to the letters (after typing a symbol). */
     void showLetters() {
         if (page != 0) {
             page = 0;
