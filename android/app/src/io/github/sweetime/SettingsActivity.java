@@ -67,6 +67,8 @@ public final class SettingsActivity extends Activity {
     private static final String THEME = "theme";
     private static final String ABOUT = "about";
     private static final int PICK_FONT = 1;
+    /** The largest zenz download (the small model is about 380 MB). */
+    private static final long MAX_MODEL_BYTES = 500L * 1024 * 1024;
 
     /** The page shown: HOME or one of the categories. */
     private String page = HOME;
@@ -1422,6 +1424,7 @@ public final class SettingsActivity extends Activity {
             int code = c.getResponseCode();
             if (code != 200) throw new IOException("HTTP " + code + " (" + label + ")");
             long total = c.getContentLengthLong();
+            if (total > MAX_MODEL_BYTES) throw new IOException("モデルが大きすぎます");
             long done = 0;
             long shownMb = -1;
             try (InputStream in = c.getInputStream(); OutputStream o = new FileOutputStream(out)) {
@@ -1430,6 +1433,7 @@ public final class SettingsActivity extends Activity {
                 while ((n = in.read(buf)) > 0) {
                     o.write(buf, 0, n);
                     done += n;
+                    if (done > MAX_MODEL_BYTES) throw new IOException("モデルが大きすぎます");
                     long mb = done >> 20;
                     if (mb != shownMb) {
                         shownMb = mb;

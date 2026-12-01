@@ -53,6 +53,8 @@ final class Updater {
     private static final int JOB_ID = 1;
     private static final String CHANNEL = "update";
     private static final long CHECK_EVERY_MS = 20L * 3600 * 1000;
+    /** A release APK is currently about 76 MB; refuse anything far larger. */
+    private static final long MAX_APK_BYTES = 256L * 1024 * 1024;
 
     private Updater() {}
 
@@ -374,13 +376,17 @@ final class Updater {
             int code = conn.getResponseCode();
             if (code != 200) throw new IOException("HTTP " + code);
             long total = r.apkSize > 0 ? r.apkSize : conn.getContentLengthLong();
+            if (r.apkSize > MAX_APK_BYTES || total > MAX_APK_BYTES) {
+                throw new IOException("APK が大きすぎます");
+            }
             try (InputStream in = conn.getInputStream(); OutputStream o = new FileOutputStream(out)) {
                 byte[] buf = new byte[1 << 16];
                 int n;
                 while ((n = in.read(buf)) > 0) {
+                    done += n;
+                    if (done > MAX_APK_BYTES) throw new IOException("APK が大きすぎます");
                     o.write(buf, 0, n);
                     sha.update(buf, 0, n);
-                    done += n;
                     progress.onProgress(done, total);
                 }
             }
