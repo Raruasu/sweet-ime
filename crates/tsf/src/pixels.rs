@@ -1,7 +1,7 @@
 //! Small pixel helpers shared by the taskbar icon and the mode badge.
 
-/// Color of the private-mode dot.
-pub(crate) const PRIVATE_RED: (f32, f32, f32) = (239.0, 68.0, 68.0);
+/// Color of the private-mode dot (muted crimson-rose).
+pub(crate) const PRIVATE_RED: (f32, f32, f32) = (201.0, 93.0, 99.0);
 
 /// Draws the private-mode dot over a 32-bit BGRA bitmap.
 ///
@@ -77,6 +77,9 @@ mod tests {
         let mut px = vec![0u32; 8 * 8];
         px[7 * 8 + 7] = 0x80_80_80_80;
         paint_private_dot(&mut px, 8, 8, (6.5, 6.5), 2.0, true);
-        assert!(px[7 * 8 + 7] >> 24 > 0x80, "the dot is composited over the pixel");
+        assert!(
+            px[7 * 8 + 7] >> 24 > 0x80,
+            "the dot is composited over the pixel"
+        );
     }
 }

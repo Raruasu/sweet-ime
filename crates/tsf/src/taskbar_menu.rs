@@ -623,6 +623,22 @@ impl ActiveMenu {
     }
 }
 
+fn accent_knob_color(c: D2D1_COLOR_F) -> D2D1_COLOR_F {
+    let lin = |v: f32| {
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let lum = 0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b);
+    if lum >= 0.179 {
+        rgb(0x14, 0x14, 0x18, 1.0)
+    } else {
+        rgb(0xff, 0xff, 0xff, 1.0)
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_menu_surface(
     rt: &ID2D1RenderTarget,
@@ -687,8 +703,8 @@ fn render_menu_surface(
             1.0,
         );
         let red_brush = rt.CreateSolidColorBrush(&red_col, None)?;
-        let red_halo = rt.CreateSolidColorBrush(&D2D1_COLOR_F { a: 0.26, ..red_col }, None)?;
-        let white_brush = rt.CreateSolidColorBrush(&rgb(255, 255, 255, 1.0), None)?;
+        let red_halo = rt.CreateSolidColorBrush(&D2D1_COLOR_F { a: 0.20, ..red_col }, None)?;
+        let accent_knob_brush = rt.CreateSolidColorBrush(&accent_knob_color(pal.accent), None)?;
         let bg_brush = rt.CreateSolidColorBrush(&pal.bg, None)?;
 
         if let Some(top) = highlight_y {
@@ -789,16 +805,16 @@ fn render_menu_surface(
                         rt.FillEllipse(
                             &D2D1_ELLIPSE {
                                 point: Vector2 { X: icon_cx, Y: cy },
-                                radiusX: 7.2,
-                                radiusY: 7.2,
+                                radiusX: 6.2,
+                                radiusY: 6.2,
                             },
                             &red_halo,
                         );
                         rt.FillEllipse(
                             &D2D1_ELLIPSE {
                                 point: Vector2 { X: icon_cx, Y: cy },
-                                radiusX: 4.2,
-                                radiusY: 4.2,
+                                radiusX: 3.8,
+                                radiusY: 3.8,
                             },
                             &red_brush,
                         );
@@ -825,7 +841,7 @@ fn render_menu_surface(
                         radiusY: 9.0,
                     };
                     if *checked {
-                        rt.FillRoundedRectangle(&pill, &red_brush);
+                        rt.FillRoundedRectangle(&pill, &accent_brush);
                         rt.FillEllipse(
                             &D2D1_ELLIPSE {
                                 point: Vector2 {
@@ -835,7 +851,7 @@ fn render_menu_surface(
                                 radiusX: 6.0,
                                 radiusY: 6.0,
                             },
-                            &white_brush,
+                            &accent_knob_brush,
                         );
                     } else {
                         let off_fill =
@@ -1687,9 +1703,9 @@ mod tests {
                     let r = (p >> 16) & 0xFF;
                     let g = (p >> 8) & 0xFF;
                     let b = p & 0xFF;
-                    r > 180 && g < 100 && b < 100
+                    r > 170 && r > g + 70 && r > b + 70
                 });
-                assert!(has_red, "private mode draws red status dot and toggle");
+                assert!(has_red, "private mode draws muted red status dot");
             }
         }
     }

@@ -387,7 +387,7 @@ fn render_icon_d2d(dc: HDC, size: i32, text: &str, light: bool, private: bool) -
             D2D1_DRAW_TEXT_OPTIONS_NONE,
         );
         if private {
-            let radius = (side * 0.21).max(2.6);
+            let radius = (side * 0.165).max(2.2);
             let center = Vector2 {
                 X: side - radius - 0.5,
                 Y: side - radius - 0.5,
@@ -396,8 +396,8 @@ fn render_icon_d2d(dc: HDC, size: i32, text: &str, light: bool, private: bool) -
             rt.FillEllipse(
                 &D2D1_ELLIPSE {
                     point: center,
-                    radiusX: radius + 1.0,
-                    radiusY: radius + 1.0,
+                    radiusX: radius + 0.8,
+                    radiusY: radius + 0.8,
                 },
                 &halo_brush,
             );
@@ -468,7 +468,7 @@ unsafe fn draw_icon_gdi(
             *p = (a << 24) | (ch << 16) | (ch << 8) | ch;
         }
         if private {
-            let radius = (size as f32 * 0.22).max(2.5);
+            let radius = (size as f32 * 0.165).max(2.2);
             let center = (size as f32 - radius - 0.5, size as f32 - radius - 0.5);
             crate::pixels::paint_private_dot(px, size, size, center, radius, true);
         }
