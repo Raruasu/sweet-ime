@@ -114,6 +114,11 @@ pub(crate) fn launch_settings_page(page: Option<&str>) {
     }
     match candidates.into_iter().find(|p| p.exists()) {
         Some(exe) => {
+            unsafe {
+                let _ = windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(
+                    windows::Win32::UI::WindowsAndMessaging::ASFW_ANY,
+                );
+            }
             // Open through the shell so an elevated host does not hand its
             // administrator token to the settings app.
             let explorer = std::env::var_os("SystemRoot")

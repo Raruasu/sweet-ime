@@ -13,7 +13,7 @@ use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, S
 use windows::Win32::Graphics::Gdi::{
     ANTIALIASED_QUALITY, AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION,
     CLIP_DEFAULT_PRECIS, CreateCompatibleDC, CreateDIBSection, CreateFontW, DEFAULT_CHARSET, DIB_RGB_COLORS,
-    DT_CENTER, DT_SINGLELINE, DT_VCENTER, DeleteDC, DeleteObject, DrawTextW, FW_NORMAL, GetMonitorInfoW,
+    DT_CENTER, DT_SINGLELINE, DT_VCENTER, DeleteDC, DeleteObject, DrawTextW, FW_NORMAL, GdiFlush, GetMonitorInfoW,
     HGDIOBJ, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, OUT_DEFAULT_PRECIS, SelectObject,
     SetBkMode, SetTextColor, TRANSPARENT,
 };
@@ -196,7 +196,15 @@ fn draw(
     let f = |v: sweet_engine::theme::Rgb| [v.0 as f32, v.1 as f32, v.2 as f32];
     let bg = f(c.bg);
     // Private mode gets a red outline and corner dot; the glyph stays themed.
-    let border = if private { [220.0, 48.0, 48.0] } else { f(c.badge_border) };
+    let border = if private {
+        [
+            crate::pixels::PRIVATE_RED.0,
+            crate::pixels::PRIVATE_RED.1,
+            crate::pixels::PRIVATE_RED.2,
+        ]
+    } else {
+        f(c.badge_border)
+    };
     let fg = f(c.text);
     unsafe {
         let dc = CreateCompatibleDC(None);
@@ -232,6 +240,7 @@ fn draw(
         let mut rc = RECT { left: 0, top: 0, right: width, bottom: size };
         let mut wtext: Vec<u16> = text.encode_utf16().collect();
         DrawTextW(dc, &mut wtext, &mut rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        let _ = GdiFlush();
         let px = std::slice::from_raw_parts_mut(bits as *mut u32, (width * size) as usize);
         let dims = (width as f32, size as f32);
         let border_w = scale.max(1.0);

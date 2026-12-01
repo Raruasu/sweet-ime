@@ -1,7 +1,7 @@
 //! Small pixel helpers shared by the taskbar icon and the mode badge.
 
 /// Color of the private-mode dot.
-const PRIVATE_RED: (f32, f32, f32) = (220.0, 48.0, 48.0);
+pub(crate) const PRIVATE_RED: (f32, f32, f32) = (239.0, 68.0, 68.0);
 
 /// Draws the private-mode dot over a 32-bit BGRA bitmap.
 ///

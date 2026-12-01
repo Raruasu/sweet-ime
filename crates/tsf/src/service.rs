@@ -5,9 +5,11 @@ use std::cell::RefCell;
 use sweet_engine::keymap::{Chord, ModifierTap};
 use sweet_engine::live::LiveConversionWorker;
 use sweet_engine::{Keymap, Session};
-use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::System::Variant::VARIANT;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetActiveWindow, GetFocus};
 use windows::Win32::UI::TextServices::{
     CLSID_TF_CategoryMgr, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, IEnumTfDisplayAttributeInfo,
     ITfCategoryMgr, ITfCompartmentEventSink, ITfCompartmentEventSink_Impl, ITfCompartmentMgr,
@@ -20,11 +22,14 @@ use windows::Win32::UI::TextServices::{
     ITfThreadFocusSink_Impl, ITfThreadMgr, ITfThreadMgrEx, TF_LC_CHANGE, TF_MOD_ALT,
     TF_MOD_CONTROL, TF_MOD_SHIFT, TF_PRESERVEDKEY, TF_TMF_IMMERSIVEMODE, TfLayoutCode,
 };
+use windows::Win32::UI::WindowsAndMessaging::{
+    DestroyWindow, GetForegroundWindow, GetWindowThreadProcessId, IsWindow,
+};
 use windows_core::{BOOL, ComObject, GUID, IUnknownImpl, Interface, Ref, Result, implement};
 
 use crate::candidate_window::{BackgroundResult, CandidateWindow};
 use crate::keys::{self, Input, Toggle};
-use crate::langbar::ModeButton;
+use crate::langbar::{ButtonEvent, ModeButton};
 use crate::mode_indicator::ModeIndicator;
 use crate::{GUID_ATTR_CONVERTED, GUID_ATTR_FOCUSED, GUID_ATTR_INPUT, display_attr, edit};
 
@@ -301,6 +306,78 @@ impl TextService_Impl {
         self.show_badge(if saved.is_ok() { "報告済み" } else { "報告できません" });
     }
 
+    /// The taskbar mode button was clicked or its menu chose a command.
+    fn on_button_event(&self, event: ButtonEvent) {
+        let _ = crate::guard(|| {
+            self.reload_settings_if_changed();
+            match event {
+                ButtonEvent::LeftClick => self.handle_toggle(None, Toggle::Toggle),
+                ButtonEvent::RightClick(pt) => self.show_taskbar_menu(pt),
+                ButtonEvent::Menu(id) => self.on_menu(id),
+            }
+            Ok(())
+        });
+    }
+
+    /// Finds a live window on the current thread to own the taskbar popup menu.
+    fn menu_owner(&self) -> Option<HWND> {
+        let cur_tid = unsafe { GetCurrentThreadId() };
+        let on_this_thread = |hwnd: HWND| {
+            !hwnd.is_invalid()
+                && unsafe {
+                    IsWindow(Some(hwnd)).as_bool()
+                        && GetWindowThreadProcessId(hwnd, None) == cur_tid
+                }
+        };
+        let focused = unsafe { GetFocus() };
+        if on_this_thread(focused) {
+            return Some(focused);
+        }
+        let tm = self.st.try_borrow().ok().and_then(|st| st.thread_mgr.clone());
+        if let Some(hwnd) = tm.and_then(|tm| unsafe {
+            tm.GetFocus().ok()?.GetTop().ok()?.GetActiveView().ok()?.GetWnd().ok()
+        }) && on_this_thread(hwnd)
+        {
+            return Some(hwnd);
+        }
+        let foreground = unsafe { GetForegroundWindow() };
+        if on_this_thread(foreground) {
+            return Some(foreground);
+        }
+        let active = unsafe { GetActiveWindow() };
+        on_this_thread(active).then_some(active)
+    }
+
+    fn show_taskbar_menu(&self, pt: POINT) {
+        let open = self.is_open();
+        let private = self
+            .st
+            .try_borrow()
+            .is_ok_and(|st| st.session.options.private_mode);
+        let (owner, transient) = match self.menu_owner() {
+            Some(hwnd) => (hwnd, false),
+            None => match crate::langbar::create_transient_menu_owner() {
+                Ok(hwnd) => (hwnd, true),
+                Err(e) => {
+                    crate::debug_log!("taskbar menu: owner creation failed: {e}");
+                    return;
+                }
+            },
+        };
+        crate::debug_log!(
+            "taskbar menu: open={open} private={private} owner={}",
+            crate::window_text(Some(owner))
+        );
+        let chosen = crate::langbar::track_popup_menu(owner, pt, open, private);
+        if transient {
+            let _ = unsafe { DestroyWindow(owner) };
+        }
+        crate::debug_log!("taskbar menu: chosen={chosen:?}");
+        if let Some(id) = chosen {
+            self.on_menu(id);
+        }
+    }
+
     /// The taskbar menu was used.
     fn on_menu(&self, id: u32) {
         let _ = crate::guard(|| {
@@ -324,10 +401,18 @@ impl TextService_Impl {
         if let Err(e) = sweet_engine::paths::save_options(&options) {
             crate::debug_log!("private mode: save failed: {e}");
         }
-        let options = crate::load_options();
+        // Force the flipped state in-process even if save_options failed (e.g.
+        // inside an AppContainer where config.txt is read-only).
+        let mut loaded = crate::load_options();
+        loaded.private_mode = on;
+        if let Some(c) = crate::converter() {
+            c.apply_options(&loaded);
+        }
+        let stamp = crate::settings_stamp();
         let button = {
             let Ok(mut st) = self.st.try_borrow_mut() else { return };
-            st.session.options = options;
+            st.session.options = loaded;
+            st.settings_stamp = stamp;
             st.mode_button.clone()
         };
         if let Some(b) = button {
@@ -574,6 +659,7 @@ impl TextService_Impl {
     }
 
     fn handle_toggle(&self, ctx: Option<&ITfContext>, t: Toggle) {
+        self.reload_settings_if_changed();
         let open = self.is_open();
         let new = match t {
             Toggle::Toggle => !open,
@@ -774,7 +860,7 @@ impl ITfTextInputProcessorEx_Impl for TextService_Impl {
                 let this: ComObject<TextService> = self.to_object();
                 let private = self.st.borrow().session.options.private_mode;
                 let button =
-                    ComObject::new(ModeButton::new(true, private, move |id| this.on_menu(id)));
+                    ComObject::new(ModeButton::new(true, private, move |ev| this.on_button_event(ev)));
                 let tm = self.st.borrow().thread_mgr.clone();
                 if let Some(mgr) = tm.and_then(|tm| tm.cast::<ITfLangBarItemMgr>().ok()) {
                     let item: ITfLangBarItem = button.to_interface();
@@ -848,6 +934,10 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
             st.modifier_tap = ModifierTap::default();
             st.modifier_context = None;
         }
+        let _ = crate::guard(|| {
+            self.reload_settings_if_changed();
+            Ok(())
+        });
         Ok(())
     }
 
