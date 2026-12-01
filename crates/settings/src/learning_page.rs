@@ -37,14 +37,18 @@ impl App {
             );
             if self.opts.private_mode {
                 setting_divider(ui);
-                ui.label(
-                    RichText::new(
-                        "学習・ユーザー辞書・クラウド候補・レポートは無効です。\
-                         これまでに覚えた内容は消えず、オフに戻すとまた使われます。",
-                    )
-                    .small()
-                    .weak(),
-                );
+                egui::Frame::new()
+                    .inner_margin(sweet_ui::margin(sweet_ui::metrics::M, sweet_ui::metrics::M))
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new(
+                                "学習・ユーザー辞書・クラウド候補・レポートは無効です。\
+                                 これまでに覚えた内容は消えず、オフに戻すとまた使われます。",
+                            )
+                            .small()
+                            .weak(),
+                        );
+                    });
             }
         });
         section_header(ui, "学習の設定");

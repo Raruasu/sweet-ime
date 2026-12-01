@@ -86,7 +86,7 @@ pub(super) fn apply_with_backdrop(
     let sidebar = background.lerp_to_gamma(text, 0.035);
     let surface = background.lerp_to_gamma(Color32::WHITE, if colors.dark { 0.045 } else { 0.8 });
 
-    let a = user_theme.bg_alpha.clamp(MIN_BG_ALPHA, 1.0);
+    let a = (user_theme.bg_alpha + 0.10).clamp(MIN_BG_ALPHA, 1.0);
     let (panel_fill, sidebar_fill, card_fill, hairline, clear_color, selected_fill, hover_fill) =
         match backdrop {
             BackdropMode::CustomBlur(_) | BackdropMode::PlainTransparent => {

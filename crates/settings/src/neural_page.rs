@@ -930,7 +930,7 @@ impl App {
             if self.opts.neural && !inv.has_active() {
                 setting_divider(ui);
                 Frame::new()
-                    .inner_margin(sweet_ui::margin(0.0, sweet_ui::metrics::M))
+                    .inner_margin(sweet_ui::margin(sweet_ui::metrics::M, sweet_ui::metrics::M))
                     .show(ui, |ui| {
                         ui.label(
                             RichText::new(
