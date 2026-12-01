@@ -602,6 +602,71 @@ mod tests {
     }
 
     #[test]
+    fn nav_rows_keep_the_sidebar_right_margin() {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 600.0),
+            )),
+            ..Default::default()
+        };
+        let mut item_right = 0.0;
+        let mut item_left = 0.0;
+        let mut panel_left = 0.0;
+        let mut panel_right = 0.0;
+        let mut output = ctx.run_ui(input, |ui| {
+            let app =
+                apply_with_backdrop(ui, Theme::Dark, &UserTheme::default(), BackdropMode::Opaque);
+            let frame = egui::Frame::new()
+                .fill(app.sidebar_fill)
+                .inner_margin(sweet_ui::margin(sweet_ui::metrics::M, sweet_ui::metrics::L));
+            let panel = egui::Panel::left("nav_test")
+                .resizable(false)
+                .exact_size(180.0)
+                .frame(frame)
+                .show(ui, |ui| {
+                    egui::ScrollArea::vertical()
+                        .id_salt("nav_test_scroll")
+                        .auto_shrink(false)
+                        .show(ui, |ui| {
+                            egui::Frame::new()
+                                .inner_margin(egui::Margin {
+                                    left: 6,
+                                    right: 2,
+                                    top: 4,
+                                    bottom: 2,
+                                })
+                                .show(ui, |ui| {
+                                    ui.spacing_mut().interact_size.y = 0.0;
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 8.0;
+                                        ui.label(
+                                            egui::RichText::new("Sweet IME").size(18.5).strong(),
+                                        );
+                                        sweet_ui::pill_chip(
+                                            ui,
+                                            concat!("v", env!("CARGO_PKG_VERSION")),
+                                            false,
+                                        );
+                                    });
+                                });
+                            let item = app.navigation_item(ui, NavIcon::Input, "入力", false);
+                            item_left = item.rect.left();
+                            item_right = item.rect.right();
+                        });
+                });
+            panel_left = panel.response.rect.left();
+            panel_right = panel.response.rect.right();
+        });
+        output.textures_delta.clear();
+        assert!(
+            item_right <= panel_right - sweet_ui::metrics::M + 0.5,
+            "the navigation row must keep the right margin: item {item_left}..{item_right}, panel {panel_left}..{panel_right}"
+        );
+    }
+
+    #[test]
     fn window_translucent_follows_custom_opacity() {
         let translucent = UserTheme {
             acrylic: false,

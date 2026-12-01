@@ -455,7 +455,9 @@ impl eframe::App for App {
                             })
                             .show(ui, |ui| {
                                 ui.spacing_mut().interact_size.y = 0.0;
-                                ui.horizontal(|ui| {
+                                // A long pre-release version wraps below the title
+                                // instead of widening the whole navigation column.
+                                ui.horizontal_wrapped(|ui| {
                                     ui.spacing_mut().item_spacing.x = 8.0;
                                     ui.label(RichText::new("Sweet IME").size(18.5).strong());
                                     sweet_ui::pill_chip(
