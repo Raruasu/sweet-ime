@@ -18,6 +18,8 @@ permissions:
 env:
   RUSTUP_TOOLCHAIN: stable
   MOZC_REF: 1527a4cd1217cec4611cd4bc8d46f8c66ea79e6a
+  # Ed25519 public key for the signed SHA256SUMS; empty disables manifest checks.
+  SWEET_IME_MANIFEST_PUBKEY: ${{ vars.SWEET_IME_MANIFEST_PUBKEY }}
 
 jobs:
   changes:
@@ -486,10 +488,54 @@ jobs:
     if: needs.changes.outputs.macos == 'true'
     uses: ./.github/workflows/macos.yml
 
+  audit:
+    name: Audit dependencies
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: rustsec/audit-check@69366f33c96575abad1ee0dba8212993eecbe998 # v2.0.0
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+  signing-check:
+    name: Check release signing key
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Sign and verify a test checksum
+        env:
+          SIGNING_KEY: ${{ secrets.SWEET_IME_SIGNING_KEY }}
+          MANIFEST_PUBKEY: ${{ vars.SWEET_IME_MANIFEST_PUBKEY }}
+        run: |
+          set -euo pipefail
+          test -n "$SIGNING_KEY" || { echo "::error::SWEET_IME_SIGNING_KEY is not set"; exit 1; }
+          test -n "$MANIFEST_PUBKEY" || { echo "::error::SWEET_IME_MANIFEST_PUBKEY is not set"; exit 1; }
+          printf 'test\n' > SHA256SUMS
+          key=$(mktemp)
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "$SIGNING_KEY" > "$key"
+          openssl pkeyutl -sign -rawin -inkey "$key" -in SHA256SUMS -out SHA256SUMS.sig.bin
+          base64 -w0 SHA256SUMS.sig.bin > SHA256SUMS.sig
+          printf '%s' "$MANIFEST_PUBKEY" | base64 -d > pub.raw
+          test "$(wc -c < pub.raw)" -eq 32 || { echo "::error::public key is not 32 bytes"; exit 1; }
+          { printf '\x30\x2a\x30\x05\x06\x03\x2b\x65\x70\x03\x21\x00'; cat pub.raw; } > pub.der
+          openssl pkey -pubin -inform DER -in pub.der -out pub.pem
+          openssl pkeyutl -verify -pubin -inkey pub.pem -rawin -in SHA256SUMS -sigfile SHA256SUMS.sig.bin
+          echo "signing key and public key match"
+
   release:
     name: Publish GitHub Release
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: [windows, test, android-smoke, linux, linux-package, macos]
+    needs: [windows, test, android-smoke, linux, linux-package, macos, audit]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -545,6 +591,37 @@ jobs:
           name: SweetIME-Linux-aarch64
           path: out
 
+      - name: Write checksums
+        run: |
+          cd out
+          sha256sum \
+            SweetIME-Setup.exe \
+            SweetIME-Android.apk \
+            SweetIME-macOS.zip \
+            SweetIME-Linux-x86_64.tar.gz \
+            SweetIME-Linux-aarch64.tar.gz > SHA256SUMS
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@f713795cb21599bc4e5c4b58cbad1da852d7eeb9 # v3
+
+      - name: Sign the checksums with cosign
+        run: cosign sign-blob --yes --bundle out/SHA256SUMS.bundle out/SHA256SUMS
+
+      - name: Sign the checksums with the release key
+        if: ${{ vars.SWEET_IME_MANIFEST_PUBKEY != '' }}
+        env:
+          SIGNING_KEY: ${{ secrets.SWEET_IME_SIGNING_KEY }}
+        run: |
+          if [ -z "$SIGNING_KEY" ]; then
+            echo "::error::SWEET_IME_SIGNING_KEY is not set"
+            exit 1
+          fi
+          key=$(mktemp)
+          printf '%s' "$SIGNING_KEY" > "$key"
+          openssl pkeyutl -sign -rawin -inkey "$key" -in out/SHA256SUMS -out out/SHA256SUMS.sig.bin
+          base64 -w0 out/SHA256SUMS.sig.bin > out/SHA256SUMS.sig
+          rm -f "$key" out/SHA256SUMS.sig.bin
+
       # Record where and how each package was built, so users can check a
       # download with `gh attestation verify <file> --repo frost-1256/sweet-ime`.
       - name: Attest the build provenance of the release packages
@@ -556,6 +633,8 @@ jobs:
             out/SweetIME-macOS.zip
             out/SweetIME-Linux-x86_64.tar.gz
             out/SweetIME-Linux-aarch64.tar.gz
+            out/SHA256SUMS
+            out/SHA256SUMS.bundle
 
       - name: Attach the release packages
         env:
@@ -569,6 +648,9 @@ jobs:
             out/SweetIME-macOS.zip
             out/SweetIME-Linux-x86_64.tar.gz
             out/SweetIME-Linux-aarch64.tar.gz
+            out/SHA256SUMS
+            out/SHA256SUMS.sig
+            out/SHA256SUMS.bundle
           )
           tag_ref="refs/tags/$RELEASE_TAG"
           notes=""
@@ -585,6 +667,7 @@ jobs:
               fi
             fi
             for f in "${files[@]}"; do
+              [ -f "$f" ] || continue
               # Overwrite a stale asset rather than keeping whatever an earlier
               # release job (or a compromised token) uploaded under that name.
               gh release upload "$RELEASE_TAG" "$f" --clobber

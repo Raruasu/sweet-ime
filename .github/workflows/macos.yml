@@ -10,6 +10,7 @@ permissions:
 env:
   RUSTUP_TOOLCHAIN: stable
   MOZC_REF: 1527a4cd1217cec4611cd4bc8d46f8c66ea79e6a
+  SWEET_IME_MANIFEST_PUBKEY: ${{ vars.SWEET_IME_MANIFEST_PUBKEY }}
 
 jobs:
   package:

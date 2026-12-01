@@ -155,6 +155,9 @@ Because the zenz model is licensed under CC BY-SA 4.0, it is downloaded separate
 - **Android**: Open **AI 変換** in the app (~100 MB for `xsmall`, ~380 MB for `small` and `sweet-zenz-v1-small`).
 - **sweet-zenz v1 small (alpha)**: [`zenz-v3.1-small` fine-tuned](https://huggingface.co/haruuuuu-1256/sweet-zenz-v1-small-gguf) for homophones and for VRChat, technical, and internet terms. It is downloaded as `ggml-model-Q8_0.gguf` and converted on the device. Its results may change in later releases.
 
+### Verifying downloads
+Releases publish `SHA256SUMS`, its Ed25519 signature, a Sigstore bundle, and a GitHub attestation. The settings app checks the signed checksums before an update. See [SECURITY.md](SECURITY.md) for the public key and the `gh` / `cosign` commands.
+
 ---
 
 ## Typing & Features

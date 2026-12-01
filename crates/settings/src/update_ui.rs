@@ -405,7 +405,7 @@ pub fn debug_section(ui: &mut egui::Ui, d: &mut NotifyDebug) {
                     let Some(asset) = release.installer else {
                         return format!("✗ {} に {} がありません", release.version, update::installer());
                     };
-                    match update::rehearse_linux_install(&asset) {
+                    match update::rehearse_linux_install(&asset, &format!("v{}", release.version)) {
                         Ok(()) => format!(
                             "✓ {} のダウンロード、SHA-256 の照合、展開、pkexec での install.sh --help まで成功しました(インストールはしていません)。",
                             release.version
