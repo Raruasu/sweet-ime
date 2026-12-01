@@ -266,6 +266,16 @@ private:
                 left.assign(text.begin(), end);
             }
         }
+        // A client can send an arbitrarily long surrounding text; keep only
+        // the tail so the shared IME process cannot be made to hold megabytes.
+        constexpr size_t MAX_LEFT_CONTEXT = 4000;
+        if (left.size() > MAX_LEFT_CONTEXT) {
+            left.erase(0, left.size() - MAX_LEFT_CONTEXT);
+            while (!left.empty() &&
+                   (static_cast<unsigned char>(left.front()) & 0xC0) == 0x80) {
+                left.erase(0, 1);
+            }
+        }
         sweet_set_left_context(ctx, left.c_str());
     }
 

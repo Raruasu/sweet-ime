@@ -216,6 +216,9 @@ pub unsafe extern "C" fn sweet_preedit_span(
     end: *mut u32,
     attr: *mut u32,
 ) {
+    if start.is_null() || end.is_null() || attr.is_null() {
+        return;
+    }
     let c = unsafe { ctx(p) };
     let (s, e, a) = c.snap.spans.get(i as usize).copied().unwrap_or_default();
     unsafe {

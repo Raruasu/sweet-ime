@@ -107,6 +107,9 @@ fn load(path: &Path, key: u64, shapes: &[(usize, usize)]) -> Option<Vec<Q8Matrix
     let file = File::open(path).ok()?;
     // SAFETY: cache files are only replaced by renaming, never modified.
     let map = Arc::new(unsafe { memmap2::Mmap::map(&file) }.ok()?);
+    if map.len() as u64 != file.metadata().ok()?.len() {
+        return None;
+    }
     if map.get(..8)? != MAGIC
         || read_u64(&map, 8)? != key
         || read_u64(&map, 16)? != shapes.len() as u64

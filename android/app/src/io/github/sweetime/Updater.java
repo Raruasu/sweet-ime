@@ -355,7 +355,8 @@ final class Updater {
             for (File f : old) f.delete();
         }
         if (!dir.exists() && !dir.mkdirs()) throw new IOException("mkdir " + dir);
-        File out = new File(dir, "SweetIME-Android-" + r.version + ".apk");
+        String version = r.version.replaceAll("[^A-Za-z0-9._-]", "_");
+        File out = new File(dir, "SweetIME-Android-" + version + ".apk");
         HttpURLConnection conn = (HttpURLConnection) new URL(r.apkUrl).openConnection();
         conn.setInstanceFollowRedirects(true);
         conn.setConnectTimeout(20000);

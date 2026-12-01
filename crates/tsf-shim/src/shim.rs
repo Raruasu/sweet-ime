@@ -90,8 +90,12 @@ fn wanted_core() -> String {
     std::fs::read_to_string(dir.join(CORE_POINTER))
         .ok()
         .map(|s| s.trim().to_string())
-        // A plain file name next to this DLL.
-        .filter(|s| s.ends_with(".dll") && !s.contains(['\\', '/', ':']))
+        // A plain core file name next to this DLL.
+        .filter(|s| {
+            s.starts_with("sweet_tsf_core")
+                && s.ends_with(".dll")
+                && !s.contains(['\\', '/', ':', '\0'])
+        })
         .unwrap_or_else(|| DEV_CORE.to_string())
 }
 
@@ -250,7 +254,9 @@ impl Shim_Impl {
                 (tm, st.tid, st.flags, st.inner.clone())
             };
             // Keep the current core on failure; try again on a later focus.
-            let Ok(new) = load_core(&wanted, false).and_then(Inner::new) else { return Ok(()) };
+            let Ok(new) = load_core(&wanted, false).and_then(Inner::new) else {
+                return Ok(());
+            };
             // `st.inner` always names the text service being (de)activated:
             // TSF may call back into this shim meanwhile, and an empty slot
             // would make `inner()` create a second one.
