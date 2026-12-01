@@ -574,6 +574,26 @@ fn read_install_record(path: &Path) -> std::io::Result<String> {
     })
 }
 
+/// Whether `path` and every existing ancestor are root-owned directories that
+/// other users cannot modify. Missing components are allowed: their nearest
+/// existing parent is checked instead.
+#[cfg(not(any(windows, target_os = "macos")))]
+fn root_controlled(path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    for ancestor in path.ancestors() {
+        match std::fs::metadata(ancestor) {
+            Ok(meta) => {
+                if !meta.is_dir() || meta.uid() != 0 || meta.mode() & 0o022 != 0 {
+                    return false;
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return false,
+        }
+    }
+    true
+}
+
 #[cfg(not(any(windows, target_os = "macos")))]
 fn linux_install_from(
     exe: &Path,
@@ -628,12 +648,21 @@ fn linux_install_from(
     let recorded_prefix = std::fs::canonicalize(prefix_value)
         .unwrap_or_else(|_| PathBuf::from(prefix_value));
     let actual_prefix = std::fs::canonicalize(prefix).unwrap_or_else(|_| prefix.to_path_buf());
-    if recorded_prefix != actual_prefix {
+    if recorded_prefix != actual_prefix || !root_controlled(&actual_prefix) {
         return Err(MANUAL.into());
     }
-    let mut args = vec!["--prefix".to_string(), prefix_value.to_string()];
+    // Pass the resolved destinations, not the recorded spellings: a symlink
+    // in the record must not be re-resolved after this check.
+    let mut args = vec![
+        "--prefix".to_string(),
+        actual_prefix.to_string_lossy().into_owned(),
+    ];
     if let Some(addon) = addon_value {
-        args.extend(["--addon-dir".to_string(), addon.to_string()]);
+        let addon = std::fs::canonicalize(addon).unwrap_or_else(|_| PathBuf::from(addon));
+        if !root_controlled(&addon) {
+            return Err(MANUAL.into());
+        }
+        args.extend(["--addon-dir".to_string(), addon.to_string_lossy().into_owned()]);
     }
     Ok(LinuxInstall { args })
 }
