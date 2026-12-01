@@ -490,7 +490,7 @@ impl eframe::App for App {
                     }
                     Page::Neural => self.neural_page(ui),
                     Page::Learning => self.learning_page(ui),
-                    Page::Dictionary => self.dict.ui(ui, &mut self.status),
+                    Page::Dictionary => self.dict.ui(ui, &mut self.status, self.opts.private_mode),
                     Page::About => self.about_page(ui),
                 }
                 if let Some((msg, ok)) = &self.status {

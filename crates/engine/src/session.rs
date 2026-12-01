@@ -440,6 +440,12 @@ impl Session {
         !self.comp.is_empty() || self.conv.is_some()
     }
 
+    /// Whether nothing typed may be learned, reported or sent anywhere: a
+    /// password/private field, or the user's private mode.
+    fn is_restricted(&self) -> bool {
+        self.private || self.options.private_mode
+    }
+
     /// Whether a conversion (Space) is in progress, as opposed to typing.
     pub fn is_converting(&self) -> bool {
         self.conv.is_some()
@@ -598,7 +604,7 @@ impl Session {
             .comp
             .typo_suggestion
             .as_ref()
-            .filter(|fix| !self.private && fix.surface == selected)
+            .filter(|fix| !self.is_restricted() && fix.surface == selected)
         {
             conv.learn(&fix.reading, selected);
         }
@@ -607,6 +613,7 @@ impl Session {
     /// Selects candidate `idx` of the focused segment, closes the window and
     /// moves on (committing after the last segment).
     fn choose(&mut self, conv: &Converter, idx: usize) -> bool {
+        let restricted = self.is_restricted();
         let cv = self.conv.as_mut().unwrap();
         let s = &mut cv.segs[cv.focus];
         if idx >= s.cands.len() {
@@ -623,13 +630,13 @@ impl Session {
             .any(|seg| seg.predicted || seg.cloud.contains(&seg.selected));
         self.pending_original = Some(
             (self.capture_feedback
-                && !self.private
+                && !restricted
                 && !predicted
                 && cv.segs.iter().any(|seg| seg.selected != 0))
             .then(|| cv.segs.iter().map(|seg| seg.cands[0].as_str()).collect()),
         );
         self.pending_feedback_eligible =
-            Some(self.capture_feedback && !self.private && !predicted);
+            Some(self.capture_feedback && !restricted && !predicted);
         if cv.focus + 1 < cv.segs.len() {
             cv.focus += 1;
         } else {
@@ -677,14 +684,14 @@ impl Session {
     pub fn reportable_commit(&self) -> Option<&str> {
         self.last_commit
             .as_ref()
-            .filter(|last| last.reportable && !self.private && !self.is_active())
+            .filter(|last| last.reportable && !self.is_restricted() && !self.is_active())
             .map(|last| last.text.as_str())
     }
 
     /// The commit that [`Key::ReportCommit`] reported, for the frontend to
     /// store (see [`crate::reports::add`]).
     pub fn take_report(&mut self) -> Option<crate::reports::Report> {
-        self.report.take().filter(|_| !self.private)
+        self.report.take().filter(|_| !self.is_restricted())
     }
 
     /// Prevents the frontend from reporting the last commit when the host
@@ -760,6 +767,7 @@ impl Session {
         });
         let original_candidate = self.conv.as_ref().filter(|cv| {
             self.capture_feedback
+                && !self.is_restricted()
                 && !cv.segs.iter().any(|seg| seg.predicted || seg.cloud.contains(&seg.selected))
                 && cv.segs.iter().any(|seg| seg.selected != 0)
         }).map(|cv| cv.segs.iter().map(|seg| seg.cands[0].as_str()).collect());
@@ -771,7 +779,7 @@ impl Session {
             self.comp.literal,
             self.commit.len(),
             original_candidate,
-            self.capture_feedback && !self.private && !predicted,
+            self.capture_feedback && !self.is_restricted() && !predicted,
         )
     }
 
@@ -802,7 +810,7 @@ impl Session {
                 kana,
                 raw,
                 literal,
-                reportable: !self.private,
+                reportable: !self.is_restricted(),
                 feedback_eligible,
                 original_candidate,
             });
@@ -1166,6 +1174,9 @@ mod tests {
         assert!(session.simeji_conversion_reading(Key::Space).is_none());
         session.private = false;
         assert_eq!(session.simeji_conversion_reading(Key::Space).as_deref(), Some("えがお"));
+        session.options.private_mode = true;
+        assert!(session.simeji_conversion_reading(Key::Space).is_none());
+        session.options.private_mode = false;
         assert!(session.simeji_conversion_reading(Key::Tab).is_none());
         assert!(session.handle(&conv, Key::Space));
         assert!(session.simeji_conversion_reading(Key::Space).is_none());

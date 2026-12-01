@@ -35,7 +35,7 @@ impl Session {
             || self.is_converting()
             || self.comp.live_typo.is_some()
             || !self.options.simeji_cloud
-            || self.private
+            || self.is_restricted()
         {
             return None;
         }
@@ -52,7 +52,7 @@ impl Session {
             && cv.segs.len() == 1
             && cv.segs[0].reading == reading
             && self.options.simeji_cloud
-            && !self.private
+            && !self.is_restricted()
         {
             self.simeji_request = crate::simeji::submit(reading, ready);
             return self.simeji_request.is_some();
@@ -66,7 +66,7 @@ impl Session {
         }
         self.cancel_simeji();
         if !self.options.simeji_cloud
-            || self.private
+            || self.is_restricted()
             || response.items.is_empty()
             || self.conv.is_none()
         {
@@ -300,7 +300,7 @@ impl Session {
                 if !s.cloud.contains(&s.selected) {
                     if s.predicted {
                         self.learn_selected_typo(conv, surface);
-                    } else if (s.selected != 0 || new_word) && !self.private {
+                    } else if (s.selected != 0 || new_word) && !self.is_restricted() {
                         conv.learn(&s.reading, surface);
                     }
                 }

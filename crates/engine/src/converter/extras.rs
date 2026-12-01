@@ -138,6 +138,9 @@ pub(super) fn casual_phrases(
 impl Converter {
     /// User dictionary words that occur in `text`, as lattice extras.
     pub(super) fn user_extras(&self, text: &str, out: &mut Vec<Extra>) {
+        if self.private_mode() {
+            return;
+        }
         let d = self.user_dict();
         if d.is_empty() {
             return;

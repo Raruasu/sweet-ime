@@ -425,6 +425,8 @@ public final class SettingsActivity extends Activity {
 
     private void learningPage() {
         header("学習とプライバシー");
+        LinearLayout privacy = card("プライバシー");
+        engineToggle(privacy, "private_mode", false);
         LinearLayout learn = card("学習");
         engineToggle(learn, "learning");
         engineToggle(learn, "private_fields");
@@ -1591,9 +1593,14 @@ public final class SettingsActivity extends Activity {
 
     /** A switch for engine option `key`, described in Prefs.Engine.SWITCHES. */
     private void engineToggle(LinearLayout parent, String key) {
+        engineToggle(parent, key, true);
+    }
+
+    /** As above, for a switch whose default is off (private mode). */
+    private void engineToggle(LinearLayout parent, String key, boolean fallback) {
         for (String[] sw : Prefs.Engine.SWITCHES) {
             if (!sw[0].equals(key)) continue;
-            parent.addView(toggle(sw[1], sw[2], engine.get(key), on -> saveEngine(key, on)));
+            parent.addView(toggle(sw[1], sw[2], engine.get(key, fallback), on -> saveEngine(key, on)));
             return;
         }
         throw new IllegalArgumentException("no engine switch " + key);

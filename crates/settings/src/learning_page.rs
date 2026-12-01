@@ -9,25 +9,49 @@ impl App {
     pub(super) fn learning_page(&mut self, ui: &mut egui::Ui) {
         let mut changed = false;
         let mut forget_within = None;
-        section_header(ui, "学習の設定");
+        section_header(ui, "プライバシー");
         card_group(ui, |ui| {
             setting_row(
                 ui,
-                "学習する",
-                "選んだ候補を覚えて、次から優先します。オフにすると覚えた内容も使いません。",
+                "プライベートモード",
+                "学習・ユーザー辞書・クラウド候補・レポートを使わず、入力した内容を保存しません。",
                 |ui| {
-                    changed |= toggle(ui, &mut self.opts.learning).changed();
+                    changed |= toggle(ui, &mut self.opts.private_mode).changed();
                 },
             );
-            setting_divider(ui);
-            setting_row(
-                ui,
-                "パスワード欄では学習しない",
-                "パスワード欄やブラウザーのプライベートウィンドウで入力した内容は覚えません。",
-                |ui| {
-                    changed |= toggle(ui, &mut self.opts.private_fields).changed();
-                },
-            );
+            if self.opts.private_mode {
+                setting_divider(ui);
+                ui.label(
+                    RichText::new(
+                        "学習・ユーザー辞書・クラウド候補・レポートは無効です。\
+                         これまでに覚えた内容は消えず、オフに戻すとまた使われます。",
+                    )
+                    .small()
+                    .weak(),
+                );
+            }
+        });
+        section_header(ui, "学習の設定");
+        card_group(ui, |ui| {
+            ui.add_enabled_ui(!self.opts.private_mode, |ui| {
+                setting_row(
+                    ui,
+                    "学習する",
+                    "選んだ候補を覚えて、次から優先します。オフにすると覚えた内容も使いません。",
+                    |ui| {
+                        changed |= toggle(ui, &mut self.opts.learning).changed();
+                    },
+                );
+                setting_divider(ui);
+                setting_row(
+                    ui,
+                    "パスワード欄では学習しない",
+                    "パスワード欄やブラウザーのプライベートウィンドウで入力した内容は覚えません。",
+                    |ui| {
+                        changed |= toggle(ui, &mut self.opts.private_fields).changed();
+                    },
+                );
+            });
             if self.history.is_some() {
                 setting_divider(ui);
                 setting_row(

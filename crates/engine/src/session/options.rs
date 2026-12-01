@@ -61,6 +61,9 @@ pub struct Options {
     pub neural: bool,
     /// Learn from chosen candidates and prefer them later.
     pub learning: bool,
+    /// Do not use learned words or the user dictionary, and store nothing
+    /// the user types (learning, reports, feedback and cloud candidates).
+    pub private_mode: bool,
     /// Show "あ" / "A" near the caret when the input mode changes.
     pub mode_indicator: bool,
     /// Colors of the candidate window and the mode badge.
@@ -107,6 +110,7 @@ impl Default for Options {
             show_typed_input: false,
             neural: true,
             learning: true,
+            private_mode: false,
             mode_indicator: true,
             theme: crate::Theme::Default,
             window_fade: true,
@@ -155,6 +159,7 @@ impl Options {
                 "show_typed_input" => o.show_typed_input = on,
                 "neural" => o.neural = on,
                 "learning" => o.learning = on,
+                "private_mode" => o.private_mode = on,
                 "mode_indicator" => o.mode_indicator = on,
                 "theme" => o.theme = crate::Theme::from_id(v).unwrap_or_default(),
                 "window_fade" => o.window_fade = on,
@@ -191,6 +196,7 @@ impl Options {
              show_typed_input = {}
              neural = {}
              learning = {}
+             private_mode = {}
              mode_indicator = {}
              theme = {}
              window_fade = {}
@@ -215,6 +221,7 @@ impl Options {
             b(self.show_typed_input),
             b(self.neural),
             b(self.learning),
+            b(self.private_mode),
             b(self.mode_indicator),
             self.theme.id(),
             b(self.window_fade),
@@ -260,6 +267,7 @@ mod tests {
             show_typed_input: true,
             neural: false,
             learning: true,
+            private_mode: false,
             mode_indicator: false,
             theme: crate::Theme::Sakura,
             window_fade: false,
@@ -293,5 +301,7 @@ mod tests {
             Options::parse("theme = unknown").theme,
             crate::Theme::Default
         );
+        assert!(Options::parse("private_mode = on").private_mode);
+        assert!(!Options::parse("private_mode = off").private_mode);
     }
 }

@@ -41,12 +41,17 @@ impl DictPage {
         self.editing = None;
     }
 
-    pub fn ui(&mut self, ui: &mut egui::Ui, status: &mut Option<(String, bool)>) {
+    pub fn ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        status: &mut Option<(String, bool)>,
+        private_mode: bool,
+    ) {
         let Some(mut dict) = self.dict.take() else {
             ui.label("辞書の保存場所がわかりません。");
             return;
         };
-        self.body(ui, &mut dict, status);
+        self.body(ui, &mut dict, status, private_mode);
         self.dict = Some(dict);
     }
 
@@ -55,8 +60,18 @@ impl DictPage {
         ui: &mut egui::Ui,
         dict: &mut UserDictionary,
         status: &mut Option<(String, bool)>,
+        private_mode: bool,
     ) {
         dict.reload_if_changed();
+        if private_mode {
+            ui.label(
+                RichText::new(
+                    "プライベートモード中は、この辞書の単語は変換や予測に使われません。",
+                )
+                .small()
+                .weak(),
+            );
+        }
         ui.label(
             RichText::new("登録した単語は変換候補の上位に出ます。保存するとすぐに使われます。")
                 .small()

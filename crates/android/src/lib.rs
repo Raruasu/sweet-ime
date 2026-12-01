@@ -463,7 +463,7 @@ impl Context {
     }
 
     pub fn cloud_reading(&self) -> Option<String> {
-        if self.private_field {
+        if self.private_field || self.session.options.private_mode {
             return None;
         }
         self.session.simeji_reading()

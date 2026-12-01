@@ -2051,6 +2051,56 @@ fn feedback_records_a_selected_alternative_only_after_consent() {
 }
 
 #[test]
+fn private_mode_ignores_learned_words_and_the_user_dictionary() {
+    let Some(c) = converter() else { return };
+    c.learn("じgべえ", "zigbee");
+    assert!(c.predict("じg", 5).iter().any(|w| w == "zigbee"));
+
+    let dir = std::env::temp_dir().join(format!("sweet-ime-private-{}", std::process::id()));
+    let path = dir.join("user_dict.tsv");
+    let mut d = sweet_engine::UserDictionary::with_file(&path);
+    d.add("ぽむぽむ", "PomPom", "名詞", "").unwrap();
+    let c = c.with_user_dict(d);
+    assert!(c.predict("ぽむ", 5).iter().any(|w| w == "PomPom"));
+
+    let private = sweet_engine::Options { private_mode: true, ..Default::default() };
+    c.apply_options(&private);
+    assert!(!c.predict("じg", 5).iter().any(|w| w == "zigbee"));
+    assert!(!c.predict("ぽむ", 5).iter().any(|w| w == "PomPom"));
+    // Nothing new is learned in private mode either.
+    c.learn("ずずずず", "ZZZZ");
+    c.apply_options(&sweet_engine::Options::default());
+    assert!(!c.predict("ずず", 5).iter().any(|w| w == "ZZZZ"));
+    assert!(c.predict("じg", 5).iter().any(|w| w == "zigbee"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn private_mode_stops_reports_and_feedback() {
+    let Some(c) = converter() else { return };
+    let mut s = plain();
+    s.options.private_mode = true;
+    s.capture_feedback = true;
+    type_str(&mut s, &c, "kyou");
+    assert!(s.handle(&c, Key::Space));
+    assert!(s.handle(&c, Key::Enter));
+    assert_eq!(s.take_commit(), "今日");
+    assert!(s.reportable_commit().is_none());
+    assert!(!s.handle(&c, Key::ReportCommit));
+    assert!(s.take_report().is_none());
+
+    let mut s = plain();
+    s.options.private_mode = true;
+    s.capture_feedback = true;
+    type_str(&mut s, &c, "kousya");
+    assert!(s.handle(&c, Key::Space));
+    assert!(s.handle(&c, Key::Space));
+    assert!(s.handle(&c, Key::Enter));
+    let text = s.take_commit();
+    assert!(s.conversion_feedback(&text).is_none());
+}
+
+#[test]
 fn direct_suggestion_pick_is_not_feedback() {
     let Some(c) = converter() else { return };
     let mut s = Session::new();
@@ -2377,3 +2427,5 @@ fn learned_kanji_does_not_override_learned_kanji_feeling_in_noun_positions() {
         assert_eq!(c.convert(reading, &[], 1)[0].surface(), expected, "{reading}");
     }
 }
+
+

@@ -126,6 +126,8 @@ pub struct Converter {
     /// Runtime switches (see [`Converter::configure`]).
     rerank_on: AtomicBool,
     learning_on: AtomicBool,
+    /// Private mode: no learned words and no user dictionary entries.
+    private_mode_on: AtomicBool,
     english_on: AtomicBool,
     katakana_on: AtomicBool,
     /// Recent reranker decisions: (reading, left context, candidates) -> index.
@@ -163,6 +165,7 @@ impl Converter {
             full_name_pos,
             rerank_on: AtomicBool::new(true),
             learning_on: AtomicBool::new(true),
+            private_mode_on: AtomicBool::new(false),
             english_on: AtomicBool::new(true),
             katakana_on: AtomicBool::new(true),
             rerank: RerankState::default(),
@@ -224,12 +227,19 @@ impl Converter {
 
     /// Applies the conversion settings used by all input frontends.
     pub fn apply_options(&self, options: &crate::Options) {
-        self.configure(options.neural, options.learning);
+        self.private_mode_on.store(options.private_mode, Relaxed);
+        self.configure(options.neural, options.learning && !options.private_mode);
         self.set_english_words(options.english_words, options.english_katakana);
     }
 
+    /// Whether learned words and the user dictionary are ignored. Set by
+    /// [`Converter::apply_options`] from [`crate::Options::private_mode`].
+    pub fn private_mode(&self) -> bool {
+        self.private_mode_on.load(Relaxed)
+    }
+
     fn learning_enabled(&self) -> bool {
-        self.learning_on.load(Relaxed)
+        self.learning_on.load(Relaxed) && !self.private_mode()
     }
 
     pub fn dictionary(&self) -> &Dictionary {
@@ -264,7 +274,7 @@ impl Converter {
         }
         // Then user dictionary words, including an exact reading (words
         // registered as suggestion-only appear nowhere else).
-        if !prefix.is_empty() && out.len() < n {
+        if !prefix.is_empty() && !self.private_mode() && out.len() < n {
             for w in self.user_dict().predictive(prefix) {
                 if out.len() >= n {
                     break;

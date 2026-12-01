@@ -28,7 +28,7 @@
 - **Comfortable everyday typing.** Live conversion (with optional debounce), mid-sentence predictive suggestions, romaji typo correction (including long inputs and punctuation), mixed Japanese-English conversion (`korehabestdesu` → `これはベストです`, `pcha` → `PCは`), kana numbers (`さんぜんえん` → `三千円` / `3000円`), date/time & calculator candidates (excluded from learning history), bunsetsu resizing, and F6–F10 transliteration.
 - **Unicode symbols by reading.** Convert `やじるし` for arrows, `すうがくきごう` for math symbols, `つうかきごう` for currency signs, `おんぷ` for music symbols, or `まるつきすうじ` for circled numbers. Greek letter names such as `あるふぁ` offer both cases (`α` / `Α`).
 - **Customizable appearance.** Built-in themes (Default following system light/dark & accent, Light, Dark, Sakura, Matcha, Midnight, Lavender, Dracula, GTK Adwaita) plus a **User Theme** editor with custom colors, **background transparency**, and **named saved presets**.
-- **Private by default.** Conversion runs locally. Settings, learning history, and reports stay on your device by default. A Windows Alpha build can offer [opt-in conversion feedback](contrib/alpha-feedback/README.md). Password fields and private windows never learn (Windows, Android).
+- **Private by default.** Conversion runs locally. Settings, learning history, and reports stay on your device by default. A Windows Alpha build can offer [opt-in conversion feedback](contrib/alpha-feedback/README.md). Password fields and private windows never learn (Windows, Android), and **private mode** turns off learning, the user dictionary, cloud candidates, and reports entirely.
 
 ## Platforms
 
@@ -218,6 +218,7 @@ suggestions = on       # show predictions while typing
 show_typed_input = off # show romaji beside the composition (Windows)
 neural = on            # rerank with the zenz model when installed
 learning = on          # learn from chosen candidates
+private_mode = off     # ignore learning and the user dictionary, store nothing typed
 theme = default        # default, light, dark, sakura, matcha, midnight, lavender, dracula, adwaita, custom
 gaming_mode = off      # animated rainbow border (Windows)
 update_check = on      # check GitHub Releases
