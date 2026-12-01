@@ -14,6 +14,7 @@ mod edit;
 mod keys;
 mod langbar;
 mod mode_indicator;
+mod pixels;
 mod service;
 
 use std::ffi::c_void;
@@ -87,6 +88,23 @@ pub(crate) fn converter() -> Option<&'static Converter> {
 /// Opens the settings app (`sweet-settings.exe` in the install root, or
 /// next to the DLL during development).
 pub(crate) fn launch_settings() {
+    launch_settings_page(None);
+}
+
+/// Opens the settings app on `page` (`about`, `dictionary`, ...). The page is
+/// left in a small file because the app is started through Explorer so an
+/// elevated host does not hand its administrator token to the settings app.
+pub(crate) fn launch_settings_page(page: Option<&str>) {
+    if let Some(page) = page
+        && let Some(path) = sweet_engine::paths::settings_page_file()
+    {
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Err(e) = std::fs::write(&path, page) {
+            debug_log!("settings page: {e}");
+        }
+    }
     let Some(dir) = dll_path().parent().map(|d| d.to_path_buf()) else {
         return;
     };

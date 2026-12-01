@@ -53,10 +53,14 @@ fn main() -> eframe::Result<()> {
             .expect("cannot write the fcitx5 themes");
         return Ok(());
     }
+    let requested = requested_page();
     let page = args
         .iter()
         .position(|a| a == "--page")
-        .map(|i| Page::from_arg(args.get(i + 1).map(String::as_str)));
+        .and_then(|i| args.get(i + 1))
+        .map(String::as_str)
+        .or(requested.as_deref())
+        .map(|page| Page::from_arg(Some(page)));
     #[cfg(windows)]
     let Some(_instance) = single_instance::Instance::start(page).map_err(eframe::Error::AppCreation)? else {
         return Ok(());
@@ -76,6 +80,16 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(move |cc| Ok(Box::new(App::new(cc, page.unwrap_or(Page::Input))?))),
     )
+}
+
+/// A settings page the IME asked this launch to open (taskbar menu). The
+/// request is removed as it is read, so the next plain launch starts normally.
+fn requested_page() -> Option<String> {
+    let path = sweet_engine::paths::settings_page_file()?;
+    let text = std::fs::read_to_string(&path).ok()?;
+    let _ = std::fs::remove_file(&path);
+    let page = text.trim().to_string();
+    (!page.is_empty()).then_some(page)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -151,6 +165,8 @@ struct App {
     history: Option<UserHistory>,
     learned: Vec<(String, Learned)>,
     filter: String,
+    /// Whether the settings window had keyboard focus on the last frame.
+    focused: bool,
     confirm_clear: bool,
     download: Option<Download>,
     import_model_path: String,
@@ -211,6 +227,7 @@ impl App {
             history,
             learned: Vec::new(),
             filter: String::new(),
+            focused: false,
             confirm_clear: false,
             download: None,
             import_model_path: String::new(),
@@ -271,6 +288,19 @@ fn open_folder(dir: &std::path::Path) {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        // Another process (the IME's taskbar menu) can change the options
+        // while this window is open. Take the file when the window is focused.
+        let focused = ui.input(|i| i.viewport().focused).unwrap_or(false);
+        if focused && !self.focused {
+            self.opts = paths::load_options();
+        }
+        self.focused = focused;
+        #[cfg(windows)]
+        if self.activation.take_activation() {
+            // The IME's taskbar menu can change options (private mode) while
+            // this window is open; the file is the truth before the next save.
+            self.opts = paths::load_options();
+        }
         #[cfg(windows)]
         if let Some(page) = self.activation.take_page() {
             self.select_page(page);

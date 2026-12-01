@@ -177,8 +177,13 @@ impl TextService_Impl {
             st.candidate_font = sweet_engine::paths::load_candidate_font();
             st.keymap = sweet_engine::paths::load_keymap();
             st.app_off = crate::app_mode() == sweet_engine::app_modes::AppMode::Off;
+            let button = st.mode_button.clone();
+            let private = st.session.options.private_mode;
             drop(st);
             self.update_preserved_keys();
+            if let Some(b) = button {
+                b.set_private(private);
+            }
         }
     }
 
@@ -282,7 +287,8 @@ impl TextService_Impl {
                 .ok();
         }
         if let Some(i) = &st.indicator {
-            i.show(text, caret);
+            let private = st.session.options.private_mode;
+            i.show(text, caret, private);
         }
     }
 
@@ -295,12 +301,39 @@ impl TextService_Impl {
         self.show_badge(if saved.is_ok() { "報告済み" } else { "報告できません" });
     }
 
-    /// The taskbar mode indicator was clicked.
-    fn on_mode_click(&self) {
+    /// The taskbar menu was used.
+    fn on_menu(&self, id: u32) {
         let _ = crate::guard(|| {
-            self.handle_toggle(None, Toggle::Toggle);
+            match id {
+                crate::langbar::MENU_ROMAN => self.handle_toggle(None, Toggle::On),
+                crate::langbar::MENU_DIRECT => self.handle_toggle(None, Toggle::Off),
+                crate::langbar::MENU_PRIVATE => self.toggle_private_mode(),
+                crate::langbar::MENU_SETTINGS => crate::launch_settings_page(None),
+                crate::langbar::MENU_ABOUT => crate::launch_settings_page(Some("about")),
+                _ => {}
+            }
             Ok(())
         });
+    }
+
+    /// Flips the stored private-mode option and applies it to this process.
+    fn toggle_private_mode(&self) {
+        let mut options = sweet_engine::paths::load_options();
+        options.private_mode = !options.private_mode;
+        let on = options.private_mode;
+        if let Err(e) = sweet_engine::paths::save_options(&options) {
+            crate::debug_log!("private mode: save failed: {e}");
+        }
+        let options = crate::load_options();
+        let button = {
+            let Ok(mut st) = self.st.try_borrow_mut() else { return };
+            st.session.options = options;
+            st.mode_button.clone()
+        };
+        if let Some(b) = button {
+            b.set_private(on);
+        }
+        self.show_mode_indicator(self.is_open());
     }
 
     fn translate(&self, vk: u32, lparam: isize) -> Option<Input> {
@@ -735,11 +768,13 @@ impl ITfTextInputProcessorEx_Impl for TextService_Impl {
                     st.window = make_window(&this, None, false);
                 }
             }
-            // Taskbar indicator ("あ" / "A"). The handler holds the service;
-            // Deactivate detaches it.
+            // Taskbar indicator ("あ" / "A"). The menu handler holds the
+            // service; Deactivate detaches it.
             {
                 let this: ComObject<TextService> = self.to_object();
-                let button = ComObject::new(ModeButton::new(true, move || this.on_mode_click()));
+                let private = self.st.borrow().session.options.private_mode;
+                let button =
+                    ComObject::new(ModeButton::new(true, private, move |id| this.on_menu(id)));
                 let tm = self.st.borrow().thread_mgr.clone();
                 if let Some(mgr) = tm.and_then(|tm| tm.cast::<ITfLangBarItemMgr>().ok()) {
                     let item: ITfLangBarItem = button.to_interface();

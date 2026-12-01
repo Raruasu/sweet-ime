@@ -117,8 +117,8 @@ impl ModeIndicator {
     }
 
     /// Shows `text` in the badge below `caret` (screen coordinates) for a
-    /// moment.
-    pub fn show(&self, text: &str, caret: RECT) {
+    /// moment. A red corner dot marks private mode.
+    pub fn show(&self, text: &str, caret: RECT, private: bool) {
         let hwnd = self.hwnd;
         unsafe {
             // Move first so the DPI is the one of the caret's monitor.
@@ -142,7 +142,7 @@ impl ModeIndicator {
             if y + size > work.bottom {
                 y = caret.top - gap - size;
             }
-            if let Err(e) = draw(hwnd, POINT { x, y }, (width, size), scale, text) {
+            if let Err(e) = draw(hwnd, POINT { x, y }, (width, size), scale, text, private) {
                 crate::debug_log!("mode badge: draw failed: {e}");
                 return;
             }
@@ -184,10 +184,20 @@ fn rounded_coverage(x: i32, y: i32, (w, h): (f32, f32), r: f32, inset: f32) -> f
 
 /// Renders the badge into a premultiplied 32-bit bitmap and puts it on the
 /// layered window at `pos`.
-fn draw(hwnd: HWND, pos: POINT, (width, size): (i32, i32), scale: f32, text: &str) -> Result<()> {
+fn draw(
+    hwnd: HWND,
+    pos: POINT,
+    (width, size): (i32, i32),
+    scale: f32,
+    text: &str,
+    private: bool,
+) -> Result<()> {
     let c = crate::theme_colors();
     let f = |v: sweet_engine::theme::Rgb| [v.0 as f32, v.1 as f32, v.2 as f32];
-    let (bg, border, fg) = (f(c.bg), f(c.badge_border), f(c.text));
+    let bg = f(c.bg);
+    // Private mode gets a red outline and corner dot; the glyph stays themed.
+    let border = if private { [220.0, 48.0, 48.0] } else { f(c.badge_border) };
+    let fg = f(c.text);
     unsafe {
         let dc = CreateCompatibleDC(None);
         let bmi = BITMAPINFO {
@@ -248,6 +258,13 @@ fn draw(hwnd: HWND, pos: POINT, (width, size): (i32, i32), scale: f32, text: &st
                 px[i] = (a << 24) | ((c[0].round() as u32) << 16) | ((c[1].round() as u32) << 8) | c[2].round() as u32;
             }
         }
+        if private {
+            // A red corner dot marks private mode; the glyph stays readable.
+            let dot = (2.6 * scale).max(2.0);
+            let inset = 2.0 * scale;
+            let center = (width as f32 - dot - inset, dot + inset);
+            crate::pixels::paint_private_dot(px, width, size, center, dot, true);
+        }
         let r = UpdateLayeredWindow(
             hwnd,
             None,
@@ -303,3 +320,4 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
         }
     }
 }
+
