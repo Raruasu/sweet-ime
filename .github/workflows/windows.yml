@@ -313,8 +313,14 @@ jobs:
           }
           $env:ANDROID_NDK_HOME = $env:ANDROID_NDK_LATEST_HOME
           $env:JAVA_HOME = $env:JAVA_HOME_17_X64
-          # No signing key in this step: build.rs and proc macros must not see it.
-          ./android/build.ps1 -Dictionary data/system.dict -NoSign
+          # A tag build signs in the next step, which is the only step that
+          # sees the key. Other builds use the throwaway debug key so the
+          # emulator smoke test can install the APK.
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            ./android/build.ps1 -Dictionary data/system.dict -NoSign
+          } else {
+            ./android/build.ps1 -Dictionary data/system.dict
+          }
 
       - name: Sign the Android APK
         if: github.ref_type == 'tag'
@@ -364,7 +370,7 @@ jobs:
           api-level: 36
           arch: x86_64
           target: google_apis
-          script: bash android/tests/smoke.sh out/SweetIME-Android-unsigned.apk
+          script: bash android/tests/smoke.sh out/SweetIME-Android.apk
 
   linux:
     name: Test fcitx5 (${{ matrix.arch }})

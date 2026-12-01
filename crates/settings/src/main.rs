@@ -259,7 +259,13 @@ fn open_folder(dir: &std::path::Path) {
     #[cfg(target_os = "macos")]
     let opener = std::path::PathBuf::from("/usr/bin/open");
     #[cfg(not(any(windows, target_os = "macos")))]
-    let opener = std::path::PathBuf::from("/usr/bin/xdg-open");
+    let opener = ["/usr/bin/xdg-open", "/bin/xdg-open"]
+        .into_iter()
+        .map(std::path::PathBuf::from)
+        .find(|path| path.exists())
+        // NixOS keeps xdg-open outside /usr/bin (the package wrapper puts it
+        // on PATH), so fall back to the PATH entry when no system copy exists.
+        .unwrap_or_else(|| std::path::PathBuf::from("xdg-open"));
     let _ = std::process::Command::new(opener).arg(dir).spawn();
 }
 
