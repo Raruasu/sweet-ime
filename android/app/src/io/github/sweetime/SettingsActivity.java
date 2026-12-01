@@ -86,6 +86,8 @@ public final class SettingsActivity extends Activity {
     private boolean fontImporting;
     /** The PackageInstaller session this app started, to check results. */
     private volatile int installingSession = -1;
+    /** Random token that makes an install-status intent unguessable. */
+    private final String installToken = java.util.UUID.randomUUID().toString();
 
     @Override
     protected void onCreate(Bundle saved) {
@@ -865,7 +867,8 @@ public final class SettingsActivity extends Activity {
                     updateProgress = "インストールしています…";
                     updateUpdate();
                 });
-                installingSession = Updater.install(this, apk);
+                installingSession = Updater.install(this, apk, installToken,
+                        id -> installingSession = id);
             } catch (Exception e) {
                 error = Updater.describe(e);
             }
@@ -884,8 +887,11 @@ public final class SettingsActivity extends Activity {
     @SuppressWarnings("deprecation")
     private boolean handleInstallStatus(Intent intent) {
         if (intent == null || !Updater.ACTION_INSTALL_STATUS.equals(intent.getAction())) return false;
-        // Only accept the result of a session this app started: any app can
-        // send an explicit intent to this exported activity.
+        // The activity is exported for the launcher, so any app can send this
+        // action. The random token is only in the PendingIntent this app gave
+        // the installer; the session id alone is predictable.
+        if (!installToken.equals(intent.getStringExtra(Updater.EXTRA_INSTALL_TOKEN))) return false;
+        // Only accept the result of a session this app started.
         int session = intent.getIntExtra(android.content.pm.PackageInstaller.EXTRA_SESSION_ID, -1);
         if (installingSession == -1 || session != installingSession) return false;
         // Not again when the activity is recreated.
@@ -894,10 +900,18 @@ public final class SettingsActivity extends Activity {
                 android.content.pm.PackageInstaller.STATUS_FAILURE);
         if (s == android.content.pm.PackageInstaller.STATUS_PENDING_USER_ACTION) {
             Intent confirm = intent.getParcelableExtra(Intent.EXTRA_INTENT);
-            if (confirm != null) {
+            if (confirm == null) {
+                updating = false;
+                updateError = "インストールの確認を開けませんでした";
+            } else {
                 updating = true;
                 updateProgress = "インストールの確認を待っています…";
-                startActivity(confirm);
+                try {
+                    startActivity(confirm);
+                } catch (RuntimeException e) {
+                    updating = false;
+                    updateError = "インストールの確認を開けませんでした: " + e.getMessage();
+                }
             }
             updateUpdate();
             return true;
