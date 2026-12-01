@@ -155,7 +155,7 @@ jobs:
       - name: Set up Rust
         run: rustup toolchain install stable --profile minimal --target i686-pc-windows-msvc
 
-      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           # Only main saves: tag and PR runs restore its caches instead of
           # filling the 10 GB quota with copies that evict them.
@@ -240,7 +240,7 @@ jobs:
       - name: Set up Rust
         run: rustup toolchain install stable --profile minimal
 
-      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           # Only main saves: tag and PR runs restore its caches instead of
           # filling the 10 GB quota with copies that evict them.
@@ -287,7 +287,7 @@ jobs:
       - name: Set up Rust
         run: rustup toolchain install stable --profile minimal --target aarch64-linux-android --target x86_64-linux-android
 
-      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           # Only main saves: tag and PR runs restore its caches instead of
           # filling the 10 GB quota with copies that evict them.
@@ -391,7 +391,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: cachix/install-nix-action@bb0495a1086c46893eee56f32fd192dfe4a15bb9 # v32.0.0
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
 
       - name: Enable the public Cachix cache
         id: cachix
@@ -462,7 +462,7 @@ jobs:
             libgl1-mesa-dev libegl1-mesa-dev libx11-dev \
             libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev
 
-      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           # Only main saves: tag and PR runs restore its caches instead of
           # filling the 10 GB quota with copies that evict them.
@@ -615,7 +615,7 @@ jobs:
           } > SHA256SUMS
 
       - name: Install cosign
-        uses: sigstore/cosign-installer@f713795cb21599bc4e5c4b58cbad1da852d7eeb9 # v3
+        uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
 
       - name: Sign the checksums with cosign
         run: cosign sign-blob --yes --bundle out/SHA256SUMS.bundle out/SHA256SUMS
@@ -638,7 +638,7 @@ jobs:
       # Record where and how each package was built, so users can check a
       # download with `gh attestation verify <file> --repo frost-1256/sweet-ime`.
       - name: Attest the build provenance of the release packages
-        uses: actions/attest-build-provenance@8beda2b7ed98355c0e97c0a63bec38ae472e66c4 # v4
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
         with:
           subject-path: |
             out/SweetIME-Setup.exe
