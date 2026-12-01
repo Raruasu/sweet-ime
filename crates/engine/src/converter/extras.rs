@@ -832,8 +832,22 @@ impl Converter {
     }
 
     pub(super) fn learned_extras_from(&self, text: &str, h: &UserHistory) -> Vec<Extra> {
+        let mut out = Vec::new();
+        let mut hits = Vec::new();
+        self.learned_extras_into(text, h, &mut out, &mut hits);
+        out
+    }
+
+    pub(super) fn learned_extras_into<'a>(
+        &self,
+        text: &str,
+        h: &'a UserHistory,
+        out: &mut Vec<Extra>,
+        hits: &mut Vec<(usize, &'a crate::learning::Learned)>,
+    ) {
+        out.clear();
         if h.is_empty() {
-            return Vec::new();
+            return;
         }
         let pos_count = self.dict.pos_count();
         let current_pos = |id: u16| {
@@ -843,8 +857,7 @@ impl Converter {
                 self.noun_pos
             }
         };
-        let mut out = Vec::new();
-        let mut hits = Vec::new();
+        let mut pos_costs: Vec<(u16, u16, i32)> = Vec::new();
         for (pos, _) in text.char_indices() {
             hits.clear();
             h.common_prefix(&text[pos..], |l, e| hits.push((l, e)));
@@ -861,7 +874,7 @@ impl Converter {
                     longest = longest.max(l);
                 }
             });
-            for &(l, e) in &hits {
+            for &(l, e) in hits.iter() {
                 let bonus = if l < longest {
                     0.0
                 } else {
@@ -877,7 +890,7 @@ impl Converter {
                     };
                     (base as f32 - bonus).max(0.0) as i32
                 };
-                let mut pos_costs: Vec<(u16, u16, i32)> = Vec::new();
+                pos_costs.clear();
                 for d in self
                     .dict
                     .lookup_entries(&text[pos..pos + l])
@@ -912,7 +925,7 @@ impl Converter {
                     {
                         pos_costs.push((stored.0, stored.1, min_cost));
                     }
-                    for (lid, rid, dict_cost) in pos_costs {
+                    for &(lid, rid, dict_cost) in &pos_costs {
                         out.push(Extra {
                             start: pos,
                             end: pos + l,
@@ -926,6 +939,5 @@ impl Converter {
                 }
             }
         }
-        out
     }
 }

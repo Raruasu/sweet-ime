@@ -256,6 +256,7 @@ impl Zenz {
         // A cancelled pass leaves the cache incomplete.
         if prompt_cache_len > 0 && cache.len >= prompt_cache_len && !cancelled() {
             cache.truncate(prompt_cache_len);
+            cache.trim_to(64 * self.model.cfg.n_embd);
             *self.prefix_cache.lock().unwrap_or_else(|e| e.into_inner()) = Some(PrefixCache {
                 tokens: ids[..prompt_cache_len].to_vec(),
                 kv: cache,
@@ -272,8 +273,21 @@ impl Zenz {
     }
 
     fn score_candidates(&self, prompt: &str, candidates: &[String], relative: bool) -> Vec<f32> {
-        let ids = self.encode_prompt(prompt);
-        let toks: Vec<_> = candidates.iter().map(|c| self.tokenizer.encode(&normalize(c))).collect();
+        let mut parts = Vec::new();
+        let mut ids = Vec::with_capacity(prompt.len() / 2 + 4);
+        if self.add_bos {
+            ids.push(self.tokenizer.bos);
+        }
+        self.tokenizer.encode_into(prompt, &mut ids, &mut parts);
+        let toks: Vec<_> = candidates
+            .iter()
+            .map(|c| {
+                let norm = normalize(c);
+                let mut v = Vec::with_capacity(norm.len() / 2 + 2);
+                self.tokenizer.encode_into(&norm, &mut v, &mut parts);
+                v
+            })
+            .collect();
         self.score_tokens(ids, &toks, relative)
     }
 
@@ -328,14 +342,19 @@ impl Zenz {
         };
         // Suffix of the prompt+shared chain that is not in `cache` yet.
         let tail_p = p - reuse;
-        let mut nodes: Vec<u32> = ids[reuse..].to_vec();
-        let mut parents: Vec<Option<usize>> = (0..tail_p).map(|i| i.checked_sub(1)).collect();
-        let mut children: std::collections::HashMap<(Option<usize>, u32), usize> = Default::default();
+        let cand_cap: usize = toks.iter().map(|t| t.len().saturating_sub(shared)).sum();
+        let mut nodes: Vec<u32> = Vec::with_capacity(tail_p + cand_cap);
+        nodes.extend_from_slice(&ids[reuse..]);
+        let mut parents: Vec<Option<usize>> = Vec::with_capacity(tail_p + cand_cap);
+        parents.extend((0..tail_p).map(|i| i.checked_sub(1)));
+        let mut children: tokenizer::PairMap<(u32, u32), usize> =
+            tokenizer::PairMap::with_capacity_and_hasher(cand_cap, Default::default());
         let mut ends: Vec<Option<usize>> = Vec::with_capacity(toks.len());
         for t in toks {
             let mut cur: Option<usize> = tail_p.checked_sub(1);
             for &tok in &t[shared..] {
-                let next = *children.entry((cur, tok)).or_insert_with(|| {
+                let key = (cur.map_or(u32::MAX, |c| c as u32), tok);
+                let next = *children.entry(key).or_insert_with(|| {
                     nodes.push(tok);
                     parents.push(cur);
                     nodes.len() - 1
@@ -387,6 +406,7 @@ impl Zenz {
         );
         if cache.len > 0 && !sweet_engine::cancel::is_cancelled() {
             let cached_len = cache.len.min(ids.len());
+            cache.trim_to(64 * self.model.cfg.n_embd);
             *self.prefix_cache.lock().unwrap_or_else(|e| e.into_inner()) = Some(PrefixCache {
                 tokens: ids[..cached_len].to_vec(),
                 kv: cache,
@@ -413,6 +433,10 @@ pub struct ZenzReranker {
     /// How much higher (in nats) the model must score its own conversion
     /// than the best lattice candidate to use it.
     pub generate_margin: f32,
+    /// How much better (in nats) a reranked candidate must score than the
+    /// best lattice candidate before it replaces it. Near-ties keep the
+    /// lattice order, which carries the dictionary's own preferences.
+    pub override_margin: f32,
     /// The least the model must prefer its own conversion when dictionary
     /// words spell it, on top of the lattice cost difference.
     pub generate_spelled_margin: f32,
@@ -422,20 +446,23 @@ pub struct ZenzReranker {
 
 impl ZenzReranker {
     pub fn new(zenz: Zenz) -> Self {
-        // Small benefits from more lattice weight. Xsmall needs stronger
-        // evidence before its own generation replaces a ranked candidate.
+        // Both model sizes rank best when the model carries more weight than
+        // the lattice cost, but only when it clearly prefers its choice: see
+        // `override_margin`. Xsmall still needs stronger evidence before its
+        // own generation replaces a ranked candidate.
         let cfg = &zenz.model.cfg;
         let (mix, generate_margin, generate_spelled_margin) =
             match (cfg.n_layer, cfg.n_embd, cfg.vocab_size) {
-                (12, 768, 6000) => (0.55, 2.2, 1.5),
-                (6, 512, 6000) => (0.40, 3.0, 2.0),
-                _ => (0.40, 2.2, 1.5),
+                (12, 768, 6000) => (0.70, 2.2, 1.5),
+                (6, 512, 6000) => (0.70, 3.0, 2.0),
+                _ => (0.70, 2.2, 1.5),
             };
         Self {
             zenz,
             n: 8,
             n_without_context: 10,
             mix,
+            override_margin: 0.35,
             generate_min_chars: 10,
             generate_margin,
             generate_spelled_margin,
@@ -560,17 +587,17 @@ impl sweet_engine::Reranker for ZenzReranker {
             None if mid_sentence => (2.7, self.mix.min(0.28)),
             None => (2.7, self.mix),
         };
-        (0..eligible.len())
-            .max_by(|&a, &b| {
-                let s = |i: usize| {
-                    let candidate = &cands[eligible[i]];
-                    scores[i]
-                        - effective_mix * candidate.cost as f32 / 500.0
-                        - repetition_weight * repetitions(candidate) as f32
-                };
-                s(a).total_cmp(&s(b))
-            })
-            .map(|i| eligible[i])
+        let rank = |i: usize| {
+            let candidate = &cands[eligible[i]];
+            scores[i]
+                - effective_mix * candidate.cost as f32 / 500.0
+                - repetition_weight * repetitions(candidate) as f32
+        };
+        let best = (0..eligible.len()).max_by(|&a, &b| rank(a).total_cmp(&rank(b)))?;
+        if best != 0 && rank(best) < rank(0) + self.override_margin {
+            return Some(eligible[0]);
+        }
+        Some(eligible[best])
     }
 
     fn generate(

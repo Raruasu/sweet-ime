@@ -157,6 +157,15 @@ impl KvCache {
         }
         self.len = len.min(self.len);
     }
+
+    pub(crate) fn trim_to(&mut self, max_elems: usize) {
+        for buf in self.k.iter_mut().chain(self.v.iter_mut()) {
+            let cap = max_elems.max(buf.len());
+            if buf.capacity() > cap * 2 {
+                buf.shrink_to(cap);
+            }
+        }
+    }
 }
 
 fn layer_norm(x: &[f32], w: &[f32], b: &[f32], eps: f32, out: &mut [f32]) {

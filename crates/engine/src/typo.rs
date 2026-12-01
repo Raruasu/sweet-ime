@@ -312,7 +312,7 @@ pub fn correct(conv: &Converter, raw: &str, margin: i32, budget: Duration) -> Op
 /// Whether `kana` contains an unnatural romaji slip sequence such as `んお`
 /// (from typing `nn` before `o`, e.g. `eiganno`) or `っ` before a voiced/nasal/
 /// liquid consonant (e.g. `kare-ddatte` -> `かれーっだって`).
-fn has_unnatural_kana(kana: &str) -> bool {
+pub(crate) fn has_unnatural_kana(kana: &str) -> bool {
     if kana.contains("んお") {
         return true;
     }
@@ -335,20 +335,46 @@ pub(crate) fn correct_with_gain(
     margin: i32,
     budget: Duration,
 ) -> Option<(Correction, i64)> {
-    let t = Instant::now();
     let typed = romaji::to_hiragana(raw);
+    correct_with_typed(conv, raw, &typed, None, margin, budget)
+}
+
+pub(crate) fn correct_with_spans(
+    conv: &Converter,
+    raw: &str,
+    typed: &str,
+    spans: &[(usize, usize)],
+    margin: i32,
+    budget: Duration,
+) -> Option<(Correction, i64)> {
+    correct_with_typed(conv, raw, typed, Some(spans), margin, budget)
+}
+
+fn correct_with_typed(
+    conv: &Converter,
+    raw: &str,
+    typed: &str,
+    precomputed_spans: Option<&[(usize, usize)]>,
+    margin: i32,
+    budget: Duration,
+) -> Option<(Correction, i64)> {
+    let t = Instant::now();
     if typed.is_empty() {
         return None;
     }
     const RECENT_KEYS: usize = 16;
-    let unresolved = has_unresolved_romaji(&typed);
-    let typed_unnatural = !unresolved && has_unnatural_kana(&typed);
+    let unresolved = has_unresolved_romaji(typed);
+    let typed_unnatural = !unresolved && has_unnatural_kana(typed);
     let mut variants = if unresolved {
         edits(raw, RECENT_KEYS, false)
     } else if raw.len() <= RECENT_KEYS {
         // Skip exhaustive variant generation when every step on the best path
         // is already a common word/transition and the kana has no slip pattern.
-        if !typed_unnatural && conv.suspicious_kana_spans(&typed, 3800).is_empty() {
+        let empty_spans = match precomputed_spans {
+            Some(spans) => spans.is_empty(),
+            None => !typed_unnatural && conv.suspicious_kana_spans(typed, 3800).is_empty(),
+        };
+        if !typed_unnatural && empty_spans {
             return None;
         }
         edits(raw, RECENT_KEYS, false)
@@ -356,22 +382,29 @@ pub(crate) fn correct_with_gain(
         // For longer all-kana input, focus on high-cost regions of the Viterbi
         // best path. Clean sentences have no suspicious spans and return
         // immediately instead of burning the full typo budget on fruitless edits.
-        let min_step_cost = if typed_unnatural {
-            4800
-        } else {
-            4800 + (margin - 1000).clamp(0, 600)
+        let owned_spans;
+        let spans = match precomputed_spans {
+            Some(spans) => spans,
+            None => {
+                let min_step_cost = if typed_unnatural {
+                    4800
+                } else {
+                    4800 + (margin - 1000).clamp(0, 600)
+                };
+                owned_spans = conv.suspicious_kana_spans(typed, min_step_cost);
+                &owned_spans
+            }
         };
-        let spans = conv.suspicious_kana_spans(&typed, min_step_cost);
         if spans.is_empty() {
             return None;
         }
         let b: Vec<char> = raw.chars().collect();
-        let at = near_kana_spans(&b, &spans);
+        let at = near_kana_spans(&b, spans);
         edits_at(&b, &at)
     };
     variants.sort_by_key(|v| v.2.penalty());
     let (raw, reading, gain) = conv.score_typos(|cost| {
-        let base = cost(&typed);
+        let base = cost(typed);
         let mut best = None;
         let mut best_gain = i64::MIN;
         for (r, kana, slip) in variants {

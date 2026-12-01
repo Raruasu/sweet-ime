@@ -120,6 +120,7 @@ impl Session {
         let unresolved = typo::has_unresolved_romaji(&settled);
         let mut correction = None;
         let mut confident = false;
+        let mut preconverted_settled: Option<Conversion> = None;
         let listed = self.options.english_words && conv.english_words_enabled();
         let words = english::covers_letters(&settled, listed);
         if !c.live_off
@@ -128,12 +129,32 @@ impl Session {
             && !words
             && let Some(raw) = c.typo_input(&settled)
             && (suggest || unresolved || raw.len() >= MIN_KANA_TYPO_KEYS)
-            && let Some((fix, gain)) =
-                typo::correct_with_gain(conv, raw, 1000, TYPO_SUGGESTION_BUDGET)
         {
-            confident = unresolved
-                || (raw.len() >= MIN_KANA_TYPO_KEYS && gain > i64::from(KANA_TYPO_MARGIN));
-            correction = Some(fix);
+            let outcome = if live && !unresolved && !typo::has_unnatural_kana(&settled) {
+                let min_step_cost = if raw.len() <= 16 { 3800 } else { 4800 };
+                let (converted, spans) =
+                    conv.convert_with_suspicious_spans(&settled, min_step_cost);
+                preconverted_settled = converted;
+                if spans.is_empty() {
+                    None
+                } else {
+                    typo::correct_with_spans(
+                        conv,
+                        raw,
+                        &settled,
+                        &spans,
+                        1000,
+                        TYPO_SUGGESTION_BUDGET,
+                    )
+                }
+            } else {
+                typo::correct_with_gain(conv, raw, 1000, TYPO_SUGGESTION_BUDGET)
+            };
+            if let Some((fix, gain)) = outcome {
+                confident = unresolved
+                    || (raw.len() >= MIN_KANA_TYPO_KEYS && gain > i64::from(KANA_TYPO_MARGIN));
+                correction = Some(fix);
+            }
         }
         // Keys that are not romaji ("github", "discord") show as typed. While
         // a typo fix is still possible (few stray letters, more keys to come)
@@ -228,8 +249,14 @@ impl Session {
                         })
                 });
             c.live_pending = with_pending.is_some();
-            live_best =
-                with_pending.or_else(|| conv.convert(live_settled, &[], 1).into_iter().next());
+            let used_preconverted = c.live_typo.is_none() && !c.live_pending;
+            live_best = with_pending.or_else(|| {
+                if used_preconverted && let Some(conv_settled) = preconverted_settled.take() {
+                    Some(conv_settled)
+                } else {
+                    conv.convert(live_settled, &[], 1).into_iter().next()
+                }
+            });
             let reading = if c.live_pending {
                 live_kana
             } else {

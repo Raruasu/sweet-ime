@@ -1,8 +1,8 @@
 //! Lattice construction, Viterbi and N-best search, and bunsetsu segmentation.
 
-use std::cell::RefCell;
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashSet};
+use std::sync::Mutex;
 
 use crate::dict::PosClass;
 
@@ -11,8 +11,21 @@ use super::{Conversion, Converter, Segment, Word};
 
 const NONE: u32 = u32::MAX;
 
-thread_local! {
-    static VITERBI_SCRATCH: RefCell<ViterbiScratch> = RefCell::new(ViterbiScratch::new(0));
+static VITERBI_SCRATCH: Mutex<Option<ViterbiScratch>> = Mutex::new(None);
+
+fn with_viterbi_scratch<T>(f: impl FnOnce(&mut ViterbiScratch) -> T) -> T {
+    let mut scratch = VITERBI_SCRATCH
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+        .unwrap_or_else(|| ViterbiScratch::new(0));
+    let res = f(&mut scratch);
+    scratch.trim();
+    let mut slot = VITERBI_SCRATCH.lock().unwrap_or_else(|e| e.into_inner());
+    if slot.is_none() {
+        *slot = Some(scratch);
+    }
+    res
 }
 
 /// Cost of a single-character unknown word (hiragana passthrough).
@@ -135,6 +148,7 @@ struct ViterbiScratch {
     outgoing: Vec<(usize, usize)>,
     predecessors: Vec<(u16, i32)>,
     successors: Vec<u16>,
+    cost_lattice: CostLattice,
     next_tag: usize,
 }
 
@@ -145,7 +159,33 @@ impl ViterbiScratch {
             outgoing: vec![(usize::MAX, 0); pos_count],
             predecessors: Vec::new(),
             successors: Vec::new(),
+            cost_lattice: CostLattice::default(),
             next_tag: 0,
+        }
+    }
+
+    fn trim(&mut self) {
+        if self.predecessors.capacity() > 512 {
+            self.predecessors.clear();
+            self.predecessors.shrink_to(256);
+        }
+        if self.successors.capacity() > 512 {
+            self.successors.clear();
+            self.successors.shrink_to(256);
+        }
+        if self.cost_lattice.nodes.capacity() > 2048 {
+            self.cost_lattice.nodes.clear();
+            self.cost_lattice.nodes.shrink_to(1024);
+            self.cost_lattice.end_next.clear();
+            self.cost_lattice.end_next.shrink_to(1024);
+            self.cost_lattice.begin_next.clear();
+            self.cost_lattice.begin_next.shrink_to(1024);
+        }
+        if self.cost_lattice.end_head.capacity() > 512 {
+            self.cost_lattice.end_head.clear();
+            self.cost_lattice.end_head.shrink_to(256);
+            self.cost_lattice.begin_head.clear();
+            self.cost_lattice.begin_head.shrink_to(256);
         }
     }
 
@@ -417,7 +457,7 @@ impl Converter {
         extras: &'a [Extra],
     ) -> Lattice<'a> {
         let len = text.len();
-        let cap = len * 8;
+        let cap = (len * 4).max(32);
         let mut lat = Lattice {
             nodes: Vec::with_capacity(cap),
             end_head: vec![NONE; len + 1],
@@ -674,9 +714,8 @@ impl Converter {
     }
 
     fn viterbi(&self, lat: &mut Lattice<'_>) {
-        VITERBI_SCRATCH.with(|cell| {
-            let mut scratch = cell.borrow_mut();
-            self.viterbi_with_scratch(lat, &mut scratch);
+        with_viterbi_scratch(|scratch| {
+            self.viterbi_with_scratch(lat, scratch);
         });
     }
 
@@ -1146,14 +1185,24 @@ impl Converter {
     /// `connection(prev, node) + node.wcost >= min_step_cost`, indicating a
     /// likely typo-damaged region.
     pub(crate) fn suspicious_kana_spans(&self, text: &str, min_step_cost: i32) -> Vec<(usize, usize)> {
+        self.convert_with_suspicious_spans(text, min_step_cost).1
+    }
+
+    /// Runs a single lattice + Viterbi pass to return both the best conversion
+    /// and any high-cost spans along that path.
+    pub(crate) fn convert_with_suspicious_spans(
+        &self,
+        text: &str,
+        min_step_cost: i32,
+    ) -> (Option<Conversion>, Vec<(usize, usize)>) {
         if text.is_empty() {
-            return Vec::new();
+            return (None, Vec::new());
         }
         let extras = self.extras(text);
         let mut lat = self.build_lattice(text, &[], &extras);
         self.viterbi(&mut lat);
         let Some(path) = self.best_path(&lat) else {
-            return Vec::new();
+            return (None, Vec::new());
         };
         let mut spans = Vec::new();
         let mut prev_rid = lat.nodes[BOS as usize].rid;
@@ -1171,7 +1220,12 @@ impl Converter {
         if eos_step >= min_step_cost {
             spans.push((prev_start, text.len()));
         }
-        spans
+        let segments = self.segment(self.to_words(&lat, text, &path), &[]);
+        let conversion = Conversion {
+            segments,
+            cost: lat.nodes[EOS as usize].best,
+        };
+        (Some(conversion), spans)
     }
 
     /// Scores typo variants against the same history, checking its file once.
@@ -1183,15 +1237,20 @@ impl Converter {
         if let Some(h) = history.as_mut() {
             h.reload_if_changed();
         }
-        let mut lat = CostLattice::default();
-        VITERBI_SCRATCH.with(|cell| {
-            let mut scratch = cell.borrow_mut();
-            evaluate(&mut |text| {
-                let extras = history
-                    .as_ref()
-                    .map_or_else(Vec::new, |h| self.learned_extras_from(text, h));
-                self.build_and_score_cost_lattice(text, &extras, &mut lat, &mut scratch)
-            })
+        let mut extras = Vec::new();
+        let mut hits = Vec::new();
+        with_viterbi_scratch(|scratch| {
+            let mut lat = std::mem::take(&mut scratch.cost_lattice);
+            let res = evaluate(&mut |text| {
+                if let Some(h) = history.as_ref() {
+                    self.learned_extras_into(text, h, &mut extras, &mut hits);
+                } else {
+                    extras.clear();
+                }
+                self.build_and_score_cost_lattice(text, &extras, &mut lat, scratch)
+            });
+            scratch.cost_lattice = lat;
+            res
         })
     }
 
