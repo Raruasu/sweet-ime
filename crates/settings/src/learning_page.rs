@@ -1,7 +1,10 @@
 //! Review and manage the user's learned conversions.
 
 use sweet_ui::eframe::egui::{self, Color32, RichText};
-use sweet_ui::{card_frame, card_group, section_header, setting_divider, setting_row, toggle};
+use sweet_ui::{
+    card_frame, card_group, private_dot, section_header, setting_divider, setting_row,
+    setting_row_custom, toggle,
+};
 
 use super::App;
 
@@ -11,10 +14,23 @@ impl App {
         let mut forget_within = None;
         section_header(ui, "プライバシー");
         card_group(ui, |ui| {
-            setting_row(
+            let private = self.opts.private_mode;
+            setting_row_custom(
                 ui,
-                "プライベートモード",
-                "学習・ユーザー辞書・クラウド候補・レポートを使わず、入力した内容を保存しません。",
+                "private_mode",
+                |ui| {
+                    ui.spacing_mut().item_spacing.y = sweet_ui::metrics::XS;
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        private_dot(ui, private);
+                        ui.label(RichText::new("プライベートモード").size(15.5));
+                    });
+                    ui.label(
+                        RichText::new("学習・ユーザー辞書・クラウド候補・レポートを使わず、入力した内容を保存しません。")
+                            .small()
+                            .weak(),
+                    );
+                },
                 |ui| {
                     changed |= toggle(ui, &mut self.opts.private_mode).changed();
                 },

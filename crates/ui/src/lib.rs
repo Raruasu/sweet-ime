@@ -87,9 +87,11 @@ fn install_fonts(ctx: &egui::Context) {
             .or_insert_with_key(|path| std::fs::read(path).ok().map(egui::FontData::from_owned));
         if let Some(mut data) = data.clone() {
             data.index = index;
-            if matches!(name.as_str(), "yugothic" | "meiryo" | "hiragino" | "ja") {
-                // Adjust the primary fonts for vertical alignment in buttons.
-                data.tweak.y_offset_factor = 0.25;
+            match name.as_str() {
+                // Yu Gothic UI uses standard Windows UI line metrics rather than Yu Gothic's tall box.
+                "yugothic" => data.tweak.y_offset_factor = 0.12,
+                "meiryo" | "hiragino" | "ja" => data.tweak.y_offset_factor = 0.25,
+                _ => {}
             }
             fonts
                 .font_data
@@ -116,24 +118,24 @@ fn system_fonts() -> Vec<(String, String, u32)> {
         )
         .join("Fonts");
     [
-        ("yugothic", "YuGothM.ttc"),
-        ("meiryo", "meiryo.ttc"),
-        ("yahei", "msyh.ttc"),
-        ("jhenghei", "msjh.ttc"),
-        ("malgun", "malgun.ttf"),
-        ("emoji", "seguiemj.ttf"),
-        ("segoe", "segoeui.ttf"),
-        ("nirmala", "Nirmala.ttc"),
-        ("leelawadee", "LeelawUI.ttf"),
-        ("ebrima", "ebrima.ttf"),
-        ("segoe_symbol", "seguisym.ttf"),
+        ("yugothic", "YuGothM.ttc", 1),
+        ("meiryo", "meiryo.ttc", 0),
+        ("yahei", "msyh.ttc", 0),
+        ("jhenghei", "msjh.ttc", 0),
+        ("malgun", "malgun.ttf", 0),
+        ("emoji", "seguiemj.ttf", 0),
+        ("segoe", "segoeui.ttf", 0),
+        ("nirmala", "Nirmala.ttc", 0),
+        ("leelawadee", "LeelawUI.ttf", 0),
+        ("ebrima", "ebrima.ttf", 0),
+        ("segoe_symbol", "seguisym.ttf", 0),
     ]
     .into_iter()
-    .map(|(name, file)| {
+    .map(|(name, file, index)| {
         (
             name.into(),
             directory.join(file).to_string_lossy().into_owned(),
-            0,
+            index,
         )
     })
     .collect()
@@ -418,6 +420,9 @@ pub fn segmented<T: PartialEq + Copy>(
     response
 }
 
+/// Muted rose-crimson dot color shared with the TSF private-mode indicators.
+pub const PRIVATE_RED: Color32 = Color32::from_rgb(201, 93, 99);
+
 /// A small label such as a status, in `ink` on `fill`.
 pub fn badge(ui: &mut egui::Ui, text: &str, fill: Color32, ink: Color32) {
     Frame::new()
@@ -426,6 +431,110 @@ pub fn badge(ui: &mut egui::Ui, text: &str, fill: Color32, ink: Color32) {
         .inner_margin(margin(S, 2.0))
         .show(ui, |ui| {
             ui.label(RichText::new(text).size(11.5).strong().color(ink));
+        });
+}
+
+/// Subtle private-mode dot indicator (filled with halo when `active`, hollow ring when off).
+pub fn private_dot(ui: &mut egui::Ui, active: bool) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(14.0), egui::Sense::hover());
+    let center = rect.center();
+    let painter = ui.painter();
+    if active {
+        let halo =
+            Color32::from_rgba_unmultiplied(PRIVATE_RED.r(), PRIVATE_RED.g(), PRIVATE_RED.b(), 52);
+        painter.circle_filled(center, 6.2, halo);
+        painter.circle_filled(center, 3.8, PRIVATE_RED);
+    } else {
+        painter.circle_stroke(
+            center,
+            4.2,
+            Stroke::new(1.3, ui.visuals().weak_text_color()),
+        );
+    }
+}
+
+/// Keycap-styled chip for key labels and short input shortcuts.
+pub fn keycap(ui: &mut egui::Ui, text: &str) {
+    let visuals = ui.visuals();
+    let fill = if visuals.dark_mode {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 22)
+    } else {
+        Color32::from_rgba_unmultiplied(15, 23, 42, 16)
+    };
+    Frame::new()
+        .fill(fill)
+        .stroke(Stroke::new(1.0, visuals.widgets.inactive.bg_stroke.color))
+        .corner_radius(CornerRadius::same(RADIUS_SMALL + 1))
+        .inner_margin(margin(7.0, 2.0))
+        .show(ui, |ui| {
+            ui.label(RichText::new(text).size(12.5).strong());
+        });
+}
+
+/// Compact rounded metadata pill, optionally emphasized with the active theme accent.
+pub fn pill_chip(ui: &mut egui::Ui, text: &str, accented: bool) {
+    let visuals = ui.visuals();
+    let accent = visuals.selection.bg_fill;
+    let (fill, border, ink) = if accented {
+        (
+            Color32::from_rgba_unmultiplied(
+                accent.r(),
+                accent.g(),
+                accent.b(),
+                if visuals.dark_mode { 36 } else { 24 },
+            ),
+            Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 140),
+            visuals.hyperlink_color,
+        )
+    } else {
+        (
+            if visuals.dark_mode {
+                Color32::from_rgba_unmultiplied(255, 255, 255, 18)
+            } else {
+                Color32::from_rgba_unmultiplied(15, 23, 42, 12)
+            },
+            visuals.widgets.noninteractive.bg_stroke.color,
+            visuals.weak_text_color(),
+        )
+    };
+    Frame::new()
+        .fill(fill)
+        .stroke(Stroke::new(1.0, border))
+        .corner_radius(CornerRadius::same(RADIUS_PILL))
+        .inner_margin(margin(S, 2.0))
+        .show(ui, |ui| {
+            ui.label(RichText::new(text).size(11.5).strong().color(ink));
+        });
+}
+
+/// Right-aligned status pill shown in page headers while private mode is enabled.
+pub fn private_status_pill(ui: &mut egui::Ui) {
+    let visuals = ui.visuals();
+    let text_color = visuals.text_color();
+    let fill = Color32::from_rgba_unmultiplied(
+        PRIVATE_RED.r(),
+        PRIVATE_RED.g(),
+        PRIVATE_RED.b(),
+        if visuals.dark_mode { 40 } else { 28 },
+    );
+    let border =
+        Color32::from_rgba_unmultiplied(PRIVATE_RED.r(), PRIVATE_RED.g(), PRIVATE_RED.b(), 120);
+    Frame::new()
+        .fill(fill)
+        .stroke(Stroke::new(1.0, border))
+        .corner_radius(CornerRadius::same(RADIUS_PILL))
+        .inner_margin(margin(S, 2.0))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                private_dot(ui, true);
+                ui.label(
+                    RichText::new("プライベートモード中")
+                        .size(12.0)
+                        .strong()
+                        .color(text_color),
+                );
+            });
         });
 }
 
@@ -456,6 +565,34 @@ pub fn section_header(ui: &mut egui::Ui, text: &str) {
     ui.label(RichText::new(text).size(13.5).strong().weak());
 }
 
+fn row_hover_fill(visuals: &egui::Visuals) -> Color32 {
+    if visuals.dark_mode {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 11)
+    } else {
+        Color32::from_rgba_unmultiplied(0, 0, 0, 9)
+    }
+}
+
+/// Paints a row container with subtle hover highlight and symmetric margins.
+fn setting_row_frame<R>(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let bg_idx = ui.painter().add(egui::Shape::Noop);
+    let mut inner = None;
+    let frame_resp = Frame::new().inner_margin(margin(S, M)).show(ui, |ui| {
+        inner = Some(add_contents(ui));
+    });
+    if ui.rect_contains_pointer(frame_resp.response.rect) {
+        ui.painter().set(
+            bg_idx,
+            egui::Shape::rect_filled(
+                frame_resp.response.rect,
+                CornerRadius::same(RADIUS_CONTROL),
+                row_hover_fill(ui.visuals()),
+            ),
+        );
+    }
+    inner.expect("setting_row_frame closure always executes")
+}
+
 /// A grouped settings card that holds multiple [`setting_row`] entries
 /// separated by [`setting_divider`] inside a single rounded container.
 pub fn card_group(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui)) {
@@ -464,7 +601,7 @@ pub fn card_group(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui)) {
         .fill(v.faint_bg_color)
         .stroke(Stroke::new(1.0, v.widgets.noninteractive.bg_stroke.color))
         .corner_radius(CornerRadius::same(RADIUS_CARD))
-        .inner_margin(margin(L, XS))
+        .inner_margin(margin(S, XS))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 0.0;
@@ -492,7 +629,7 @@ pub fn setting_row_custom(
     left: impl FnOnce(&mut egui::Ui),
     control: impl FnOnce(&mut egui::Ui),
 ) {
-    Frame::new().inner_margin(margin(0.0, M)).show(ui, |ui| {
+    setting_row_frame(ui, |ui| {
         balanced_row(ui, id_salt, 44.0, left, control);
     });
 }
@@ -502,8 +639,9 @@ pub fn setting_divider(ui: &mut egui::Ui) {
     let color = ui.visuals().widgets.noninteractive.bg_stroke.color;
     let width = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 1.0), egui::Sense::hover());
+    let inset = S.min(width * 0.25);
     ui.painter().hline(
-        rect.left()..=rect.right(),
+        (rect.left() + inset)..=(rect.right() - inset),
         rect.center().y,
         Stroke::new(1.0, color),
     );
@@ -607,13 +745,8 @@ fn setting_row_inner(
     control: impl FnOnce(&mut egui::Ui),
 ) -> (egui::Rect, egui::Rect, egui::Rect) {
     let est = if desc.is_empty() { 24.0 } else { 44.0 };
-    let mut rects = (
-        egui::Rect::NOTHING,
-        egui::Rect::NOTHING,
-        egui::Rect::NOTHING,
-    );
-    Frame::new().inner_margin(margin(0.0, M)).show(ui, |ui| {
-        rects = balanced_row(
+    setting_row_frame(ui, |ui| {
+        balanced_row(
             ui,
             ("setting_row", title),
             est,
@@ -625,9 +758,8 @@ fn setting_row_inner(
                 }
             },
             control,
-        );
-    });
-    rects
+        )
+    })
 }
 
 fn card_inner(

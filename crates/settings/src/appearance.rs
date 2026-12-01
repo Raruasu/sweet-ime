@@ -1,12 +1,43 @@
 use sweet_engine::{Theme, UserTheme, theme::Rgb};
-use sweet_ui::eframe::egui::{self, Color32, CornerRadius, Stroke, Ui, Vec2};
+use sweet_ui::eframe::egui::{
+    self, Color32, CornerRadius, FontId, Pos2, Shape, Stroke, Ui, Vec2, pos2,
+};
+
+/// Window backdrop material chosen from the active theme configuration.
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum BackdropMode {
+    Acrylic,
+    Mica,
+    Opaque,
+}
+
+/// Vector icon identifier for each settings sidebar page.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum NavIcon {
+    Input,
+    Keys,
+    Romaji,
+    Apps,
+    Theme,
+    Neural,
+    Learning,
+    Dictionary,
+    About,
+}
 
 pub(super) struct Appearance {
+    #[cfg_attr(not(test), allow(dead_code))]
     pub background: Color32,
-    pub sidebar: Color32,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub border: Color32,
+    pub panel_fill: Color32,
+    pub sidebar_fill: Color32,
+    pub hairline: Color32,
+    pub clear_color: [f32; 4],
     accent: Color32,
     selected: Color32,
+    hover_fill: Color32,
 }
 
 pub(super) fn system_light(ui: &Ui) -> bool {
@@ -14,7 +45,28 @@ pub(super) fn system_light(ui: &Ui) -> bool {
     ctx.system_theme().unwrap_or_else(|| ctx.theme()) == egui::Theme::Light
 }
 
+/// Returns the preferred Windows 11 backdrop mode for the active theme.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(super) fn desired_backdrop(theme: Theme, user_theme: &UserTheme) -> BackdropMode {
+    match theme {
+        Theme::Custom if user_theme.acrylic && user_theme.bg_alpha < 0.995 => BackdropMode::Acrylic,
+        Theme::Default | Theme::Dark | Theme::Light => BackdropMode::Mica,
+        _ => BackdropMode::Opaque,
+    }
+}
+
+#[cfg(test)]
 pub(super) fn apply(ui: &mut Ui, theme: Theme, user_theme: &UserTheme) -> Appearance {
+    apply_with_backdrop(ui, theme, user_theme, BackdropMode::Opaque)
+}
+
+/// Applies the theme palette adjusted for `backdrop` (preserving opaque popup surfaces).
+pub(super) fn apply_with_backdrop(
+    ui: &mut Ui,
+    theme: Theme,
+    user_theme: &UserTheme,
+    backdrop: BackdropMode,
+) -> Appearance {
     let colors = if theme == Theme::Custom {
         user_theme.colors()
     } else {
@@ -30,6 +82,82 @@ pub(super) fn apply(ui: &mut Ui, theme: Theme, user_theme: &UserTheme) -> Appear
     let selected = background.lerp_to_gamma(color(colors.hover), colors.hover_alpha);
     let sidebar = background.lerp_to_gamma(text, 0.035);
     let surface = background.lerp_to_gamma(Color32::WHITE, if colors.dark { 0.045 } else { 0.8 });
+
+    let (panel_fill, sidebar_fill, card_fill, hairline, clear_color, selected_fill, hover_fill) =
+        match backdrop {
+            BackdropMode::Acrylic => {
+                let a = user_theme.bg_alpha.clamp(0.35, 0.92);
+                let side_tint =
+                    background.lerp_to_gamma(Color32::BLACK, if colors.dark { 0.14 } else { 0.04 });
+                let card = if colors.dark {
+                    with_alpha(
+                        surface.lerp_to_gamma(Color32::WHITE, 0.05),
+                        (a + 0.24).clamp(0.58, 0.88),
+                    )
+                } else {
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 208)
+                };
+                let line = if colors.dark {
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 24)
+                } else {
+                    Color32::from_rgba_unmultiplied(15, 23, 42, 22)
+                };
+                let hover_tint = color(colors.hover);
+                let hover = with_alpha(hover_tint, (colors.hover_alpha * 0.45).clamp(0.06, 0.24));
+                let sel = with_alpha(hover_tint, (colors.hover_alpha * 0.72).clamp(0.10, 0.36));
+                (
+                    with_alpha(background, a),
+                    with_alpha(side_tint, (a + 0.04).clamp(0.38, 0.94)),
+                    card,
+                    line,
+                    [0.0, 0.0, 0.0, 0.0],
+                    sel,
+                    hover,
+                )
+            }
+            BackdropMode::Mica => {
+                let card = if colors.dark {
+                    with_alpha(surface.lerp_to_gamma(Color32::WHITE, 0.04), 0.78)
+                } else {
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 218)
+                };
+                let line = if colors.dark {
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 22)
+                } else {
+                    Color32::from_rgba_unmultiplied(15, 23, 42, 20)
+                };
+                let hover = if colors.dark {
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 14)
+                } else {
+                    Color32::from_rgba_unmultiplied(0, 0, 0, 11)
+                };
+                (
+                    with_alpha(background, if colors.dark { 0.74 } else { 0.78 }),
+                    with_alpha(sidebar, if colors.dark { 0.58 } else { 0.64 }),
+                    card,
+                    line,
+                    [0.0, 0.0, 0.0, 0.0],
+                    with_alpha(selected, if colors.dark { 0.85 } else { 0.88 }),
+                    hover,
+                )
+            }
+            BackdropMode::Opaque => {
+                let hover = if colors.dark {
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 11)
+                } else {
+                    Color32::from_rgba_unmultiplied(0, 0, 0, 9)
+                };
+                (
+                    background,
+                    sidebar,
+                    surface,
+                    border,
+                    background.to_normalized_gamma_f32(),
+                    selected,
+                    hover,
+                )
+            }
+        };
 
     let style = ui.style_mut();
     // Reserve dedicated space for scrollbars so they never cover right-aligned buttons.
@@ -50,19 +178,27 @@ pub(super) fn apply(ui: &mut Ui, theme: Theme, user_theme: &UserTheme) -> Appear
     } else {
         egui::Visuals::light()
     };
-    visuals.panel_fill = background;
+    visuals.panel_fill = panel_fill;
+    // Keep popup menus and dropdowns opaque so overlaid text stays readable.
     visuals.window_fill = surface;
     visuals.window_stroke = Stroke::new(1.0, border);
     sweet_ui::apply_shapes(visuals);
-    visuals.faint_bg_color = surface;
+    visuals.faint_bg_color = card_fill;
     visuals.extreme_bg_color = background;
     visuals.weak_text_color = Some(color(colors.sub).lerp_to_gamma(text, 0.35));
     visuals.slider_trailing_fill = true;
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, border);
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, hairline);
+
     // Keep interactive buttons and slider tracks clearly distinct from card surfaces.
     let track = surface.lerp_to_gamma(text, if colors.dark { 0.18 } else { 0.14 });
-    let button_bg = surface.lerp_to_gamma(text, if colors.dark { 0.09 } else { 0.06 });
-    let button_border = border.lerp_to_gamma(text, if colors.dark { 0.24 } else { 0.20 });
+    let (button_bg, button_border) = if backdrop == BackdropMode::Opaque {
+        (
+            surface.lerp_to_gamma(text, if colors.dark { 0.09 } else { 0.06 }),
+            border.lerp_to_gamma(text, if colors.dark { 0.24 } else { 0.20 }),
+        )
+    } else {
+        (with_alpha(text, 0.08), with_alpha(text, 0.14))
+    };
     visuals.widgets.inactive.bg_fill = track;
     visuals.widgets.inactive.weak_bg_fill = button_bg;
     visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, button_border);
@@ -93,40 +229,209 @@ pub(super) fn apply(ui: &mut Ui, theme: Theme, user_theme: &UserTheme) -> Appear
 
     Appearance {
         background,
-        sidebar,
         border,
+        panel_fill,
+        sidebar_fill,
+        hairline,
+        clear_color,
         accent,
-        selected,
+        selected: selected_fill,
+        hover_fill,
     }
 }
 
 impl Appearance {
-    pub fn navigation_item(&self, ui: &mut Ui, label: &str, selected: bool) -> egui::Response {
-        let label = egui::RichText::new(label).color(ui.visuals().text_color());
-        let mut button = egui::Button::selectable(selected, label)
-            .min_size(Vec2::new(ui.available_width(), 34.0))
-            .corner_radius(CornerRadius::same(sweet_ui::metrics::RADIUS_CONTROL))
-            .frame_when_inactive(false);
-        if selected {
-            button = button.fill(self.selected).stroke(Stroke::NONE);
-        }
-        // Leave room for the marker between the edge and the label.
-        let response = ui
-            .scope(|ui| {
-                ui.spacing_mut().button_padding.x = sweet_ui::metrics::L + sweet_ui::metrics::XS;
-                ui.add(button)
-            })
-            .inner;
-        if selected {
-            let marker = egui::Rect::from_center_size(
-                egui::pos2(response.rect.left() + 9.0, response.rect.center().y),
-                Vec2::new(3.0, 16.0),
+    /// Draws a sidebar navigation row with an inline vector icon and subtle hover pill.
+    pub fn navigation_item(
+        &self,
+        ui: &mut Ui,
+        icon: NavIcon,
+        label: &str,
+        selected: bool,
+    ) -> egui::Response {
+        let desired = Vec2::new(ui.available_width(), 34.0);
+        let (rect, response) = ui.allocate_exact_size(desired, egui::Sense::click());
+        let fill = if selected {
+            self.selected
+        } else if response.hovered() {
+            self.hover_fill
+        } else {
+            Color32::TRANSPARENT
+        };
+        if fill != Color32::TRANSPARENT {
+            ui.painter().rect_filled(
+                rect,
+                CornerRadius::same(sweet_ui::metrics::RADIUS_CONTROL),
+                fill,
             );
-            ui.painter()
-                .rect_filled(marker, CornerRadius::same(2), self.accent);
         }
+
+        let visuals = ui.visuals();
+        let icon_color = if selected {
+            self.accent
+        } else {
+            visuals.weak_text_color()
+        };
+        paint_nav_icon(
+            ui.painter(),
+            pos2(rect.left() + 22.0, rect.center().y),
+            icon,
+            icon_color,
+        );
+
+        let text_color = if selected {
+            visuals.strong_text_color()
+        } else {
+            visuals.text_color()
+        };
+        let galley =
+            ui.painter()
+                .layout_no_wrap(label.to_owned(), FontId::proportional(15.0), text_color);
+        let text_pos = pos2(rect.left() + 36.0, rect.center().y - galley.size().y * 0.5);
+        ui.painter().galley(text_pos, galley, text_color);
         response
     }
+
+    /// Paints the active sidebar accent bar, sliding smoothly between pages along Y.
+    pub fn paint_nav_indicator(&self, ui: &Ui, left_x: f32, target_center_y: f32) {
+        let init_key = egui::Id::unique("sweet_nav_indicator_init");
+        let initialized = ui
+            .ctx()
+            .data(|d| d.get_temp::<bool>(init_key).unwrap_or(false));
+        let anim_time = if initialized {
+            ui.style().animation_time
+        } else {
+            ui.ctx().data_mut(|d| d.insert_temp(init_key, true));
+            0.0
+        };
+        let anim_y = ui.ctx().animate_value_with_time(
+            egui::Id::unique("sweet_nav_indicator_y"),
+            target_center_y,
+            anim_time,
+        );
+        let marker = egui::Rect::from_center_size(pos2(left_x + 5.5, anim_y), Vec2::new(3.0, 16.0));
+        ui.painter()
+            .rect_filled(marker, CornerRadius::same(2), self.accent);
+    }
+}
+
+fn paint_nav_icon(painter: &egui::Painter, center: Pos2, icon: NavIcon, color: Color32) {
+    let pt = |dx: f32, dy: f32| pos2(center.x + dx, center.y + dy);
+    let rect =
+        |x0: f32, y0: f32, x1: f32, y1: f32| egui::Rect::from_min_max(pt(x0, y0), pt(x1, y1));
+    let stroke = Stroke::new(1.35, color);
+
+    match icon {
+        NavIcon::Input => {
+            painter.rect_stroke(
+                rect(-6.0, -4.0, 6.0, 4.0),
+                CornerRadius::same(2),
+                stroke,
+                egui::StrokeKind::Middle,
+            );
+            for dx in [-3.2, 0.0, 3.2] {
+                painter.circle_filled(pt(dx, -1.4), 0.7, color);
+            }
+            painter.line_segment([pt(-3.2, 1.8), pt(3.2, 1.8)], stroke);
+        }
+        NavIcon::Keys => {
+            painter.circle_stroke(pt(-2.8, 0.0), 2.4, stroke);
+            painter.line_segment([pt(-0.4, 0.0), pt(5.8, 0.0)], stroke);
+            painter.line_segment([pt(3.3, 0.0), pt(3.3, 2.2)], stroke);
+            painter.line_segment([pt(5.2, 0.0), pt(5.2, 1.8)], stroke);
+        }
+        NavIcon::Romaji => {
+            painter.line_segment([pt(-4.0, -3.5), pt(4.2, -3.5)], stroke);
+            painter.line_segment([pt(0.0, -5.2), pt(-0.8, 4.4)], stroke);
+            let pts = [
+                pt(-1.8, -0.5),
+                pt(1.8, -0.8),
+                pt(4.2, 0.8),
+                pt(3.8, 3.5),
+                pt(0.8, 4.3),
+                pt(-2.5, 3.4),
+                pt(-2.7, 1.2),
+                pt(-0.4, -0.2),
+            ]
+            .to_vec();
+            painter.add(Shape::line(pts, stroke));
+        }
+        NavIcon::Apps => {
+            for dx in [-5.3, 0.9] {
+                for dy in [-5.3, 0.9] {
+                    painter.rect_stroke(
+                        rect(dx, dy, dx + 4.4, dy + 4.4),
+                        CornerRadius::same(1),
+                        stroke,
+                        egui::StrokeKind::Middle,
+                    );
+                }
+            }
+        }
+        NavIcon::Theme => {
+            painter.circle_stroke(center, 5.5, stroke);
+            painter.circle_filled(pt(-2.0, -1.8), 0.9, color);
+            painter.circle_filled(pt(2.0, -1.8), 0.9, color);
+            painter.circle_filled(pt(-2.1, 1.8), 0.9, color);
+            painter.circle_stroke(pt(2.0, 2.0), 1.1, stroke);
+        }
+        NavIcon::Neural => {
+            let star = [
+                pt(0.0, -5.5),
+                pt(1.3, -1.3),
+                pt(5.5, 0.0),
+                pt(1.3, 1.3),
+                pt(0.0, 5.5),
+                pt(-1.3, 1.3),
+                pt(-5.5, 0.0),
+                pt(-1.3, -1.3),
+                pt(0.0, -5.5),
+            ]
+            .to_vec();
+            painter.add(Shape::line(star, stroke));
+            painter.circle_filled(pt(4.3, -4.0), 0.85, color);
+        }
+        NavIcon::Learning => {
+            let left = [
+                pt(-5.4, -3.6),
+                pt(-0.2, -2.5),
+                pt(-0.2, 4.4),
+                pt(-5.4, 3.3),
+                pt(-5.4, -3.6),
+            ]
+            .to_vec();
+            let right = [
+                pt(5.4, -3.6),
+                pt(0.2, -2.5),
+                pt(0.2, 4.4),
+                pt(5.4, 3.3),
+                pt(5.4, -3.6),
+            ]
+            .to_vec();
+            painter.add(Shape::line(left, stroke));
+            painter.add(Shape::line(right, stroke));
+        }
+        NavIcon::Dictionary => {
+            painter.rect_stroke(
+                rect(-4.6, -5.3, 4.6, 5.3),
+                CornerRadius::same(2),
+                stroke,
+                egui::StrokeKind::Middle,
+            );
+            painter.line_segment([pt(-4.6, 3.0), pt(4.6, 3.0)], stroke);
+            painter.line_segment([pt(-2.1, -1.8), pt(2.4, -1.8)], stroke);
+        }
+        NavIcon::About => {
+            painter.circle_stroke(center, 5.5, stroke);
+            painter.circle_filled(pt(0.0, -2.5), 0.8, color);
+            painter.line_segment([pt(0.0, -0.6), pt(0.0, 3.0)], stroke);
+        }
+    }
+}
+
+fn with_alpha(color: Color32, alpha: f32) -> Color32 {
+    let a = (alpha.clamp(0.0, 1.0) * 255.0).round() as u8;
+    Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), a)
 }
 
 fn color(rgb: Rgb) -> Color32 {
@@ -304,6 +609,76 @@ mod tests {
                         );
                     }
                 }
+            });
+            output.textures_delta.clear();
+        }
+    }
+
+    #[test]
+    fn desired_backdrop_follows_theme_and_acrylic_settings() {
+        let translucent = UserTheme {
+            acrylic: true,
+            bg_alpha: 0.35,
+            ..UserTheme::default()
+        };
+        assert_eq!(
+            desired_backdrop(Theme::Custom, &translucent),
+            BackdropMode::Acrylic
+        );
+
+        let opaque_custom = UserTheme {
+            acrylic: true,
+            bg_alpha: 1.0,
+            ..UserTheme::default()
+        };
+        assert_eq!(
+            desired_backdrop(Theme::Custom, &opaque_custom),
+            BackdropMode::Opaque
+        );
+
+        let no_acrylic_custom = UserTheme {
+            acrylic: false,
+            bg_alpha: 0.5,
+            ..UserTheme::default()
+        };
+        assert_eq!(
+            desired_backdrop(Theme::Custom, &no_acrylic_custom),
+            BackdropMode::Opaque
+        );
+
+        assert_eq!(
+            desired_backdrop(Theme::Default, &translucent),
+            BackdropMode::Mica
+        );
+        assert_eq!(
+            desired_backdrop(Theme::Dark, &translucent),
+            BackdropMode::Mica
+        );
+        assert_eq!(
+            desired_backdrop(Theme::Light, &translucent),
+            BackdropMode::Mica
+        );
+    }
+
+    #[test]
+    fn translucent_backdrop_uses_transparent_clear_and_keeps_popups_opaque() {
+        let ut = UserTheme {
+            acrylic: true,
+            bg_alpha: 0.45,
+            ..UserTheme::default()
+        };
+        for mode in [BackdropMode::Acrylic, BackdropMode::Mica] {
+            let ctx = egui::Context::default();
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let app = apply_with_backdrop(ui, Theme::Custom, &ut, mode);
+                assert_eq!(app.clear_color, [0.0, 0.0, 0.0, 0.0], "{mode:?}");
+                assert!(app.panel_fill.a() < 255, "{mode:?}");
+                assert!(app.sidebar_fill.a() < 255, "{mode:?}");
+                assert_eq!(
+                    ui.visuals().window_fill.a(),
+                    255,
+                    "popups must remain opaque on {mode:?}"
+                );
             });
             output.textures_delta.clear();
         }
