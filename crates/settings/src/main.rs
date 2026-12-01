@@ -79,7 +79,9 @@ fn main() -> eframe::Result<()> {
             .with_app_id("sweet-settings")
             .with_inner_size([820.0, 600.0])
             .with_min_inner_size([560.0, 400.0])
-            .with_transparent(cfg!(windows)),
+            // Windows draws its own acrylic backdrop, and Linux asks the
+            // compositor for a transparent surface. macOS stays opaque.
+            .with_transparent(cfg!(any(windows, target_os = "linux"))),
         ..Default::default()
     };
     eframe::run_native(
@@ -275,7 +277,9 @@ impl App {
             init_colors.bg,
             init_colors.border,
         ) != appearance::BackdropMode::Opaque;
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
+        let translucent = appearance::window_translucent(opts.theme, &user_theme);
+        #[cfg(not(any(windows, target_os = "linux")))]
         let translucent = false;
         let clear_color = if translucent {
             [0.0; 4]
@@ -409,7 +413,16 @@ impl eframe::App for App {
             self.backdrop
                 .sync(desired, colors.dark, colors.bg, colors.border)
         };
-        #[cfg(not(windows))]
+        // Linux has no cross-desktop blur API here: make the window
+        // transparent and let the compositor show (and optionally blur) the
+        // desktop behind it.
+        #[cfg(target_os = "linux")]
+        let active_backdrop = if appearance::window_translucent(self.opts.theme, &self.user_theme) {
+            appearance::BackdropMode::PlainTransparent
+        } else {
+            appearance::BackdropMode::Opaque
+        };
+        #[cfg(not(any(windows, target_os = "linux")))]
         let active_backdrop = appearance::BackdropMode::Opaque;
 
         let theme =

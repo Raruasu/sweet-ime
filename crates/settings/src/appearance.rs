@@ -5,7 +5,7 @@ use sweet_ui::eframe::egui::{
 };
 
 /// Window backdrop material chosen to match the candidate window.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum BackdropMode {
     CustomBlur(AcrylicBlur),
@@ -47,7 +47,7 @@ pub(super) fn system_light(ui: &Ui) -> bool {
 }
 
 /// Mirrors `candidate_window::palette()` so settings transparency and blur match the popup.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 pub(super) fn desired_backdrop(theme: Theme, user_theme: &UserTheme) -> BackdropMode {
     match theme {
         Theme::Custom if user_theme.bg_alpha < 0.995 && user_theme.acrylic => {
@@ -56,6 +56,14 @@ pub(super) fn desired_backdrop(theme: Theme, user_theme: &UserTheme) -> Backdrop
         Theme::Custom if user_theme.bg_alpha < 0.995 => BackdropMode::PlainTransparent,
         _ => BackdropMode::Opaque,
     }
+}
+
+/// Whether the window itself must be transparent. Windows also places a DWM
+/// backdrop behind it; Linux leaves any blur to the compositor, so the custom
+/// theme's opacity alone decides.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(super) fn window_translucent(theme: Theme, user_theme: &UserTheme) -> bool {
+    !matches!(desired_backdrop(theme, user_theme), BackdropMode::Opaque)
 }
 
 #[cfg(test)]
@@ -591,6 +599,24 @@ mod tests {
             });
             output.textures_delta.clear();
         }
+    }
+
+    #[test]
+    fn window_translucent_follows_custom_opacity() {
+        let translucent = UserTheme {
+            acrylic: false,
+            bg_alpha: 0.35,
+            ..UserTheme::default()
+        };
+        assert!(window_translucent(Theme::Custom, &translucent));
+
+        let opaque = UserTheme {
+            acrylic: true,
+            bg_alpha: 1.0,
+            ..UserTheme::default()
+        };
+        assert!(!window_translucent(Theme::Custom, &opaque));
+        assert!(!window_translucent(Theme::Dark, &translucent));
     }
 
     #[test]
