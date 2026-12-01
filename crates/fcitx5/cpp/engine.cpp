@@ -199,6 +199,12 @@ public:
     /// A candidate was clicked (absolute index).
     void selectCandidate(fcitx::InputContext *ic, uint32_t index) {
         auto *ctx = state(ic)->ctx();
+        if (ctx) {
+            // The field may have become sensitive while the candidate window
+            // was open; refresh both flags before the commit can be reported.
+            sweet_set_private(ctx, privateField(ic));
+            sweet_set_feedback_field(ctx, feedbackField(ic));
+        }
         if (ctx && sweet_select_candidate(ctx, index)) {
             updateUI(ic, ctx);
         }

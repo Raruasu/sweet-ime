@@ -680,7 +680,7 @@ got=$(/usr/bin/sha256sum "$dir/update.tar.gz" | /usr/bin/cut -d' ' -f1)
 /usr/bin/tar -xzf "$dir/update.tar.gz" -C "$dir" || exit 1
 script="$dir/sweet-ime-linux-{arch}/install.sh"
 [ -f "$script" ] || {{ echo "update archive has no install.sh" >&2; exit 1; }}
-/bin/sh "$script" "$@"
+/bin/bash "$script" "$@"
 "#,
         arch = std::env::consts::ARCH
     )

@@ -45,7 +45,7 @@ const MAX_USER_FILE_BYTES: u64 = 8 * 1024 * 1024;
 /// Opens a regular file and checks the object that was actually opened, not
 /// the pathname. On Unix the nonblocking flag avoids waiting on a FIFO that
 /// replaced the file after a path check.
-fn open_regular(path: &Path) -> io::Result<std::fs::File> {
+pub(crate) fn open_regular(path: &Path) -> io::Result<std::fs::File> {
     #[cfg(unix)]
     let file = {
         use std::os::unix::fs::OpenOptionsExt;

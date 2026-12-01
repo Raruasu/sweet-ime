@@ -1292,6 +1292,20 @@ fn explicit_spellings_only_block_repairs_that_change_them() {
 }
 
 #[test]
+fn predicted_typo_is_not_feedback() {
+    let Some(c) = converter() else { return };
+    let mut s = Session::new();
+    s.options.live_conversion = false;
+    s.capture_feedback = true;
+    type_str(&mut s, &c, "konyaku");
+    assert!(s.handle(&c, Key::Tab));
+    assert!(s.handle(&c, Key::Enter));
+    let text = s.take_commit();
+    assert_eq!(text, "婚約");
+    assert!(s.conversion_feedback(&text).is_none());
+}
+
+#[test]
 fn valid_kana_typo_is_offered_as_a_suggestion() {
     let Some(c) = converter() else { return };
     let mut s = Session::new();

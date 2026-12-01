@@ -392,7 +392,10 @@ pub struct Session {
     /// A commit just reported (see [`Session::take_report`]).
     report: Option<crate::reports::Report>,
     /// First-candidate text captured after a pick changed the selection.
-    pending_original: Option<String>,
+    /// `Some(None)` means the pick explicitly cleared it.
+    pending_original: Option<Option<String>>,
+    /// Feedback eligibility captured after a pick changed the selection.
+    pending_feedback_eligible: Option<bool>,
     simeji_request: Option<u64>,
 }
 
@@ -428,6 +431,7 @@ impl Session {
             undo: None,
             report: None,
             pending_original: None,
+            pending_feedback_eligible: None,
             simeji_request: None,
         }
     }
@@ -610,14 +614,19 @@ impl Session {
         // The pick has changed the selection, so the first-candidate snapshot
         // taken before this call is stale. Capture it now, while the
         // conversion still exists, for the commit this call is about to make.
-        self.pending_original = (self.capture_feedback
-            && !self.private
-            && !cv
-                .segs
-                .iter()
-                .any(|seg| seg.predicted || seg.cloud.contains(&seg.selected))
-            && cv.segs.iter().any(|seg| seg.selected != 0))
-            .then(|| cv.segs.iter().map(|seg| seg.cands[0].as_str()).collect());
+        let predicted = cv
+            .segs
+            .iter()
+            .any(|seg| seg.predicted || seg.cloud.contains(&seg.selected));
+        self.pending_original = Some(
+            (self.capture_feedback
+                && !self.private
+                && !predicted
+                && cv.segs.iter().any(|seg| seg.selected != 0))
+            .then(|| cv.segs.iter().map(|seg| seg.cands[0].as_str()).collect()),
+        );
+        self.pending_feedback_eligible =
+            Some(self.capture_feedback && !self.private && !predicted);
         if cv.focus + 1 < cv.segs.len() {
             cv.focus += 1;
         } else {
@@ -740,7 +749,12 @@ impl Session {
         consumed
     }
 
-    fn commit_state(&self) -> (String, String, bool, usize, Option<String>) {
+    fn commit_state(&self) -> (String, String, bool, usize, Option<String>, bool) {
+        let predicted = self.conv.as_ref().is_some_and(|cv| {
+            cv.segs
+                .iter()
+                .any(|seg| seg.predicted || seg.cloud.contains(&seg.selected))
+        });
         let original_candidate = self.conv.as_ref().filter(|cv| {
             self.capture_feedback
                 && !cv.segs.iter().any(|seg| seg.predicted || seg.cloud.contains(&seg.selected))
@@ -752,24 +766,31 @@ impl Session {
             self.comp.literal,
             self.commit.len(),
             original_candidate,
+            self.capture_feedback && !self.private && !predicted,
         )
     }
 
     fn remember_commit(
         &mut self,
-        (kana, raw, literal, commit_start, mut original_candidate): (
+        (kana, raw, literal, commit_start, mut original_candidate, state_eligible): (
             String,
             String,
             bool,
             usize,
             Option<String>,
+            bool,
         ),
     ) {
-        // A click or number-key pick captured the first candidates after
-        // changing the selection; it supersedes the pre-key snapshot.
+        // A click or number-key pick captured the first candidates and the
+        // final eligibility after changing the selection; it supersedes the
+        // pre-key snapshot. `Some(None)` explicitly clears an earlier value.
         if let Some(pending) = self.pending_original.take() {
-            original_candidate = Some(pending);
+            original_candidate = pending;
         }
+        let feedback_eligible = self
+            .pending_feedback_eligible
+            .take()
+            .unwrap_or(state_eligible);
         if self.commit.len() > commit_start && !self.is_active() && !kana.is_empty() {
             self.last_commit = Some(LastCommit {
                 text: self.commit[commit_start..].to_string(),
@@ -777,7 +798,7 @@ impl Session {
                 raw,
                 literal,
                 reportable: !self.private,
-                feedback_eligible: self.capture_feedback && !self.private,
+                feedback_eligible,
                 original_candidate,
             });
         }

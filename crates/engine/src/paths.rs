@@ -88,13 +88,7 @@ const MAX_SETTING_BYTES: u64 = 256 * 1024;
 /// Reads a regular file without ever holding more than `limit` bytes.
 fn read_limited(path: &std::path::Path, limit: u64) -> std::io::Result<Vec<u8>> {
     use std::io::Read;
-    if !std::fs::metadata(path)?.is_file() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "the settings path is not a regular file",
-        ));
-    }
-    let file = std::fs::File::open(path)?;
+    let file = crate::user_file::open_regular(path)?;
     if file.metadata()?.len() > limit {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
