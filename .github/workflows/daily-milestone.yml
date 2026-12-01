@@ -1,0 +1,93 @@
+name: Create daily milestone
+
+# Creates a milestone for the day and one task issue to collect that day's
+# tasks. Convert Issue turns the task list in the issue into sub-issues. The
+# assign-milestone workflow adds them (and any other issue opened that day)
+# to the milestone.
+on:
+  workflow_dispatch:
+  schedule:
+    # 08:00 JST on weekdays. GitHub Actions cron runs in UTC, so this is
+    # 23:00 UTC on the previous day.
+    - cron: '0 23 * * 0-4'
+
+concurrency:
+  group: daily-milestone
+  cancel-in-progress: false
+
+permissions:
+  issues: write
+
+jobs:
+  create:
+    name: Create milestone and task issue
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Create today's milestone and task issue
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+
+            // Dates are JST even though the runner clock is UTC.
+            const today = new Date(Date.now() + 9 * 60 * 60 * 1000)
+              .toISOString()
+              .slice(0, 10);
+            const dueOn = `${today}T14:59:59Z`; // 23:59:59 JST
+
+            const milestones = await github.paginate(
+              github.rest.issues.listMilestones,
+              { owner, repo, state: 'all', per_page: 100 },
+            );
+            let milestone = milestones.find((item) => item.title === today);
+
+            if (milestone?.state === 'closed') {
+              core.notice(`Milestone ${today} is already closed; nothing to do.`);
+              return;
+            }
+
+            if (milestone) {
+              core.notice(`Milestone ${today} already exists (#${milestone.number}).`);
+            } else {
+              const created = await github.rest.issues.createMilestone({
+                owner,
+                repo,
+                title: today,
+                due_on: dueOn,
+              });
+              milestone = created.data;
+              core.notice(`Created milestone ${today} (#${milestone.number}).`);
+            }
+
+            const issues = await github.paginate(
+              github.rest.issues.listForRepo,
+              {
+                owner,
+                repo,
+                milestone: String(milestone.number),
+                state: 'all',
+                per_page: 100,
+              },
+            );
+
+            const taskIssue = issues.find((issue) => !issue.pull_request);
+            if (taskIssue) {
+              core.notice(`Task issue already exists (#${taskIssue.number}).`);
+              return;
+            }
+
+            const body = [
+              '今日のタスクをここに書いてください。',
+              '',
+              '`- [ ] やること` の形式で並べて保存すると、Convert Issue で Issue に変換できます。変換した Issue には、この日のマイルストーンが自動で割り当てられます。',
+            ].join('\n');
+
+            const created = await github.rest.issues.create({
+              owner,
+              repo,
+              title: `タスク (${today})`,
+              body,
+              milestone: milestone.number,
+            });
+            core.notice(`Created task issue #${created.data.number}.`);
