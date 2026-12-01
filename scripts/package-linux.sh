@@ -179,8 +179,6 @@ fi
 if [ -f "$SCRIPT_DIR/files/lib/fcitx5/sweetui.so" ]; then
     /usr/bin/install -Dm755 "$SCRIPT_DIR/files/lib/fcitx5/sweetui.so" "${ADDON_DIR}/sweetui.so"
 fi
-/usr/bin/install -Dm755 "$SCRIPT_DIR/files/bin/sweet-settings" "${PREFIX}/bin/sweet-settings"
-/usr/bin/install -Dm755 "$SCRIPT_DIR/files/bin/sweet-zenz-pack" "${PREFIX}/bin/sweet-zenz-pack"
 /bin/mkdir -p "${PREFIX}/share"
 /bin/cp -a "$SCRIPT_DIR/files/share/." "${PREFIX}/share/"
 # The settings app reads this to update with the same locations. Create a new
@@ -191,6 +189,10 @@ conf_tmp=$(/usr/bin/mktemp "${conf_dir}/.install.conf.XXXXXX")
 printf 'PREFIX=%s\nADDON_DIR=%s\n' "$PREFIX" "$ADDON_DIR" > "$conf_tmp"
 /usr/bin/chmod 644 "$conf_tmp"
 /bin/mv -f "$conf_tmp" "${conf_dir}/install.conf"
+# Replace the binaries last: if an earlier step fails, the old settings
+# binary keeps reporting the old version and the update can be retried.
+/usr/bin/install -Dm755 "$SCRIPT_DIR/files/bin/sweet-settings" "${PREFIX}/bin/sweet-settings"
+/usr/bin/install -Dm755 "$SCRIPT_DIR/files/bin/sweet-zenz-pack" "${PREFIX}/bin/sweet-zenz-pack"
 
 echo "Sweet IME installed to ${PREFIX} (fcitx5 addon: ${ADDON_DIR}/sweetime.so)."
 echo "Restart fcitx5 (fcitx5 -r) and add Sweet IME in fcitx5-configtool."

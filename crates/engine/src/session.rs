@@ -566,6 +566,9 @@ impl Session {
                     self.learn_selected_typo(conv, &text);
                     self.commit.push_str(&text);
                     self.reset();
+                    // A prediction/suggestion pick is not a confirmed
+                    // conversion; do not report it as feedback.
+                    self.pending_feedback_eligible = Some(false);
                     true
                 }
                 None => false,
@@ -761,7 +764,9 @@ impl Session {
                 && cv.segs.iter().any(|seg| seg.selected != 0)
         }).map(|cv| cv.segs.iter().map(|seg| seg.cands[0].as_str()).collect());
         (
-            self.comp.kana(),
+            // A live typo correction commits the corrected reading, so use
+            // that reading for feedback rather than the raw composition.
+            self.comp.live_kana(),
             self.comp.raw.clone(),
             self.comp.literal,
             self.commit.len(),

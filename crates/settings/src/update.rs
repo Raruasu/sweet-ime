@@ -512,15 +512,66 @@ pub struct LinuxInstall {
 /// or a distribution package are updated by their package manager.
 #[cfg(not(any(windows, target_os = "macos")))]
 pub fn linux_install() -> Result<LinuxInstall, String> {
+    const MANUAL: &str =
+        "この環境では自動で更新できません。リリースページから新しいバージョンを入れてください。";
     let exe = std::env::current_exe()
         .and_then(std::fs::canonicalize)
         .map_err(|e| format!("設定アプリの場所がわかりません: {e}"))?;
-    let record = exe.parent().and_then(Path::parent).and_then(|prefix| {
-        std::fs::read_to_string(prefix.join("share/sweet-ime/install.conf")).ok()
-    });
+    let record = match exe
+        .parent()
+        .and_then(Path::parent)
+        .map(|prefix| prefix.join("share/sweet-ime/install.conf"))
+    {
+        Some(path) => match read_install_record(&path) {
+            Ok(text) => Some(text),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            // An unreadable or user-controlled record could redirect a
+            // privileged install; do not guess the locations.
+            Err(_) => return Err(MANUAL.into()),
+        },
+        None => None,
+    };
     // nix/package.nix sets SWEET_IME_PACKAGE=nix when building.
     let nix_build = option_env!("SWEET_IME_PACKAGE") == Some("nix");
     linux_install_from(&exe, record.as_deref(), nix_build)
+}
+
+/// Reads the small install record through a nonblocking, regular-file handle
+/// and accepts only a root-controlled file. A user-writable record must not
+/// choose the addon destination for a privileged update.
+#[cfg(not(any(windows, target_os = "macos")))]
+fn read_install_record(path: &Path) -> std::io::Result<String> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    // Linux and Android both use this value.
+    const O_NONBLOCK: i32 = 0o4000;
+    const MAX_RECORD_BYTES: u64 = 4096;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NONBLOCK)
+        .open(path)?;
+    let meta = file.metadata()?;
+    use std::os::unix::fs::MetadataExt;
+    if !meta.is_file() || meta.uid() != 0 || meta.mode() & 0o022 != 0 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "the install record is not root-controlled",
+        ));
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_RECORD_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_RECORD_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "the install record is too large",
+        ));
+    }
+    String::from_utf8(bytes).map_err(|_| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "the install record is not UTF-8",
+        )
+    })
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
@@ -572,7 +623,12 @@ fn linux_install_from(
     let Some(prefix_value) = prefix_value else {
         return Err(MANUAL.into());
     };
-    if Path::new(prefix_value) != prefix {
+    // The record may name a symlink to the install root; compare the
+    // resolved directories so a legitimate symlinked prefix still updates.
+    let recorded_prefix = std::fs::canonicalize(prefix_value)
+        .unwrap_or_else(|_| PathBuf::from(prefix_value));
+    let actual_prefix = std::fs::canonicalize(prefix).unwrap_or_else(|_| prefix.to_path_buf());
+    if recorded_prefix != actual_prefix {
         return Err(MANUAL.into());
     }
     let mut args = vec!["--prefix".to_string(), prefix_value.to_string()];
@@ -782,7 +838,7 @@ pub fn notify(r: &Release) -> Option<NotifyChoice> {
             .stderr(std::process::Stdio::null());
         c
     };
-    let open = if linux_install().is_ok() {
+    let open = if linux_install().is_ok() && r.installer.is_some() {
         "更新する"
     } else {
         "詳しく見る"

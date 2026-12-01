@@ -2050,6 +2050,36 @@ fn feedback_records_a_selected_alternative_only_after_consent() {
     assert!(s.conversion_feedback(&text).is_none());
 }
 
+#[test]
+fn direct_suggestion_pick_is_not_feedback() {
+    let Some(c) = converter() else { return };
+    let mut s = Session::new();
+    s.options.live_conversion = false;
+    s.capture_feedback = true;
+    type_str(&mut s, &c, "konyaku");
+    assert_eq!(s.candidates().unwrap().items[0], "婚約");
+    assert!(s.select_candidate(&c, 0));
+    let text = s.take_commit();
+    assert_eq!(text, "婚約");
+    assert!(s.conversion_feedback(&text).is_none());
+}
+
+#[test]
+fn live_typo_feedback_uses_the_corrected_reading() {
+    let Some(c) = converter() else { return };
+    let mut s = Session::new();
+    s.capture_feedback = true;
+    type_str(&mut s, &c, "saisiylo");
+    assert_eq!(s.preedit().text, "最初");
+    assert!(s.handle(&c, Key::Enter));
+    let text = s.take_commit();
+    assert_eq!(text, "最初");
+    assert_eq!(
+        s.conversion_feedback(&text),
+        Some(("さいしょ", "最初", None))
+    );
+}
+
 /// Live text after typing `typed`.
 fn live_text(c: &Converter, typed: &str) -> String {
     let mut s = Session::new();
