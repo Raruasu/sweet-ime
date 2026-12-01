@@ -298,7 +298,10 @@ public:
 
         snap_ = next;
 
-        const bool keepMinWidth = wasVisible && snap_.cursor < 0 && prevCursor < 0;
+        // Keep the width steady while a preedit changes, but never stretch the
+        // compact mode badge to the previous candidate window's width (#155).
+        const bool keepMinWidth =
+            wasVisible && snap_.cursor < 0 && prevCursor < 0 && !indicatorOnly();
         measure();
         if (keepMinWidth && width_ < prevWidth) {
             width_ = prevWidth;
