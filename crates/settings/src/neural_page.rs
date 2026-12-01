@@ -516,7 +516,14 @@ fn validate_swz(path: &Path) -> Result<(), String> {
     let vocab_ok = hdr["vocab"]
         .as_str()
         .and_then(|s| serde_json::from_str::<std::collections::HashMap<String, u32>>(s).ok())
-        .is_some_and(|m| !m.is_empty() && m.values().all(|&id| u64::from(id) < v));
+        .is_some_and(|m| {
+            // The tokenizer falls back to <s> = 1 and </s> = 2, so those IDs
+            // must be in range even when the vocabulary omits them.
+            !m.is_empty()
+                && m.values().all(|&id| u64::from(id) < v)
+                && u64::from(*m.get("<s>").unwrap_or(&1)) < v
+                && u64::from(*m.get("</s>").unwrap_or(&2)) < v
+        });
     if !vocab_ok || hdr["merges"].as_str().is_none() {
         return Err(bad("トークナイザーが壊れています"));
     }
@@ -1438,12 +1445,16 @@ mod tests {
         let ok = dir.join("ok.swz");
         let short = dir.join("short.swz");
         let oob_vocab = dir.join("oob.swz");
-        tiny_swz_with_vocab(&ok, "{\"a\":0,\"b\":1}", false);
-        tiny_swz_with_vocab(&short, "{\"a\":0,\"b\":1}", true);
-        tiny_swz_with_vocab(&oob_vocab, "{\"a\":2,\"b\":1}", false);
+        let no_eos = dir.join("no-eos.swz");
+        tiny_swz_with_vocab(&ok, "{\"a\":0,\"</s>\":1}", false);
+        tiny_swz_with_vocab(&short, "{\"a\":0,\"</s>\":1}", true);
+        tiny_swz_with_vocab(&oob_vocab, "{\"a\":2,\"</s>\":1}", false);
+        // Without an explicit </s>, the runtime default of 2 is out of range.
+        tiny_swz_with_vocab(&no_eos, "{\"a\":0,\"b\":1}", false);
         assert!(validate_swz(&ok).is_ok());
         assert!(validate_swz(&short).is_err());
         assert!(validate_swz(&oob_vocab).is_err());
+        assert!(validate_swz(&no_eos).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

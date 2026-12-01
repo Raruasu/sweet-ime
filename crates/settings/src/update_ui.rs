@@ -209,8 +209,7 @@ pub fn check_at_sign_in() -> eframe::Result<()> {
     match update::notify(&r) {
         Some(update::NotifyChoice::Open) | None => {}
         Some(update::NotifyChoice::Skip) => {
-            m.skip = r.version.clone();
-            m.save();
+            m.skip(&r.version);
             return Ok(());
         }
         Some(update::NotifyChoice::Dismissed) => return Ok(()),
@@ -273,9 +272,7 @@ impl eframe::App for Prompt {
                                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                             }
                             if ui.add(egui::Button::new("このバージョンはスキップ").min_size(Vec2::new(90.0, 34.0))).clicked() {
-                                let mut m = Remembered::load();
-                                m.skip = r.version.clone();
-                                m.save();
+                                Remembered::load().skip(&r.version);
                                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                             }
                         });
@@ -358,6 +355,7 @@ pub fn debug_section(ui: &mut egui::Ui, d: &mut NotifyDebug) {
             if ui.add_enabled(d.rx.is_none(), egui::Button::new("通知だけ試す")).clicked() {
                 d.run(ui.ctx(), "通知を表示しています…", || {
                     let release = Release {
+                        tag: String::new(),
                         version: "(テスト通知)".into(),
                         notes: String::new(),
                         page: String::new(),
@@ -405,7 +403,7 @@ pub fn debug_section(ui: &mut egui::Ui, d: &mut NotifyDebug) {
                     let Some(asset) = release.installer else {
                         return format!("✗ {} に {} がありません", release.version, update::installer());
                     };
-                    match update::rehearse_linux_install(&asset, &format!("v{}", release.version)) {
+                    match update::rehearse_linux_install(&asset, &release.tag) {
                         Ok(()) => format!(
                             "✓ {} のダウンロード、SHA-256 の照合、展開、pkexec での install.sh --help まで成功しました(インストールはしていません)。",
                             release.version
@@ -432,10 +430,7 @@ pub fn debug_section(ui: &mut egui::Ui, d: &mut NotifyDebug) {
 /// forgetting the last check and the skipped version.
 #[cfg(not(any(windows, target_os = "macos")))]
 fn start_check_as_old_version() -> String {
-    let mut m = Remembered::load();
-    m.last_check = 0;
-    m.skip.clear();
-    m.save();
+    Remembered::load().reset_check();
     let exe = match std::env::current_exe() {
         Ok(exe) => exe,
         Err(e) => return format!("設定アプリの場所がわかりません: {e}"),

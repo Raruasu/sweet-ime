@@ -183,8 +183,14 @@ fi
 /usr/bin/install -Dm755 "$SCRIPT_DIR/files/bin/sweet-zenz-pack" "${PREFIX}/bin/sweet-zenz-pack"
 /bin/mkdir -p "${PREFIX}/share"
 /bin/cp -a "$SCRIPT_DIR/files/share/." "${PREFIX}/share/"
-# The settings app reads this to update with the same locations.
-printf 'PREFIX=%s\nADDON_DIR=%s\n' "$PREFIX" "$ADDON_DIR" > "${PREFIX}/share/sweet-ime/install.conf"
+# The settings app reads this to update with the same locations. Create a new
+# file and rename it, so a symlink in a user-writable custom prefix is
+# replaced instead of followed as root.
+conf_dir="${PREFIX}/share/sweet-ime"
+conf_tmp=$(/usr/bin/mktemp "${conf_dir}/.install.conf.XXXXXX")
+printf 'PREFIX=%s\nADDON_DIR=%s\n' "$PREFIX" "$ADDON_DIR" > "$conf_tmp"
+/usr/bin/chmod 644 "$conf_tmp"
+/bin/mv -f "$conf_tmp" "${conf_dir}/install.conf"
 
 echo "Sweet IME installed to ${PREFIX} (fcitx5 addon: ${ADDON_DIR}/sweetime.so)."
 echo "Restart fcitx5 (fcitx5 -r) and add Sweet IME in fcitx5-configtool."

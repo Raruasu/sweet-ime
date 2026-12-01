@@ -82,11 +82,12 @@ fn settings_read_path(name: &str) -> Option<PathBuf> {
     config_dir().map(|dir| dir.join(name))
 }
 
-/// Reads a settings file with a size limit. Settings are small; anything
-/// larger is treated as unreadable so a planted file cannot exhaust memory.
-fn read_setting(path: &std::path::Path) -> std::io::Result<String> {
+/// The size limit for the small settings files.
+const MAX_SETTING_BYTES: u64 = 256 * 1024;
+
+/// Reads a regular file without ever holding more than `limit` bytes.
+fn read_limited(path: &std::path::Path, limit: u64) -> std::io::Result<Vec<u8>> {
     use std::io::Read;
-    const MAX_SETTING_BYTES: u64 = 256 * 1024;
     if !std::fs::metadata(path)?.is_file() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
@@ -94,15 +95,29 @@ fn read_setting(path: &std::path::Path) -> std::io::Result<String> {
         ));
     }
     let file = std::fs::File::open(path)?;
-    if file.metadata()?.len() > MAX_SETTING_BYTES {
+    if file.metadata()?.len() > limit {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
-            "the settings file is larger than 256 KiB",
+            "the settings file is too large",
         ));
     }
-    let mut text = String::new();
-    file.take(MAX_SETTING_BYTES).read_to_string(&mut text)?;
-    Ok(text)
+    let mut bytes = Vec::new();
+    file.take(limit + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "the settings file is too large",
+        ));
+    }
+    Ok(bytes)
+}
+
+/// Reads a settings file with a size limit. Settings are small; anything
+/// larger is treated as unreadable so a planted file cannot exhaust memory.
+fn read_setting(path: &std::path::Path) -> std::io::Result<String> {
+    let bytes = read_limited(path, MAX_SETTING_BYTES)?;
+    String::from_utf8(bytes)
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "the file is not UTF-8"))
 }
 
 #[cfg(windows)]
@@ -152,9 +167,15 @@ pub fn sync_app_container_settings() -> std::io::Result<()> {
 
     for name in SHARED_SETTINGS {
         let dest = shared.join(name);
-        match std::fs::read(source.join(name)) {
+        // A romaji table may grow to 1 MiB; the other settings stop at 256 KiB.
+        let limit = if name == "romaji.tsv" {
+            1024 * 1024
+        } else {
+            MAX_SETTING_BYTES
+        };
+        match read_limited(&source.join(name), limit) {
             Ok(bytes) => {
-                if std::fs::read(&dest).is_ok_and(|existing| existing == bytes) {
+                if read_limited(&dest, limit).is_ok_and(|existing| existing == bytes) {
                     continue;
                 }
                 let temp = shared.join(format!("{name}.{}.tmp", std::process::id()));

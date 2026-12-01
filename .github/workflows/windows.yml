@@ -598,14 +598,19 @@ jobs:
           path: out
 
       - name: Write checksums
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
         run: |
           cd out
-          sha256sum \
-            SweetIME-Setup.exe \
-            SweetIME-Android.apk \
-            SweetIME-macOS.zip \
-            SweetIME-Linux-x86_64.tar.gz \
-            SweetIME-Linux-aarch64.tar.gz > SHA256SUMS
+          {
+            printf '# sweet-ime-release %s\n' "$RELEASE_TAG"
+            sha256sum \
+              SweetIME-Setup.exe \
+              SweetIME-Android.apk \
+              SweetIME-macOS.zip \
+              SweetIME-Linux-x86_64.tar.gz \
+              SweetIME-Linux-aarch64.tar.gz
+          } > SHA256SUMS
 
       - name: Install cosign
         uses: sigstore/cosign-installer@f713795cb21599bc4e5c4b58cbad1da852d7eeb9 # v3
@@ -655,9 +660,12 @@ jobs:
             out/SweetIME-Linux-x86_64.tar.gz
             out/SweetIME-Linux-aarch64.tar.gz
             out/SHA256SUMS
-            out/SHA256SUMS.sig
             out/SHA256SUMS.bundle
           )
+          # The signature is optional until the public-key variable is set.
+          if [ -f out/SHA256SUMS.sig ]; then
+            files+=(out/SHA256SUMS.sig)
+          fi
           tag_ref="refs/tags/$RELEASE_TAG"
           notes=""
           if [[ "$(git cat-file -t "$tag_ref")" == tag ]]; then

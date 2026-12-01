@@ -199,14 +199,18 @@ pub struct QuantizedRows {
 
 impl QuantizedRows {
     pub fn quantize(&mut self, x: &[f32], m: usize, k: usize) {
+        assert!(m.checked_mul(k).is_some_and(|len| x.len() >= len));
         let k_pad = padded_k(k);
         let groups = k_pad / GROUP;
+        let (Some(q_len), Some(s_len)) = (m.checked_mul(k_pad), m.checked_mul(groups)) else {
+            panic!("activation buffer is too large");
+        };
         self.k_pad = k_pad;
         self.groups = groups;
         self.q.clear();
-        self.q.resize(m * k_pad, 0);
+        self.q.resize(q_len, 0);
         self.scales.clear();
-        self.scales.resize(m * groups, 0.0);
+        self.scales.resize(s_len, 0.0);
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         if std::arch::is_x86_feature_detected!("avx2") {
             // SAFETY: AVX2 is available.

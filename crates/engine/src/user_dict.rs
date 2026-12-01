@@ -198,6 +198,20 @@ impl UserDictionary {
         if mtime == self.mtime {
             return Ok(());
         }
+        self.reload()
+    }
+
+    /// Reads the file even when its mtime is unchanged. Destructive edits use
+    /// this so a writer that preserves the timestamp cannot be overwritten.
+    fn reload(&mut self) -> io::Result<()> {
+        let Some(path) = self.path.clone() else {
+            return Ok(());
+        };
+        let mtime = match std::fs::metadata(&path) {
+            Ok(metadata) => Some(metadata.modified()?),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error),
+        };
         let text = if mtime.is_some() {
             crate::user_file::read(&path)?
         } else {
@@ -334,8 +348,7 @@ impl UserDictionary {
         pos: &str,
         comment: &str,
     ) -> Result<(), AddError> {
-        self.try_reload_if_changed()
-            .map_err(|_| AddError::LoadFailed)?;
+        self.reload().map_err(|_| AddError::LoadFailed)?;
         let index = self
             .words
             .iter()
@@ -369,7 +382,7 @@ impl UserDictionary {
     /// Removes the word at `index` and saves.
     pub fn remove(&mut self, index: usize) -> io::Result<()> {
         if let Some(original) = self.words.get(index).cloned() {
-            self.try_reload_if_changed()?;
+            self.reload()?;
             let index = self
                 .words
                 .iter()
@@ -555,6 +568,31 @@ mod tests {
         let reopened = UserDictionary::try_with_file(&path).unwrap();
         assert_eq!(reopened.len(), 1);
         assert_eq!(reopened.words()[0].surface, "花");
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn destructive_edit_rereads_even_when_the_mtime_is_unchanged() {
+        let path = std::env::temp_dir().join(format!(
+            "sweet-ime-same-mtime-userdict-{}.tsv",
+            std::process::id()
+        ));
+        std::fs::write(&path, "ほん\t本\nはな\t花\n").unwrap();
+        let mut dict = UserDictionary::try_with_file(&path).unwrap();
+        let original = dict.words()[0].clone();
+
+        std::fs::write(&path, "ほん\t書籍\nはな\t花\n").unwrap();
+        // Pretend the cached copy saw this file's timestamp, so only reading
+        // the content can notice the external edit.
+        dict.mtime = Some(std::fs::metadata(&path).unwrap().modified().unwrap());
+        assert_eq!(
+            dict.replace_word(&original, "ほん", "本", DEFAULT_POS, ""),
+            Err(AddError::WordChanged)
+        );
+        assert_eq!(
+            UserDictionary::try_with_file(&path).unwrap().words()[0].surface,
+            "書籍"
+        );
         std::fs::remove_file(&path).unwrap();
     }
 

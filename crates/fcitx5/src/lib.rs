@@ -378,16 +378,21 @@ impl SweetContext {
         let Some(consent) = self.feedback.take() else {
             return;
         };
-        self.session.capture_feedback = false;
         if alpha_feedback::consent().as_ref() != Some(&consent) {
+            self.session.capture_feedback = false;
             alpha_feedback::note_skip("入力を始めた後に同意が変わったため記録しませんでした");
-        } else if let Some((reading, text, original)) = self.session.conversion_feedback(commit) {
+            return;
+        }
+        // `conversion_feedback` reads the capture flag, so clear it only after
+        // the eligible commit has been extracted.
+        if let Some((reading, text, original)) = self.session.conversion_feedback(commit) {
             alpha_feedback::enqueue(consent, reading, text, original);
         } else {
             alpha_feedback::note_skip(
                 "変換を伴わない確定(ひらがなのまま・予測候補など)のため記録しませんでした",
             );
         }
+        self.session.capture_feedback = false;
     }
 
     /// Captures the session state for the getters (takes the commit text).

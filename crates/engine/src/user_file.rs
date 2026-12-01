@@ -79,6 +79,14 @@ pub fn decode(bytes: &[u8]) -> io::Result<String> {
 pub fn write(path: &Path, text: &str) -> io::Result<()> {
     static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 
+    // A file this large could not be read back, so refuse to replace the
+    // saved copy with one.
+    if text.len() as u64 > MAX_USER_FILE_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the user file would be larger than 8 MiB",
+        ));
+    }
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -487,6 +495,20 @@ mod tests {
         assert_eq!(read(&path).unwrap(), "ひみつ\t秘密\n");
         assert!(unprotect_existing(&path).unwrap());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "ひみつ\t秘密\n");
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn refuses_to_write_a_file_it_could_not_read_back() {
+        let path = temp("too-large");
+        std::fs::write(&path, "old").unwrap();
+        let over = "x".repeat(MAX_USER_FILE_BYTES as usize + 1);
+        assert!(write(&path, &over).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "old");
+
+        let exact = "y".repeat(MAX_USER_FILE_BYTES as usize);
+        write(&path, &exact).unwrap();
+        assert_eq!(read(&path).unwrap().len(), exact.len());
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 }

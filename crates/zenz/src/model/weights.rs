@@ -84,6 +84,7 @@ const MAX_TOTAL_ELEMENTS: usize = 256 * 1024 * 1024;
 pub(super) fn checked_config(cfg: &Config) -> io::Result<()> {
     if cfg.n_embd == 0
         || cfg.n_embd > MAX_EMBED
+        || cfg.n_layer == 0
         || cfg.n_layer > MAX_LAYERS
         || cfg.n_positions == 0
         || cfg.n_positions > MAX_POSITIONS
@@ -126,8 +127,7 @@ fn load_tensors(path: &Path) -> io::Result<HashMap<String, (Vec<usize>, Vec<f32>
     let header: serde_json::Value =
         serde_json::from_slice(section(&data, 8, n)?).map_err(|e| invalid(e.to_string()))?;
     let body = &data[8 + n..];
-    let mut out = HashMap::new();
-    let mut ranges = Vec::new();
+    let mut tensors = Vec::new();
     for (name, info) in header.as_object().ok_or_else(|| invalid("bad header"))? {
         if name == "__metadata__" {
             continue;
@@ -140,10 +140,22 @@ fn load_tensors(path: &Path) -> io::Result<HashMap<String, (Vec<usize>, Vec<f32>
             .map(|v| v.as_u64().unwrap_or(0) as usize)
             .collect();
         let range = tensor_range(&info["data_offsets"]).ok_or_else(|| invalid("bad offsets"))?;
-        let raw = body
-            .get(range.clone())
-            .ok_or_else(|| invalid("tensor out of range"))?;
-        ranges.push((range.start, range.end));
+        if body.get(range.clone()).is_none() {
+            return Err(invalid("tensor out of range"));
+        }
+        tensors.push((name, dtype, shape, range));
+    }
+    // Overlapping tensors would let a small file expand into many copies.
+    // Check every range before decoding any of them.
+    let mut ranges: Vec<(usize, usize)> =
+        tensors.iter().map(|(_, _, _, r)| (r.start, r.end)).collect();
+    ranges.sort_unstable();
+    if ranges.windows(2).any(|pair| pair[0].1 > pair[1].0) {
+        return Err(invalid("overlapping tensors"));
+    }
+    let mut out = HashMap::new();
+    for (name, dtype, shape, range) in tensors {
+        let raw = &body[range];
         let vals: Vec<f32> = match dtype {
             "F32" => raw
                 .chunks_exact(4)
@@ -160,11 +172,6 @@ fn load_tensors(path: &Path) -> io::Result<HashMap<String, (Vec<usize>, Vec<f32>
             other => return Err(invalid(format!("unsupported dtype {other}"))),
         };
         out.insert(name.clone(), (shape, vals));
-    }
-    // Overlapping tensors would let a small file expand into many copies.
-    ranges.sort_unstable();
-    if ranges.windows(2).any(|pair| pair[0].1 > pair[1].0) {
-        return Err(invalid("overlapping tensors"));
     }
     Ok(out)
 }
@@ -422,6 +429,19 @@ impl Model {
 #[cfg(test)]
 mod tests {
     use super::{Model, SWZ_MAGIC, f16_to_f32};
+
+    #[test]
+    fn rejects_a_zero_layer_config() {
+        let cfg = crate::model::Config {
+            n_embd: 4,
+            n_head: 2,
+            n_layer: 0,
+            n_positions: 2,
+            vocab_size: 2,
+            eps: 1e-5,
+        };
+        assert!(super::checked_config(&cfg).is_err());
+    }
 
     #[test]
     fn rejects_truncated_packed_models_and_incomplete_tensor_ranges() {

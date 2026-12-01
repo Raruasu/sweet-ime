@@ -18,8 +18,10 @@ the platform, and reproduction steps. We aim to acknowledge within 7 days.
 
 Every release publishes `SHA256SUMS`, an Ed25519 signature `SHA256SUMS.sig`,
 a keyless Sigstore bundle `SHA256SUMS.bundle`, and a GitHub build provenance
-attestation. The settings app verifies `SHA256SUMS` with the public key
-compiled into the binary before launching an installer or archive.
+attestation. The first line of `SHA256SUMS` names its release tag
+(`# sweet-ime-release vX.Y.Z`), so an older signed list cannot be reused for a
+newer release. The settings app verifies the signature and tag with the public
+key compiled into the binary before launching an installer or archive.
 
 ```sh
 gh attestation verify SweetIME-Setup.exe --repo frost-1256/sweet-ime

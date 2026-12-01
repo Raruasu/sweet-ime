@@ -470,7 +470,15 @@ impl Model {
                 gelu_new(ff);
                 matmul_q8_bias(ff, &ql.fc2_w, Some(l.fc2_b), x, active, true);
             }
-            if !cancelled {
+            if cancelled {
+                // Earlier layers already appended their K/V rows. Restore the
+                // cache to the state before this call so a retry does not
+                // read those abandoned rows as committed history.
+                for layer in 0..cache.k.len() {
+                    cache.k[layer].truncate(past * e);
+                    cache.v[layer].truncate(past * e);
+                }
+            } else {
                 let src = &x[(t - rows) * e..];
                 layer_norm(src, &d[self.lnf_w.clone()], &d[self.lnf_b.clone()], eps, hf);
                 matmul_q8_bias(hf, &self.wte_t_q8, None, logits, rows, false);

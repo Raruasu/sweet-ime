@@ -343,14 +343,9 @@ impl UserHistory {
 
     /// Forgets everything.
     pub fn clear(&mut self) -> io::Result<()> {
-        // Explicit clearing can replace an unreadable file.
-        if let Some(path) = &self.path {
-            crate::user_file::write(path, "")?;
-            self.mtime = Self::file_mtime(path);
-        }
-        self.entries.clear();
-        self.max_reading_len = 0;
-        self.unreadable = false;
+        // Remove the old history first: if this fails, the main file still
+        // holds the entries, so a later reload cannot migrate them back into
+        // an empty file.
         if let Some(legacy) = &self.legacy {
             match std::fs::remove_file(legacy) {
                 Ok(()) => {}
@@ -359,6 +354,14 @@ impl UserHistory {
             }
         }
         self.legacy_mtime = None;
+        // Explicit clearing can replace an unreadable file.
+        if let Some(path) = &self.path {
+            crate::user_file::write(path, "")?;
+            self.mtime = Self::file_mtime(path);
+        }
+        self.entries.clear();
+        self.max_reading_len = 0;
+        self.unreadable = false;
         Ok(())
     }
 
@@ -551,6 +554,26 @@ mod tests {
                 .with_legacy_file(&legacy)
                 .is_empty()
         );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn failed_legacy_removal_keeps_the_main_history() {
+        let dir = std::env::temp_dir().join(format!(
+            "sweet-ime-clear-legacy-failure-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("history.tsv");
+        let legacy = dir.join("history.dat");
+        // A directory makes remove_file fail on every platform.
+        std::fs::create_dir(&legacy).unwrap();
+        let mut history = UserHistory::with_file(&path).with_legacy_file(&legacy);
+        history.learn("ほん", "本", 3, 3);
+
+        assert!(history.clear().is_err());
+        assert_eq!(history.lookup("ほん").len(), 1);
+        assert_eq!(UserHistory::with_file(&path).lookup("ほん").len(), 1);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

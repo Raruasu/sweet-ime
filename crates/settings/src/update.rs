@@ -46,6 +46,8 @@ pub fn is_prerelease_build() -> bool {
 /// A published release.
 #[derive(Clone, Debug)]
 pub struct Release {
+    /// The release tag, such as `v1.2.3`.
+    pub tag: String,
     /// Version without the leading `v`.
     pub version: String,
     pub notes: String,
@@ -267,6 +269,7 @@ fn release_from(v: &serde_json::Value) -> Result<Release, String> {
         })
     });
     Ok(Release {
+        tag: tag.to_string(),
         version: tag.trim_start_matches('v').to_string(),
         notes: v["body"].as_str().unwrap_or("").trim().to_string(),
         page: v["html_url"].as_str().unwrap_or("").to_string(),
@@ -322,17 +325,34 @@ fn sha256_file(path: &Path) -> std::io::Result<String> {
     Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
-fn sha256_bytes(bytes: &[u8]) -> String {
-    let mut h = Sha256::new();
-    h.update(bytes);
-    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
-}
-
 /// The signed list of release asset hashes (`sha256sum` format).
 #[derive(Clone, Debug)]
 struct Manifest {
     hashes: HashMap<String, String>,
+}
+
+/// The first line of a manifest, which binds it to one release tag.
+const MANIFEST_HEADER: &str = "# sweet-ime-release ";
+
+/// Parses a manifest only when its signed header names `tag`, so an older
+/// signed checksum list cannot authorize a downgrade under a newer tag.
+fn parse_manifest(tag: &str, text: &str) -> Option<Manifest> {
+    let mut lines = text.lines();
+    let signed_tag = lines.next()?.strip_prefix(MANIFEST_HEADER)?.trim();
+    if signed_tag != tag {
+        return None;
+    }
+    Some(Manifest {
+        hashes: lines
+            .filter_map(|line| {
+                let mut fields = line.split_whitespace();
+                let hash = fields.next()?;
+                let name = fields.next()?;
+                (hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+                    .then(|| (name.to_string(), hash.to_ascii_lowercase()))
+            })
+            .collect(),
+    })
 }
 
 /// The Ed25519 public key (base64) compiled into the updater, if any.
@@ -351,19 +371,7 @@ fn fetch_manifest(tag: &str) -> Option<Manifest> {
     let data = get(&format!("{base}/{MANIFEST}")).ok()?;
     let signature = String::from_utf8(get(&format!("{base}/{MANIFEST_SIG}")).ok()?).ok()?;
     verify_manifest(key, &data, &signature).ok()?;
-    let text = String::from_utf8(data).ok()?;
-    Some(Manifest {
-        hashes: text
-            .lines()
-            .filter_map(|line| {
-                let mut fields = line.split_whitespace();
-                let hash = fields.next()?;
-                let name = fields.next()?;
-                (hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
-                    .then(|| (name.to_string(), hash.to_ascii_lowercase()))
-            })
-            .collect(),
-    })
+    parse_manifest(tag, &String::from_utf8(data).ok()?)
 }
 
 fn verify_manifest(public_key: &str, data: &[u8], signature: &str) -> Result<(), String> {
@@ -387,8 +395,25 @@ fn verify_manifest(public_key: &str, data: &[u8], signature: &str) -> Result<(),
         .map_err(|_| "署名が一致しません".to_string())
 }
 
-/// Checks the downloaded file's size and SHA-256. With a signed manifest, the
-/// manifest's hash is the trust anchor; otherwise the GitHub API digest is used.
+/// The trusted SHA-256 for an asset. With a signed manifest, the manifest's
+/// hash is the trust anchor; otherwise the GitHub API digest is used.
+fn expected_hash(asset: &Asset, manifest: Option<&Manifest>) -> Result<String, String> {
+    if let Some(manifest) = manifest {
+        manifest
+            .hashes
+            .get(&asset.name)
+            .cloned()
+            .ok_or_else(|| "署名マニフェストにこのファイルがありません".to_string())
+    } else if manifest_key().is_some() {
+        Err("このリリースには署名マニフェストがないため検証できません".into())
+    } else {
+        asset.sha256.clone().ok_or_else(|| {
+            "このリリースはハッシュが公開されていないため検証できません".to_string()
+        })
+    }
+}
+
+/// Checks the downloaded file's size and SHA-256 against [`expected_hash`].
 fn verify_asset(asset: &Asset, path: &Path, manifest: Option<&Manifest>) -> Result<(), String> {
     let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
     if asset.size != 0 && size != asset.size {
@@ -397,19 +422,7 @@ fn verify_asset(asset: &Asset, path: &Path, manifest: Option<&Manifest>) -> Resu
             asset.size
         ));
     }
-    let want = if let Some(manifest) = manifest {
-        manifest
-            .hashes
-            .get(&asset.name)
-            .cloned()
-            .ok_or_else(|| "署名マニフェストにこのファイルがありません".to_string())?
-    } else if manifest_key().is_some() {
-        return Err("このリリースには署名マニフェストがないため検証できません".into());
-    } else {
-        asset.sha256.clone().ok_or_else(|| {
-            "このリリースはハッシュが公開されていないため検証できません".to_string()
-        })?
-    };
+    let want = expected_hash(asset, manifest)?;
     let got = sha256_file(path).map_err(|e| e.to_string())?;
     if got != want {
         return Err("ダウンロードしたファイルのハッシュが一致しません".into());
@@ -452,17 +465,10 @@ fn launch(installer: &Path) -> Result<(), String> {
         .map_err(|e| format!("インストーラーを起動できません: {e}"))
 }
 
-/// Creates the private folder that receives a downloaded archive, after
-/// checking that the release publishes the archive's hash.
+/// Creates the private folder that receives a downloaded archive. The
+/// download itself is checked against the manifest or the API digest.
 #[cfg(not(windows))]
-fn prepare_work_dir(asset: &Asset, archive: &Path) -> Result<(), String> {
-    if !asset
-        .sha256
-        .as_ref()
-        .is_some_and(|sha| sha.len() == 64 && sha.bytes().all(|c| c.is_ascii_hexdigit()))
-    {
-        return Err("このリリースのダウンロードを検証できません。".into());
-    }
+fn prepare_work_dir(archive: &Path) -> Result<(), String> {
     use std::os::unix::fs::DirBuilderExt;
     std::fs::DirBuilder::new()
         .mode(0o700)
@@ -472,7 +478,7 @@ fn prepare_work_dir(asset: &Asset, archive: &Path) -> Result<(), String> {
 
 #[cfg(target_os = "macos")]
 fn install_macos(asset: &Asset, archive: &Path, manifest: Option<&Manifest>) -> Result<(), String> {
-    prepare_work_dir(asset, archive)?;
+    prepare_work_dir(archive)?;
     let work = archive.parent().unwrap();
     let result = download(asset, archive, manifest).and_then(|archive| {
         let output = std::process::Command::new("/bin/bash")
@@ -610,41 +616,20 @@ fn run_linux_install(
     } else {
         linux_install()?.args
     };
-    prepare_work_dir(asset, archive)?;
-    let work = archive.parent().unwrap();
+    prepare_work_dir(archive)?;
+    // Take the expected hash from the signed manifest or the API digest, not
+    // from the downloaded file, so a file swapped after verification cannot
+    // change what the root helper accepts.
+    let expected = expected_hash(asset, manifest)?;
     let result = download(asset, archive, manifest).and_then(|archive| {
-        let status = system_command("tar")
-            .arg("-xzf")
-            .arg(&archive)
-            .arg("-C")
-            .arg(work)
-            .status()
-            .map_err(|e| format!("tar を実行できません: {e}"))?;
-        if !status.success() {
-            return Err("ダウンロードしたファイルを展開できません".into());
-        }
-        let dir = format!("sweet-ime-linux-{}", std::env::consts::ARCH);
-        let script = work.join(&dir).join("install.sh");
-        if !script.is_file() {
-            return Err("ダウンロードしたファイルに install.sh がありません".into());
-        }
-        // The unpacked script sits in a directory this user can write to.
-        // Compare it with the archive copy here and again before pkexec.
-        let packed = system_command("tar")
-            .args(["-xOf"])
-            .arg(&archive)
-            .arg(format!("{dir}/install.sh"))
-            .output()
-            .map_err(|e| format!("tar を実行できません: {e}"))?;
-        let on_disk = std::fs::read(&script).map_err(|e| e.to_string())?;
-        if !packed.status.success() || sha256_bytes(&packed.stdout) != sha256_bytes(&on_disk) {
-            return Err("展開した install.sh がアーカイブと一致しません".into());
-        }
-        if std::fs::read(&script).map_err(|e| e.to_string())? != on_disk {
-            return Err("展開した install.sh が変更されました".into());
-        }
+        // Copy, verify, and unpack the archive again as root. The downloaded
+        // copy is in a directory this user can write to, so the privileged
+        // step must not trust anything unpacked there.
+        let helper = linux_update_helper();
         let output = system_command("pkexec")
-            .arg(&script)
+            .args(["/bin/sh", "-c", helper.as_str(), "sweet-ime-update"])
+            .arg(&archive)
+            .arg(&expected)
             .args(&args)
             .stdin(std::process::Stdio::null())
             .output()
@@ -672,8 +657,33 @@ fn run_linux_install(
             .status();
         Ok(())
     });
-    let _ = std::fs::remove_dir_all(work);
+    if let Some(dir) = archive.parent() {
+        let _ = std::fs::remove_dir_all(dir);
+    }
     result
+}
+
+/// The root-side half of a Linux update. It re-checks the archive hash,
+/// unpacks it into a root-owned directory, and only then runs `install.sh`.
+#[cfg(not(any(windows, target_os = "macos")))]
+fn linux_update_helper() -> String {
+    format!(
+        r#"set -eu
+archive=$1
+want=$2
+shift 2
+dir=$(/usr/bin/mktemp -d) || exit 1
+trap '/bin/rm -rf "$dir"' EXIT
+/bin/cp -- "$archive" "$dir/update.tar.gz" || exit 1
+got=$(/usr/bin/sha256sum "$dir/update.tar.gz" | /usr/bin/cut -d' ' -f1)
+[ "$got" = "$want" ] || {{ echo "update archive hash mismatch" >&2; exit 1; }}
+/usr/bin/tar -xzf "$dir/update.tar.gz" -C "$dir" || exit 1
+script="$dir/sweet-ime-linux-{arch}/install.sh"
+[ -f "$script" ] || {{ echo "update archive has no install.sh" >&2; exit 1; }}
+/bin/sh "$script" "$@"
+"#,
+        arch = std::env::consts::ARCH
+    )
 }
 
 /// Runs `true` through pkexec to check that polkit can authorize the user.
@@ -838,7 +848,7 @@ impl Remembered {
         r
     }
 
-    pub fn save(&self) {
+    fn save(&self) {
         if let Some(p) = state_file() {
             if let Some(d) = p.parent() {
                 let _ = std::fs::create_dir_all(d);
@@ -864,9 +874,35 @@ impl Remembered {
             .unwrap_or_else(|| Channel::of(env!("CARGO_PKG_VERSION")))
     }
 
+    /// Reloads, changes one field, and saves, so a long-running check or a
+    /// notification cannot write back an older channel or skip value.
+    fn update(&mut self, f: impl FnOnce(&mut Self)) {
+        let mut current = Self::load();
+        f(&mut current);
+        current.save();
+        *self = current;
+    }
+
     pub fn checked(&mut self) {
-        self.last_check = now();
-        self.save();
+        self.update(|r| r.last_check = now());
+    }
+
+    pub fn set_channel(&mut self, channel: Channel) {
+        self.update(|r| r.channel = Some(channel));
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub fn skip(&mut self, version: &str) {
+        self.update(|r| r.skip = version.to_string());
+    }
+
+    /// Forgets the last check and the skipped version for a test run.
+    #[cfg(not(any(windows, target_os = "macos")))]
+    pub fn reset_check(&mut self) {
+        self.update(|r| {
+            r.last_check = 0;
+            r.skip.clear();
+        });
     }
 }
 
@@ -936,9 +972,7 @@ impl Updater {
 
     pub fn select_channel(&mut self, channel: Channel, ctx: &egui::Context) {
         self.channel = channel;
-        let mut remembered = Remembered::load();
-        remembered.channel = Some(channel);
-        remembered.save();
+        Remembered::load().set_channel(channel);
         // Replacing the receiver discards any result from the old channel.
         self.start_check(ctx);
     }
@@ -965,7 +999,7 @@ impl Updater {
             return;
         };
         let r = r.clone();
-        let tag = format!("v{}", r.version);
+        let tag = r.tag.clone();
         #[cfg(windows)]
         let dest = std::env::temp_dir().join(format!("SweetIME-Setup-{}.exe", r.version));
         #[cfg(not(windows))]
@@ -1244,6 +1278,16 @@ mod tests {
         let signature = engine.encode(signature);
         assert!(verify_manifest(&public_key, b"", &signature).is_ok());
         assert!(verify_manifest(&public_key, b"x", &signature).is_err());
+    }
+
+    #[test]
+    fn manifest_is_bound_to_its_release_tag() {
+        let hash = "a".repeat(64);
+        let sums = format!("# sweet-ime-release v1.2.3\n{hash}  SweetIME-Setup.exe\n");
+        let manifest = parse_manifest("v1.2.3", &sums).unwrap();
+        assert_eq!(manifest.hashes.get("SweetIME-Setup.exe"), Some(&hash));
+        assert!(parse_manifest("v1.2.4", &sums).is_none());
+        assert!(parse_manifest("v1.2.3", "no header\n").is_none());
     }
 
     #[cfg(not(any(windows, target_os = "macos")))]
