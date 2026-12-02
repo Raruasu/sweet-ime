@@ -143,8 +143,8 @@ Niri で入力欄にフォーカスした直後、最初の文字が直接入力
 
 ### AI 変換モデル（任意）
 zenz モデルは CC BY-SA 4.0 ライセンスのため同梱していません。
-- **Windows / Linux / macOS**: **設定 → AI 変換** からワンクリックでダウンロードできます（`zenz-v3.1-xsmall` / `small`）。Linux ではダウンロード後に `fcitx5 -r` で再起動、macOS では再ログインすると反映されます。
-- **Android**: アプリ内の **AI 変換** からダウンロードできます（`xsmall` 約 100 MB、`small` 約 380 MB）。
+- **Windows / Linux / macOS**: **設定 → AI 変換** からワンクリックでダウンロードできます（`zenz-v3.1-xsmall` / `sweet-zenz-v1.2-small`）。導入済みの `zenz-v3.1-small` は、削除するまで一覧に残ります。Linux ではダウンロード後に `fcitx5 -r` で再起動、macOS では再ログインすると反映されます。
+- **Android**: アプリ内の **AI 変換** からダウンロードできます（`xsmall` 約 100 MB、`sweet-zenz-v1.2-small` 約 380 MB）。
 
 ### ダウンロードの検証
 リリースには `SHA256SUMS`、その Ed25519 署名、Sigstore バンドル、GitHub の attestation が含まれます。設定アプリは更新前に署名済みチェックサムを検証します。公開鍵と `gh` / `cosign` の確認方法は [SECURITY.md](SECURITY.md) を見てください。

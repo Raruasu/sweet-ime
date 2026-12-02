@@ -680,17 +680,13 @@ mod tests {
                                 })
                                 .show(ui, |ui| {
                                     ui.spacing_mut().interact_size.y = 0.0;
-                                    ui.horizontal_wrapped(|ui| {
-                                        ui.spacing_mut().item_spacing.x = 8.0;
-                                        ui.label(
-                                            egui::RichText::new("Sweet IME").size(18.5).strong(),
-                                        );
-                                        sweet_ui::pill_chip(
-                                            ui,
-                                            concat!("v", env!("CARGO_PKG_VERSION")),
-                                            false,
-                                        );
-                                    });
+                                    sweet_ui::title_with_chips(
+                                        ui,
+                                        egui::RichText::new("Sweet IME").size(18.5).strong(),
+                                        |row| {
+                                            row.pill(concat!("v", env!("CARGO_PKG_VERSION")), false)
+                                        },
+                                    );
                                 });
                             let item = app.navigation_item(ui, NavIcon::Input, "入力", false);
                             item_left = item.rect.left();

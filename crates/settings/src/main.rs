@@ -478,15 +478,11 @@ impl eframe::App for App {
                                 ui.spacing_mut().interact_size.y = 0.0;
                                 // A long pre-release version wraps below the title
                                 // instead of widening the whole navigation column.
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 8.0;
-                                    ui.label(RichText::new("Sweet IME").size(18.5).strong());
-                                    sweet_ui::pill_chip(
-                                        ui,
-                                        concat!("v", env!("CARGO_PKG_VERSION")),
-                                        false,
-                                    );
-                                });
+                                sweet_ui::title_with_chips(
+                                    ui,
+                                    RichText::new("Sweet IME").size(18.5).strong(),
+                                    |row| row.pill(concat!("v", env!("CARGO_PKG_VERSION")), false),
+                                );
                             });
                         ui.add_space(sweet_ui::metrics::M);
                         ui.spacing_mut().item_spacing.y = 3.0;
