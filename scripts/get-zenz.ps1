@@ -4,8 +4,9 @@
   and converts it for Sweet IME. Optional: without it Sweet IME converts
   with the dictionary lattice only.
 
-  The result is written to %LOCALAPPDATA%\SweetIME\zenz.swz, which the IME
-  picks up the next time it is activated. No administrator rights needed.
+  The result is written to %LOCALAPPDATA%\SweetIME\zenz.swz. Each app loads
+  the model once, so restart the apps you type in. No administrator rights
+  needed.
 
 .PARAMETER Model
   Hugging Face repository. zenz-v3.1-xsmall (~100 MB, fastest) or

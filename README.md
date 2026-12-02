@@ -151,9 +151,9 @@ Install `SweetIME-Android.apk`, open **Sweet IME** to enable the keyboard, and s
 
 ### AI Conversion Model (Optional)
 Because the zenz model is licensed under CC BY-SA 4.0, it is downloaded separately on demand:
-- **Windows / Linux / macOS**: Open **設定 → AI 変換** and click download (`zenz-v3.1-xsmall`, `small`, or `sweet-zenz-v1-small`). On Linux, restart fcitx5 (`fcitx5 -r`) afterward so the running process loads the new model; on macOS, log out and back in.
-- **Android**: Open **AI 変換** in the app (~100 MB for `xsmall`, ~380 MB for `small` and `sweet-zenz-v1-small`).
-- **sweet-zenz v1 small (alpha)**: [`zenz-v3.1-small` fine-tuned](https://huggingface.co/haruuuuu-1256/sweet-zenz-v1-small-gguf) for homophones and for VRChat, technical, and internet terms. It is downloaded as `ggml-model-Q8_0.gguf` and converted on the device. Its results may change in later releases.
+- **Windows / Linux / macOS**: Open **設定 → AI 変換** and click download (`zenz-v3.1-xsmall`, `small`, or `sweet-zenz-v1.2-small`). Each process loads the model once: on Windows, restart the apps you type in; on Linux, restart fcitx5 (`fcitx5 -r`); on macOS, log out and back in.
+- **Android**: Open **AI 変換** in the app (~100 MB for `xsmall`, ~380 MB for `small` and `sweet-zenz-v1.2-small`).
+- **sweet-zenz v1.2 small (alpha)**: [`zenz-v3.1-small` fine-tuned](https://huggingface.co/haruuuuu-1256/sweet-zenz-v1.2-small-gguf) for homophones and for VRChat, technical, and internet terms. It is downloaded as `ggml-model-Q8_0.gguf` and converted on the device. Its results may change in later releases.
 
 ### Verifying downloads
 Releases publish `SHA256SUMS`, its Ed25519 signature, a Sigstore bundle, and a GitHub attestation. The settings app checks the signed checksums before an update. See [SECURITY.md](SECURITY.md) for the public key and the `gh` / `cosign` commands.
