@@ -340,28 +340,34 @@ pub(super) fn refresh_candidates(
         .iter()
         .find(|span| span.2 == SpanAttr::Focused)
         .copied();
-    let start = focused.map_or(0, |(start, _, _)| start);
-    // Multi-line ranges describe the bounding box of several lines. Anchor
-    // to the first character so wrapping a growing preedit cannot shift it.
-    let leading = pre.text.get(start..).and_then(|tail| {
-        let end = start + tail.chars().next()?.len_utf8();
-        sub_range(&range, ec, u16_at(&pre.text, start), u16_at(&pre.text, end)).ok()
+    // Follow the caret, as fcitx5 does with the client's cursor rectangle:
+    // the list moves along while typing and stays at the end of the text
+    // while moving between segments.
+    let caret = u16_at(&pre.text, pre.caret);
+    let at_caret = sub_range(&range, ec, caret, caret).ok();
+    // Hosts that give no rectangle for an empty range: the right edge of the
+    // character before the caret.
+    let before_caret = pre.text.get(..pre.caret).and_then(|head| {
+        let start = pre.caret - head.chars().next_back()?.len_utf8();
+        sub_range(&range, ec, u16_at(&pre.text, start), caret).ok()
     });
     let target = focused.and_then(|(start, end, _)| {
         sub_range(&range, ec, u16_at(&pre.text, start), u16_at(&pre.text, end)).ok()
     });
-    let caret = u16_at(&pre.text, pre.caret);
     let anchor = unsafe {
         ctx.GetActiveView()
             .ok()
             .and_then(|view| {
                 let owner = view.GetWnd().ok().filter(|h| !h.is_invalid());
-                let bounds = leading.as_ref().and_then(|r| range_bounds(&view, ec, r, owner))
-                    .or_else(|| range_bounds(&view, ec, target.as_ref().unwrap_or(&range), owner))
+                let bounds = at_caret
+                    .as_ref()
+                    .and_then(|r| range_bounds(&view, ec, r, owner))
                     .or_else(|| {
-                        let selection = sub_range(&range, ec, caret, caret).ok()?;
-                        range_bounds(&view, ec, &selection, owner)
-                    });
+                        let mut rc = range_bounds(&view, ec, before_caret.as_ref()?, owner)?;
+                        rc.left = rc.right;
+                        Some(rc)
+                    })
+                    .or_else(|| range_bounds(&view, ec, target.as_ref().unwrap_or(&range), owner));
                 bounds.map(|rc| (rc, owner))
             })
             .or_else(|| {

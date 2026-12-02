@@ -443,6 +443,7 @@ fn interpolate_size(from: (f32, f32), to: (f32, f32), elapsed_ms: f32) -> (f32, 
 #[derive(Clone, Copy)]
 struct Placement {
     x: i32,
+    anchor_left: i32,
     edge: i32,
     above: bool,
     work_top: i32,
@@ -460,7 +461,6 @@ fn choose_placement(
     work: RECT,
     w: i32,
     h: i32,
-    text_x: f32,
     previous: Option<Placement>,
 ) -> Placement {
     let below = work.bottom - anchor.bottom - 4;
@@ -470,12 +470,15 @@ fn choose_placement(
         Some(p) if !p.above && (below >= h || above < h) => false,
         _ => below < h && (above >= h || above > below),
     };
-    let aligned_x = anchor.left - text_x as i32;
-    // Beside the right edge, growing may need more room to the left. Keep
-    // that position while the anchor stays put and the popup shrinks again.
-    let x = previous.map_or(aligned_x, |p| p.x.min(aligned_x));
+    // The left edge sits at the caret, as on Linux. Beside the right edge,
+    // growing may need more room to the left. Keep that position while the
+    // caret stays put and the popup shrinks again.
+    let x = previous
+        .filter(|p| p.anchor_left == anchor.left)
+        .map_or(anchor.left, |p| p.x.min(anchor.left));
     Placement {
         x: x.clamp(work.left, (work.right - w).max(work.left)),
+        anchor_left: anchor.left,
         edge: if place_above { anchor.top - 4 } else { anchor.bottom + 4 },
         above: place_above,
         work_top: work.top,
@@ -871,8 +874,10 @@ impl CandidateWindow {
         }
         let geom = with_state(hwnd, |st| unsafe {
             let previous = st.placement.filter(|_| {
+                // Typing moves the caret along the line; keep the side
+                // (above or below) while it stays on the same line.
                 st.visible && st.last_anchor.is_some_and(|last| {
-                    (last.left, last.top, last.bottom) == (anchor.left, anchor.top, anchor.bottom)
+                    (last.top, last.bottom) == (anchor.top, anchor.bottom)
                 })
             });
             st.last_anchor = Some(anchor);
@@ -1005,7 +1010,6 @@ impl CandidateWindow {
                     4,
                 );
             }
-            let padding = st.padding();
             let target_size = (st.window_width().min(width_limit), st.target_height());
             if !was_visible {
                 st.size_from = target_size;
@@ -1022,8 +1026,7 @@ impl CandidateWindow {
             }
             st.size_from.0 = st.size_from.0.min(width_limit);
             let (cur_w, cur_h) = st.animated_size();
-            let text_offset = if st.page_len > 0 { INDEX_W } else { INPUT_PAD };
-            let text_x = (padding + text_offset) * st.scale;
+
             st.visible = true;
             let w_px = (cur_w * st.scale).round().max(1.0) as i32;
             let h_px = (cur_h * st.scale).round().max(1.0) as i32;
@@ -1032,7 +1035,6 @@ impl CandidateWindow {
                 work,
                 w_px.max((target_size.0 * st.scale).round() as i32),
                 (target_size.1 * st.scale).round() as i32,
-                text_x,
                 previous,
             );
             st.placement = Some(placement);
@@ -1852,16 +1854,30 @@ mod tests {
     fn resize_keeps_its_anchor_at_the_screen_edge() {
         let work = RECT { left: 0, top: 0, right: 800, bottom: 600 };
         let anchor = RECT { left: 760, top: 520, right: 780, bottom: 540 };
-        let small = choose_placement(anchor, work, 100, 40, 20.0, None);
+        let small = choose_placement(anchor, work, 100, 40, None);
         assert_eq!(small.rect(100, 40), (700, 544, 100, 40));
 
-        let growing = choose_placement(anchor, work, 250, 160, 20.0, Some(small));
+        let growing = choose_placement(anchor, work, 250, 160, Some(small));
         assert_eq!(growing.rect(100, 40), (550, 476, 100, 40));
         assert_eq!(growing.rect(250, 160), (550, 356, 250, 160));
 
-        let shrinking = choose_placement(anchor, work, 250, 40, 20.0, Some(growing));
-        let settled = choose_placement(anchor, work, 100, 40, 20.0, Some(shrinking));
+        let shrinking = choose_placement(anchor, work, 250, 40, Some(growing));
+        let settled = choose_placement(anchor, work, 100, 40, Some(shrinking));
         assert_eq!(settled.rect(100, 40), (550, 476, 100, 40));
+    }
+
+    #[test]
+    fn typing_moves_the_popup_with_the_caret_on_the_same_side() {
+        let work = RECT { left: 0, top: 0, right: 800, bottom: 600 };
+        let first = RECT { left: 100, top: 520, right: 100, bottom: 540 };
+        let above = choose_placement(first, work, 100, 80, None);
+        assert_eq!(above.rect(100, 80), (100, 436, 100, 80));
+
+        // One more character: the caret moves right on the same line, and a
+        // shorter list would fit below, but the popup stays above.
+        let next = RECT { left: 116, ..first };
+        let moved = choose_placement(next, work, 100, 40, Some(above));
+        assert_eq!(moved.rect(100, 40), (116, 476, 100, 40));
     }
 
     #[test]

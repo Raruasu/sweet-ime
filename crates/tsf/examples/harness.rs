@@ -873,7 +873,8 @@ fn main() -> Result<()> {
         pump();
         let mut rect = RECT::default();
         GetWindowRect(hwnd, &mut rect)?;
-        let placed = IsWindowVisible(hwnd).as_bool() && (150..=205).contains(&rect.left) && rect.top == 228;
+        // Two converted characters: the left edge sits at the caret after them.
+        let placed = IsWindowVisible(hwnd).as_bool() && rect.left == 232 && rect.top == 228;
         check("candidate follows delayed layout", placed.to_string(), "true", &mut fails);
         h.key(0x0D);
 
@@ -890,7 +891,8 @@ fn main() -> Result<()> {
             pump();
         }
         GetWindowRect(hwnd, &mut rect)?;
-        let placed = IsWindowVisible(hwnd).as_bool() && (150..=205).contains(&rect.left) && rect.top == 228;
+        // Two converted characters: the left edge sits at the caret after them.
+        let placed = IsWindowVisible(hwnd).as_bool() && rect.left == 232 && rect.top == 228;
         check("candidate shows after a silent layout", placed.to_string(), "true", &mut fails);
         h.key(0x0D);
 
