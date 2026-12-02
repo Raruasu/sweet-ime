@@ -939,13 +939,17 @@ fn prepare_debug_dir(dir: &std::path::Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
     // S-1-15-2-1 is ALL APPLICATION PACKAGES; W grants write and append but
     // not delete, so an app container cannot rewrite or remove the log.
+    // Opening a file also needs read-attributes (which CreateFileW always
+    // asks for) and read-control (part of the generic write access an append
+    // asks for); without them the switch file looks absent and the log
+    // cannot be opened. Read-data stays denied, so the log is not readable.
     let icacls = std::env::var_os("SystemRoot")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"))
         .join(r"System32\icacls.exe");
     let status = std::process::Command::new(icacls)
         .arg(dir)
-        .args(["/grant", "*S-1-15-2-1:(OI)(CI)W", "/Q"])
+        .args(["/grant", "*S-1-15-2-1:(OI)(CI)(W,RA,RC)", "/Q"])
         .creation_flags(CREATE_NO_WINDOW)
         .status()?;
     if status.success() {
