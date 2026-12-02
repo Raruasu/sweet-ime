@@ -107,16 +107,49 @@ public final class SettingsActivity extends Activity {
         volatile String installToken;
         SettingsActivity active;
 
+        /**
+         * Restores an install that a previous process started. Only a session
+         * the installer still holds is restored, together with the busy state,
+         * so a retry cannot replace the record while it is outstanding. A
+         * record without a live session (staging interrupted, or an install
+         * that already finished) is cleared.
+         */
         void loadPendingSession(Context ctx) {
-            if (installingSession == -1 || installToken == null) {
-                android.content.SharedPreferences p = Prefs.keyboard(ctx);
-                int savedSession = p.getInt(PREF_SESSION, -1);
-                String savedToken = p.getString(PREF_TOKEN, null);
-                if (savedSession != -1 && savedToken != null && !savedToken.isEmpty()) {
-                    installingSession = savedSession;
-                    installToken = savedToken;
+            // This process is staging or already tracks an install.
+            if (updating || (installingSession != -1 && installToken != null)) return;
+            android.content.SharedPreferences p = Prefs.keyboard(ctx);
+            int savedSession = p.getInt(PREF_SESSION, -1);
+            String savedToken = p.getString(PREF_TOKEN, null);
+            if (savedToken == null || savedToken.isEmpty()) {
+                if (savedSession != -1) clearInstallSession(ctx);
+                return;
+            }
+            android.content.pm.PackageInstaller.SessionInfo info = null;
+            if (savedSession != -1) {
+                try {
+                    info = ctx.getPackageManager().getPackageInstaller().getSessionInfo(savedSession);
+                } catch (RuntimeException e) {
+                    info = null;
                 }
             }
+            // A session that was never committed belongs to a process that
+            // died while staging; nothing will report its result.
+            if (info != null && android.os.Build.VERSION.SDK_INT >= 31 && !info.isCommitted()) {
+                try {
+                    ctx.getPackageManager().getPackageInstaller().abandonSession(savedSession);
+                } catch (RuntimeException e) {
+                    // Already gone.
+                }
+                info = null;
+            }
+            if (info == null) {
+                clearInstallSession(ctx);
+                return;
+            }
+            installingSession = savedSession;
+            installToken = savedToken;
+            updating = true;
+            progress = "インストールの確認を待っています…";
         }
 
         String beginInstallSession(Context ctx) {
@@ -938,9 +971,9 @@ public final class SettingsActivity extends Activity {
                     updateState.progress = "インストールしています…";
                     updateState.notifyUi();
                 });
-                int sessionId = Updater.install(app, apk, token,
-                        id -> updateState.setInstallingSession(app, id));
-                updateState.setInstallingSession(app, sessionId);
+                // The id is recorded before commit. Writing it again here could
+                // follow a result that already cleared the record.
+                Updater.install(app, apk, token, id -> updateState.setInstallingSession(app, id));
             } catch (Exception e) {
                 error = Updater.describe(e);
             }
