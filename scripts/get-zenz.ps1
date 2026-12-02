@@ -55,6 +55,12 @@ $pinned = @{
             'ggml-model-Q8_0.gguf' = 'd9a7f0f50ab9a8ba9961db9044e96ed5053c3b37525210fb080dba5b595c4a48'
         }
     }
+    'haruuuuu-1256/sweet-zenz-v1.2-small-gguf' = @{
+        Rev = 'a95969b5333420bde1fc2d4a2a4afe4494575ad1'
+        Hashes = @{
+            'ggml-model-Q8_0.gguf' = '1d2c4ce15ef2d097e7ede009457164d2173b74b4646c5141c1c48e720fe1776f'
+        }
+    }
 }
 
 function Get-Sha256Hex([string]$Path) {

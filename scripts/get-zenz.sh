@@ -39,6 +39,7 @@ pinned_rev() {
         Miwa-Keita/zenz-v3.1-xsmall) echo "a728931c8b4867a53ca33d1ff3fe7360b0f15cd5" ;;
         Miwa-Keita/zenz-v3.1-small) echo "344612e331bf3ba752a9bfef6633c93c6b933ebb" ;;
         haruuuuu-1256/sweet-zenz-v1-small-gguf) echo "834fef186f409e1e256b8798dc2d5991a96b2a46" ;;
+        haruuuuu-1256/sweet-zenz-v1.2-small-gguf) echo "a95969b5333420bde1fc2d4a2a4afe4494575ad1" ;;
         *) echo "main" ;;
     esac
 }
@@ -54,6 +55,7 @@ pinned_sha256() {
         Miwa-Keita/zenz-v3.1-small:merges.txt) echo "dde8cf4cc72f4d6eb7461a1c7dde6847916f0ad405395238aaf67501e2803ca7" ;;
         Miwa-Keita/zenz-v3.1-small:model.safetensors) echo "e167291de8e276ec30c5753a58fa5de39222a3829ff3ff433d347499f17b5e8f" ;;
         haruuuuu-1256/sweet-zenz-v1-small-gguf:ggml-model-Q8_0.gguf) echo "d9a7f0f50ab9a8ba9961db9044e96ed5053c3b37525210fb080dba5b595c4a48" ;;
+        haruuuuu-1256/sweet-zenz-v1.2-small-gguf:ggml-model-Q8_0.gguf) echo "1d2c4ce15ef2d097e7ede009457164d2173b74b4646c5141c1c48e720fe1776f" ;;
         *) echo "" ;;
     esac
 }

@@ -17,7 +17,7 @@ use super::App;
 pub(super) enum ModelKind {
     Xsmall,
     Small,
-    /// sweet-zenz v1 small: zenz v3.1 small fine-tuned for Sweet IME (alpha).
+    /// sweet-zenz v1.2 small: zenz v3.1 small fine-tuned for Sweet IME (alpha).
     SweetSmall,
 }
 
@@ -28,7 +28,7 @@ impl ModelKind {
         match self {
             Self::Xsmall => "Miwa-Keita/zenz-v3.1-xsmall",
             Self::Small => "Miwa-Keita/zenz-v3.1-small",
-            Self::SweetSmall => "haruuuuu-1256/sweet-zenz-v1-small-gguf",
+            Self::SweetSmall => "haruuuuu-1256/sweet-zenz-v1.2-small-gguf",
         }
     }
 
@@ -44,7 +44,7 @@ impl ModelKind {
         match self {
             Self::Xsmall => "zenz v3.1 xsmall",
             Self::Small => "zenz v3.1 small",
-            Self::SweetSmall => "sweet-zenz v1 small",
+            Self::SweetSmall => "sweet-zenz v1.2 small",
         }
     }
 

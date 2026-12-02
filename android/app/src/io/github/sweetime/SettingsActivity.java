@@ -1360,10 +1360,10 @@ public final class SettingsActivity extends Activity {
                 "a728931c8b4867a53ca33d1ff3fe7360b0f15cd5"},
         {"Miwa-Keita/zenz-v3.1-small", "small(約 380 MB・高精度・遅い)", "", "Miwa-Keita/zenz-v3.1-small",
                 "344612e331bf3ba752a9bfef6633c93c6b933ebb"},
-        {"haruuuuu-1256/sweet-zenz-v1-small-gguf",
-                "sweet-zenz v1 small【アルファ版】(約 380 MB・small を追加学習・同音異義語や VRChat・技術用語に強い)",
-                "ggml-model-Q8_0.gguf", "haruuuuu-1256/sweet-zenz-v1-small (アルファ版)",
-                "834fef186f409e1e256b8798dc2d5991a96b2a46"},
+        {"haruuuuu-1256/sweet-zenz-v1.2-small-gguf",
+                "sweet-zenz v1.2 small【アルファ版】(約 380 MB・small を追加学習・同音異義語や VRChat・技術用語に強い)",
+                "ggml-model-Q8_0.gguf", "haruuuuu-1256/sweet-zenz-v1.2-small (アルファ版)",
+                "a95969b5333420bde1fc2d4a2a4afe4494575ad1"},
     };
 
     private static String pinnedModelSha256(String model, String file) {
@@ -1384,8 +1384,8 @@ public final class SettingsActivity extends Activity {
                 return "dde8cf4cc72f4d6eb7461a1c7dde6847916f0ad405395238aaf67501e2803ca7";
             case "Miwa-Keita/zenz-v3.1-small:model.safetensors":
                 return "e167291de8e276ec30c5753a58fa5de39222a3829ff3ff433d347499f17b5e8f";
-            case "haruuuuu-1256/sweet-zenz-v1-small-gguf:ggml-model-Q8_0.gguf":
-                return "d9a7f0f50ab9a8ba9961db9044e96ed5053c3b37525210fb080dba5b595c4a48";
+            case "haruuuuu-1256/sweet-zenz-v1.2-small-gguf:ggml-model-Q8_0.gguf":
+                return "1d2c4ce15ef2d097e7ede009457164d2173b74b4646c5141c1c48e720fe1776f";
             default:
                 return null;
         }
