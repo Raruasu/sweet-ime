@@ -53,6 +53,7 @@
 
 <details>
 <summary><b>Linux（fcitx5）</b> — ビルド済みバイナリ / Nix Flake・Cachix</summary>
+<br>
 
 **ビルド済みバイナリ（Ubuntu / Arch / Fedora など）:**<br>
 `x86_64` または `aarch64` 向けの `.tar.gz` を展開して `sudo ./install.sh` を実行し、`fcitx5 -r` で再起動して `fcitx5-configtool` から **Sweet IME** を追加します。

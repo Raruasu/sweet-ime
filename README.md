@@ -53,6 +53,7 @@ Download from the **[Latest Release](https://github.com/frost-1256/sweet-ime/rel
 
 <details>
 <summary><b>Linux (fcitx5)</b> — Binary archive & Nix Flake / Cachix</summary>
+<br>
 
 **Prebuilt archive (Ubuntu, Arch, Fedora, etc.):**<br>
 Extract the `.tar.gz` for `x86_64` or `aarch64`, run `sudo ./install.sh`, restart fcitx5 (`fcitx5 -r`), and add **Sweet IME** in `fcitx5-configtool`.
