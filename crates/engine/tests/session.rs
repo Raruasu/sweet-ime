@@ -2504,3 +2504,16 @@ fn learned_kanji_does_not_override_learned_kanji_feeling_in_noun_positions() {
 }
 
 
+
+#[test]
+fn converting_typed_brackets_offers_lenticular_brackets() {
+    let Some(c) = converter() else { return };
+    for (input, bracket) in [("[]", "【】"), ("[", "【"), ("]", "】")] {
+        let mut s = Session::new();
+        type_str(&mut s, &c, input);
+        assert!(s.handle(&c, Key::Space));
+        assert!(s.handle(&c, Key::Space));
+        let items = s.candidates().map(|list| list.items).unwrap_or_default();
+        assert!(items.iter().any(|item| item == bracket), "{input}: {items:?}");
+    }
+}
