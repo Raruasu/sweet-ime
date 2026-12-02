@@ -142,6 +142,7 @@ jobs:
       # Job-wide so the TSF harness build reuses the engine compiled for the
       # installer instead of rebuilding it for a changed option_env!.
       SWEET_IME_ALPHA_FEEDBACK_URL: ${{ vars.SWEET_IME_ALPHA_FEEDBACK_URL }}
+      WINDOWS_RELEASE_CONFIG: scripts/windows-ci-release.toml
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -178,11 +179,11 @@ jobs:
           DICT_CACHE_HIT: ${{ steps.dict-cache.outputs.cache-hit }}
         run: |
           if ($env:DICT_CACHE_HIT -eq 'true') {
-            ./scripts/build.ps1 -Dictionary data/system.dict
+            ./scripts/build.ps1 -Dictionary data/system.dict -CargoConfig $env:WINDOWS_RELEASE_CONFIG
           } else {
             # The installer script builds sweet-dictc alongside the other
             # x64 packages when it needs to generate a dictionary.
-            ./scripts/build.ps1
+            ./scripts/build.ps1 -CargoConfig $env:WINDOWS_RELEASE_CONFIG
             New-Item -ItemType Directory -Force data | Out-Null
             Copy-Item dist/system.dict data/system.dict
           }
@@ -203,7 +204,7 @@ jobs:
           }
           # Same package set as scripts/build.ps1, so Cargo resolves the same
           # features and reuses the installer's release artifacts.
-          cargo build --locked --release -p sweet-tsf -p sweet-tsf-shim -p sweet-zenz -p sweet-settings -p sweet-installer --example harness
+          cargo --config $env:WINDOWS_RELEASE_CONFIG build --locked --release -p sweet-tsf -p sweet-tsf-shim -p sweet-zenz -p sweet-settings -p sweet-installer --example harness
           if ($LASTEXITCODE) { throw 'harness build failed' }
           ./target/release/examples/harness.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
