@@ -31,11 +31,59 @@ Issue を作るときは、次のルールを守ってください。
 3. Rust の変更箇所は `rustfmt` で整形します。短いコミットメッセージで変更内容を表してください。
 4. 変更した箇所の動作を確認し、PR を作ります。`develop` で作業したあとに `main` に出す場合は、無関係な差分が含まれていないか確認してください。含まれている場合は、`main` から作ったブランチに自分のコミットだけを `cherry-pick` してください。
 
-Windows、Linux（fcitx5）、macOS、Android のビルド手順は [README の開発・ビルド](README.ja.md#開発ビルド)にあります。生成した辞書、モデル、ビルド成果物は Git に追加しないでください。
+Windows、Linux（fcitx5）、macOS、Android のビルド手順は下の [ソースからビルドする](#ソースからビルドする) を参照してください。生成した辞書、モデル、ビルド成果物は Git に追加しないでください。
 
 ### AI ツールを使う場合
 
 AI ツールは利用できます。PR を送る前に、変更内容を自分で読み、動作を確認してください。外部のコード、画像、その他の素材を取り込む場合は、出典とライセンスを確認し、今回の使い方が許可されていることを確かめてください。必要な著作権表示やライセンス文は残してください。AI が提案した素材の出典や利用条件を確認できない場合は、PR に含めないでください。
+
+## ソースからビルドする
+
+### 必要なもの
+- Stable Rust（Edition 2024）
+- `third_party/mozc-data` に Mozc OSS 辞書（リビジョンは `.github/workflows/windows.yml` に固定）
+
+### Windows
+```powershell
+rustup target add i686-pc-windows-msvc
+powershell -ExecutionPolicy Bypass -File scripts\build.ps1
+```
+`dist\` とインストーラー `out\SweetIME-Setup.exe` を生成します。辞書のみ作成する場合は `./scripts/build-dictionary.ps1 -Output data/system.dict` を実行します。
+
+### Linux (fcitx5)
+```sh
+# Nix ビルド + D-Bus テストハーネス
+nix build
+nix develop --command sh crates/fcitx5/tests/run-dbus-harness.sh result
+
+# ポータブルバイナリアーカイブ生成
+bash scripts/package-linux.sh x86_64 out/SweetIME-Linux-x86_64.tar.gz
+```
+
+CMake での手動ビルド（Rust・CMake・`libfcitx5core-dev` が必要。fcitx5 アドオンと `system.dict` のみを導入します）:
+```sh
+git clone --filter=blob:none --no-checkout https://github.com/google/mozc third_party/mozc-data
+git -C third_party/mozc-data sparse-checkout set src/data/dictionary_oss
+git -C third_party/mozc-data checkout 1527a4cd1217cec4611cd4bc8d46f8c66ea79e6a
+cmake -S crates/fcitx5 -B build -DCMAKE_INSTALL_PREFIX=/usr
+cmake --build build && sudo cmake --install build
+cargo build --release -p sweet-dictc
+target/release/sweet-dictc third_party/mozc-data/src/data/dictionary_oss system.dict
+sudo install -Dm644 system.dict /usr/share/sweet-ime/system.dict
+```
+
+### macOS
+```sh
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+pwsh -File scripts/build-dictionary.ps1 -Output data/system.dict
+bash macos/build.sh
+```
+
+### Android
+```powershell
+powershell -ExecutionPolicy Bypass -File android/build.ps1 -Install
+```
+Android SDK（`platforms;android-36`, `build-tools;36.0.0`, NDK）、JDK 17+、`cargo-ndk`、`aarch64-linux-android` / `x86_64-linux-android` ターゲットが必要です。
 
 ## テストする
 
@@ -45,7 +93,9 @@ AI ツールは利用できます。PR を送る前に、変更内容を自分�
 cargo test --locked --workspace --all-targets -- --test-threads=1
 ```
 
-`data/system.dict` がないと、一部の変換テストがスキップされます。変換処理を変更した場合は、README の手順で辞書を用意してから実行してください。候補の順位を変更した場合は、CLI の `eval` で変更前後の精度と処理時間を比較してください。
+`data/system.dict` がないと、一部の変換テストがスキップされます。変換処理を変更した場合は、先に辞書を用意してから実行してください。
+- **Windows TSF ハーネス**: `cargo run --locked --release -p sweet-tsf --example harness`
+- **精度・速度評価**: `sweet-cli data/system.dict eval <evaluation.tsv>`（`SWEET_ZENZ` 指定で AI 変換込み評価）
 
 ## PR を作る
 
