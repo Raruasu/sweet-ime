@@ -818,6 +818,7 @@ public final class SettingsActivity extends Activity {
                     Prefs.keyboard(this).edit().putBoolean(Updater.AUTO_CHECK, on).apply();
                     Updater.schedule(this);
                     if (on) askNotifications();
+                    return true;
                 }));
         c.addView(choice("受け取るバージョン", new String[] {"正式版", "ベータ版", "アルファ版"},
                 Updater.UPDATE_CHANNEL, Updater.channel(this), () -> checkUpdate(true)));
@@ -1735,7 +1736,8 @@ public final class SettingsActivity extends Activity {
     }
 
     private interface OnToggle {
-        void changed(boolean on);
+        /** Applies the change, returning false to put the switch back. */
+        boolean changed(boolean on);
     }
 
     /** A switch for engine option `key`, described in Prefs.Engine.SWITCHES. */
@@ -1753,12 +1755,17 @@ public final class SettingsActivity extends Activity {
         throw new IllegalArgumentException("no engine switch " + key);
     }
 
-    private void saveEngine(String key, boolean on) {
+    /** Saves an engine switch, keeping the old value if the file cannot be written. */
+    private boolean saveEngine(String key, boolean on) {
         engine.set(key, on);
         try {
             engine.save();
+            return true;
         } catch (IOException e) {
+            // The keyboard reads the file, so keep showing what it will use.
+            engine.set(key, !on);
             Toast.makeText(this, "保存できませんでした: " + e.getMessage(), Toast.LENGTH_LONG).show();
+            return false;
         }
     }
 
@@ -1796,8 +1803,14 @@ public final class SettingsActivity extends Activity {
             }
         });
         sw.setShowText(false);
+        boolean[] reverting = {false};
         sw.setOnCheckedChangeListener((b, checked) -> {
-            onToggle.changed(checked);
+            if (reverting[0]) return;
+            if (!onToggle.changed(checked)) {
+                reverting[0] = true;
+                b.setChecked(!checked);
+                reverting[0] = false;
+            }
             updateSummaries();
         });
         row.addView(sw);
@@ -1858,7 +1871,10 @@ public final class SettingsActivity extends Activity {
 
     private View prefToggle(String title, String desc, String key, boolean def) {
         return toggle(title, desc, Prefs.flag(this, key, def),
-                on -> Prefs.keyboard(this).edit().putBoolean(key, on).apply());
+                on -> {
+                    Prefs.keyboard(this).edit().putBoolean(key, on).apply();
+                    return true;
+                });
     }
 
     private View choice(String title, String[] labels, String key, int def) {

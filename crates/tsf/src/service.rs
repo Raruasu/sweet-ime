@@ -459,13 +459,19 @@ impl TextService_Impl {
         if let Some(c) = crate::converter() {
             c.apply_options(&loaded);
         }
+        // Taking the new stamp marks every setting as loaded, so refresh
+        // the others as the periodic reload would.
         let stamp = crate::settings_stamp();
         let button = {
             let Ok(mut st) = self.st.try_borrow_mut() else { return };
             st.session.options = loaded;
+            st.candidate_font = sweet_engine::paths::load_candidate_font();
+            st.keymap = sweet_engine::paths::load_keymap();
+            st.app_off = crate::app_mode() == sweet_engine::app_modes::AppMode::Off;
             st.settings_stamp = stamp;
             st.mode_button.clone()
         };
+        self.update_preserved_keys();
         if let Some(b) = button {
             b.set_private(on);
         }

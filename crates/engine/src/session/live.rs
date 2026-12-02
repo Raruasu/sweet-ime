@@ -305,7 +305,8 @@ impl Session {
                     live_settled.to_owned()
                 };
                 c.live = live_best.as_ref().map(|r| LiveConversion {
-                    surface: stable_live(c.refined.as_ref(), &reading, r),
+                    // A refinement made before private mode may hold learned words.
+                    surface: stable_live(c.refined.as_ref().filter(|_| !restricted), &reading, r),
                     reading,
                 });
             }
