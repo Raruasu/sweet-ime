@@ -273,6 +273,9 @@ struct State {
     target: Option<RenderBackend>,
     bitmap_popup: bool,
     per_pixel_alpha: bool,
+    /// The opacity last given to SetLayeredWindowAttributes. Setting it
+    /// takes a fraction of a millisecond, too much for every frame.
+    layered_alpha: Option<u8>,
     format: IDWriteTextFormat,
     font_family: String,
     small: IDWriteTextFormat,
@@ -781,6 +784,7 @@ impl CandidateWindow {
                 target: None,
                 bitmap_popup,
                 per_pixel_alpha: false,
+                layered_alpha: None,
                 format,
                 font_family: String::new(),
                 small,
@@ -983,8 +987,16 @@ impl CandidateWindow {
             st.selected = selected;
             st.total = total;
             st.suggest = suggest;
+            // Slide the highlight only when it moves, so that typing does
+            // not keep the window animating.
             st.anim_from = prev_row;
-            st.anim_start = Instant::now();
+            st.anim_start = if (prev_row - (selected - page_start) as f32).abs() > 0.001 {
+                Instant::now()
+            } else {
+                Instant::now()
+                    .checked_sub(std::time::Duration::from_secs(1))
+                    .unwrap_or_else(Instant::now)
+            };
             st.fade_enabled = window_fade;
             let was_fading_out = st.fading_out.take().is_some();
             let mut fade = false;
@@ -1075,6 +1087,7 @@ impl CandidateWindow {
                 st.per_pixel_alpha = per_pixel_alpha;
                 st.rainbow_border = None;
                 st.target = None;
+                st.layered_alpha = None;
             }
             (per_pixel_alpha, changed)
         })
@@ -1095,6 +1108,7 @@ impl CandidateWindow {
                     (255.0 * pal.bg_alpha).round() as u8
                 };
                 let _ = SetLayeredWindowAttributes(self.hwnd, COLORREF(0), alpha, LWA_ALPHA);
+                with_state(self.hwnd, |st| st.layered_alpha = Some(alpha));
             }
             let placed = SetWindowPos(
                 self.hwnd,
@@ -1111,7 +1125,11 @@ impl CandidateWindow {
                 windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(self.hwnd).as_bool()
             );
             position_backdrop(self.hwnd, (x, y, w, h));
-            SetTimer(Some(self.hwnd), TIMER_ID, 8, None);
+            // The paint below draws a still window; frames are only needed
+            // while something moves.
+            if with_state(self.hwnd, |st| st.animating()).unwrap_or(true) {
+                SetTimer(Some(self.hwnd), TIMER_ID, 8, None);
+            }
             let _ = InvalidateRect(Some(self.hwnd), None, false);
         }
     }
@@ -1670,8 +1688,10 @@ fn render(hwnd: HWND, st: &mut State) -> Result<()> {
         let alpha = (255.0 * opacity * st.fade_factor()).round() as u8;
         if let Some(RenderBackend::Bitmap(_, bitmap)) = &st.target {
             bitmap.present(hwnd, alpha, st.per_pixel_alpha)?;
-        } else {
+            st.layered_alpha = None;
+        } else if st.layered_alpha != Some(alpha) {
             let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), alpha, LWA_ALPHA);
+            st.layered_alpha = Some(alpha);
         }
     }
     Ok(())
