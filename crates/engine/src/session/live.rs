@@ -90,6 +90,16 @@ impl Session {
         true
     }
 
+    /// Like [`apply_live`], but also requires the current left context to match
+    /// `left_context` so a delayed background result from an earlier
+    /// composition with the same reading cannot overwrite a new context.
+    pub fn apply_live_for(&mut self, reading: &str, left_context: &str, surface: &str) -> bool {
+        if self.left_context != left_context {
+            return false;
+        }
+        self.apply_live(reading, surface)
+    }
+
     /// Recomputes live conversion and suggestions after a composing edit.
     pub(super) fn refresh(&mut self, conv: &Converter) {
         let c = &mut self.comp;

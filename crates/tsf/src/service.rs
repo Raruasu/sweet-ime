@@ -588,13 +588,21 @@ impl TextService_Impl {
         };
         let hwnd = w.raw();
         let debounce = std::time::Duration::from_millis(st.session.options.live_debounce_ms.into());
+        let left_context_for_post = left_context.clone();
         LIVE.submit_for_window(
             hwnd,
             conv,
             reading,
             left_context,
             debounce,
-            move |reading, surface| crate::candidate_window::post_live(hwnd, reading, surface),
+            move |reading, surface| {
+                crate::candidate_window::post_live(
+                    hwnd,
+                    reading,
+                    left_context_for_post.clone(),
+                    surface,
+                )
+            },
         );
     }
 
@@ -603,7 +611,9 @@ impl TextService_Impl {
         let _ = crate::guard(|| {
             let Ok(mut st) = self.st.try_borrow_mut() else { return Ok(()) };
             let changed = match result {
-                BackgroundResult::Live(reading, surface) => st.session.apply_live(&reading, &surface),
+                BackgroundResult::Live(reading, left_context, surface) => {
+                    st.session.apply_live_for(&reading, &left_context, &surface)
+                }
                 BackgroundResult::Simeji(response) => {
                     st.thread_focused
                         && crate::converter().is_some_and(|conv| st.session.apply_simeji(conv, response))

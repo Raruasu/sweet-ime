@@ -349,7 +349,7 @@ pub fn relayout_after(hwnd: isize, ms: u32) {
 
 /// Results from the live-conversion worker, keyed by window handle.
 pub enum BackgroundResult {
-    Live(String, String),
+    Live(String, String, String),
     Simeji(sweet_engine::simeji::Response),
 }
 
@@ -357,8 +357,8 @@ static LIVE_MAILBOX: std::sync::Mutex<Vec<(isize, BackgroundResult)>> =
     std::sync::Mutex::new(Vec::new());
 
 /// Delivers a live conversion result to the window `hwnd` (any thread).
-pub fn post_live(hwnd: isize, reading: String, surface: String) {
-    post_result(hwnd, BackgroundResult::Live(reading, surface));
+pub fn post_live(hwnd: isize, reading: String, left_context: String, surface: String) {
+    post_result(hwnd, BackgroundResult::Live(reading, left_context, surface));
 }
 
 pub fn post_result(hwnd: isize, result: BackgroundResult) {
