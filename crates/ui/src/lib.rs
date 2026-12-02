@@ -81,13 +81,12 @@ fn install_fonts(ctx: &egui::Context) {
     // Keep the Japanese UI fonts first for consistent text metrics.
     let mut loaded = Vec::new();
     let mut font_files = std::collections::HashMap::new();
-    for (name, path, index) in system_fonts() {
+    for (name, path, index, weight) in system_fonts() {
         let data = font_files
             .entry(path)
             .or_insert_with_key(|path| std::fs::read(path).ok().map(egui::FontData::from_owned));
-        if let Some(mut data) = data.clone() {
-            data.index = index;
-            data.tweak.y_offset_factor = y_offset_factor_for(&name);
+        if let Some(data) = data.clone() {
+            let data = prepare_face(data, &name, index, weight);
             fonts
                 .font_data
                 .insert(name.clone(), std::sync::Arc::new(data));
@@ -103,12 +102,12 @@ fn install_fonts(ctx: &egui::Context) {
     // Bold faces first, then the regular chain for the characters they lack.
     // Without a bold face the family falls back to regular text.
     let mut bold = Vec::new();
-    for (name, path, index) in bold_fonts() {
+    for (name, path, index, weight) in bold_fonts() {
         if let Ok(bytes) = std::fs::read(&path) {
-            let mut data = egui::FontData::from_owned(bytes);
-            data.index = index;
-            data.tweak.y_offset_factor = y_offset_factor_for(&name);
-            fonts.font_data.insert(name.clone(), std::sync::Arc::new(data));
+            let data = prepare_face(egui::FontData::from_owned(bytes), &name, index, weight);
+            fonts
+                .font_data
+                .insert(name.clone(), std::sync::Arc::new(data));
             bold.push(name);
         }
     }
@@ -118,60 +117,144 @@ fn install_fonts(ctx: &egui::Context) {
     ctx.set_fonts(fonts);
 }
 
+/// Selects face `index` of a font file, nudges it vertically, and sets the
+/// weight of a variable font.
+///
+/// egui draws a variable font at its default location unless told
+/// otherwise, and some defaults are the lightest weight: Noto Sans CJK's
+/// variable font, Fedora's Japanese default, defaults to Thin (100), which
+/// draws thin, ragged text. Use `weight` (an OpenType `wght` value), or
+/// Regular (400) when none is given.
+fn prepare_face(
+    mut data: egui::FontData,
+    name: &str,
+    index: u32,
+    weight: Option<f32>,
+) -> egui::FontData {
+    data.index = index;
+    data.tweak.y_offset_factor = y_offset_factor_for(name);
+    if let Some(axis) = data
+        .variation_axes()
+        .into_iter()
+        .find(|axis| axis.tag.to_string() == "wght")
+    {
+        let wght = weight
+            .unwrap_or(400.0)
+            .clamp(axis.range.min, axis.range.max);
+        if (wght - axis.default).abs() > 0.5 {
+            data.tweak.coords = egui::epaint::text::VariationCoords::new([(b"wght", wght)]);
+        }
+    }
+    data
+}
+
 /// The font family for bold text, such as **bold** in release notes.
 pub fn bold_family() -> egui::FontFamily {
     egui::FontFamily::Name("bold".into())
 }
 
-/// Bold UI fonts, as (name, file, face index).
+/// A font to load: registered name, file, face index, and the OpenType
+/// weight to use when the face is a variable font.
+type FontSpec = (String, String, u32, Option<f32>);
+
+/// OpenType weight of bold text.
+const BOLD_WEIGHT: f32 = 700.0;
+
+/// Bold UI fonts.
 #[cfg(windows)]
-fn bold_fonts() -> Vec<(String, String, u32)> {
+fn bold_fonts() -> Vec<FontSpec> {
     let directory = std::env::var_os("WINDIR")
         .map_or_else(
             || std::path::PathBuf::from(r"C:\Windows"),
             std::path::PathBuf::from,
         )
         .join("Fonts");
-    [("yugothic_bold", "YuGothB.ttc", 1), ("segoe_bold", "segoeuib.ttf", 0)]
-        .into_iter()
-        .map(|(name, file, index)| {
-            (
-                name.into(),
-                directory.join(file).to_string_lossy().into_owned(),
-                index,
-            )
-        })
-        .collect()
+    [
+        ("yugothic_bold", "YuGothB.ttc", 1),
+        ("segoe_bold", "segoeuib.ttf", 0),
+    ]
+    .into_iter()
+    .map(|(name, file, index)| {
+        (
+            name.into(),
+            directory.join(file).to_string_lossy().into_owned(),
+            index,
+            Some(BOLD_WEIGHT),
+        )
+    })
+    .collect()
 }
 
 #[cfg(target_os = "macos")]
-fn bold_fonts() -> Vec<(String, String, u32)> {
+fn bold_fonts() -> Vec<FontSpec> {
     vec![(
         "hiragino_bold".into(),
         "/System/Library/Fonts/ヒラギノ角ゴシック W6.ttc".into(),
         0,
+        Some(BOLD_WEIGHT),
     )]
 }
 
 /// fontconfig's bold Japanese match.
 #[cfg(not(any(windows, target_os = "macos")))]
-fn bold_fonts() -> Vec<(String, String, u32)> {
+fn bold_fonts() -> Vec<FontSpec> {
     let out = std::process::Command::new("fc-match")
-        .args(["-f", "%{file}\t%{index}", "sans-serif:lang=ja:weight=bold"])
+        .args([
+            "-f",
+            "%{file}\t%{index}\t%{weight}",
+            "sans-serif:lang=ja:weight=bold",
+        ])
         .output();
     let Some(out) = out.ok().filter(|out| out.status.success()) else {
         return Vec::new();
     };
-    let text = String::from_utf8_lossy(&out.stdout);
-    let mut f = text.split('\t');
-    match (f.next(), f.next().and_then(|i| i.trim().parse::<u32>().ok())) {
-        // The upper bits select a named instance of a variable font, which
-        // egui cannot apply: such a match would draw regular text anyway.
-        (Some(file), Some(index)) if index >> 16 == 0 && !file.is_empty() => {
-            vec![("ja_bold".into(), file.to_owned(), index)]
-        }
-        _ => Vec::new(),
+    fontconfig_bold(&String::from_utf8_lossy(&out.stdout))
+        .into_iter()
+        .collect()
+}
+
+#[cfg(any(test, not(any(windows, target_os = "macos"))))]
+fn fontconfig_bold(output: &str) -> Option<FontSpec> {
+    let mut f = output.trim_end().split('\t');
+    let (file, index) = (f.next()?, f.next()?.trim().parse::<u32>().ok()?);
+    if file.is_empty() {
+        return None;
     }
+    // A variable font without a named bold instance still has the axis.
+    let weight = f.next().and_then(fontconfig_weight).unwrap_or(BOLD_WEIGHT);
+    Some((
+        "ja_bold".into(),
+        file.to_owned(),
+        index & 0xffff,
+        Some(weight),
+    ))
+}
+
+/// OpenType `wght` for a fontconfig weight such as `80` (regular) or `200`
+/// (bold), as fontconfig's `FcWeightToOpenType` maps it. A range such as
+/// `[0 210]`, which fontconfig reports for a whole variable font, is `None`.
+#[cfg(any(test, not(any(windows, target_os = "macos"))))]
+fn fontconfig_weight(text: &str) -> Option<f32> {
+    const MAP: [(f32, f32); 12] = [
+        (0.0, 100.0),
+        (40.0, 200.0),
+        (50.0, 300.0),
+        (55.0, 350.0),
+        (75.0, 380.0),
+        (80.0, 400.0),
+        (100.0, 500.0),
+        (180.0, 600.0),
+        (200.0, 700.0),
+        (205.0, 800.0),
+        (210.0, 900.0),
+        (215.0, 1000.0),
+    ];
+    let fc: f32 = text.trim().parse().ok()?;
+    let fc = fc.clamp(0.0, 215.0);
+    MAP.windows(2).find_map(|pair| {
+        let ((a, oa), (b, ob)) = (pair[0], pair[1]);
+        (fc <= b).then(|| oa + (ob - oa) * (fc - a) / (b - a))
+    })
 }
 
 /// Vertical glyph nudge for a primary font, as a fraction of the font size.
@@ -189,9 +272,9 @@ fn y_offset_factor_for(name: &str) -> f32 {
     }
 }
 
-/// UI fonts in fallback order, as (name, file, face index).
+/// UI fonts in fallback order.
 #[cfg(windows)]
-fn system_fonts() -> Vec<(String, String, u32)> {
+fn system_fonts() -> Vec<FontSpec> {
     let directory = std::env::var_os("WINDIR")
         .map_or_else(
             || std::path::PathBuf::from(r"C:\Windows"),
@@ -217,13 +300,14 @@ fn system_fonts() -> Vec<(String, String, u32)> {
             name.into(),
             directory.join(file).to_string_lossy().into_owned(),
             index,
+            None,
         )
     })
     .collect()
 }
 
 #[cfg(target_os = "macos")]
-fn system_fonts() -> Vec<(String, String, u32)> {
+fn system_fonts() -> Vec<FontSpec> {
     [
         ("hiragino", "ヒラギノ角ゴシック W3.ttc"),
         ("pingfang", "PingFang.ttc"),
@@ -240,18 +324,25 @@ fn system_fonts() -> Vec<(String, String, u32)> {
         ("ethiopic", "Supplemental/Kefa.ttc"),
     ]
     .into_iter()
-    .map(|(name, file)| (name.into(), format!("/System/Library/Fonts/{file}"), 0))
+    .map(|(name, file)| {
+        (
+            name.into(),
+            format!("/System/Library/Fonts/{file}"),
+            0,
+            None,
+        )
+    })
     .collect()
 }
 
 /// Use fontconfig's ordered fallback chain, prioritizing its Japanese match.
 #[cfg(not(any(windows, target_os = "macos")))]
-fn system_fonts() -> Vec<(String, String, u32)> {
+fn system_fonts() -> Vec<FontSpec> {
     let out = std::process::Command::new("fc-match")
         .args([
             "-s",
             "-f",
-            "%{file}\t%{index}\t%{lang}\n",
+            "%{file}\t%{index}\t%{lang}\t%{weight}\n",
             "sans-serif:lang=ja",
         ])
         .output();
@@ -262,7 +353,7 @@ fn system_fonts() -> Vec<(String, String, u32)> {
 }
 
 #[cfg(any(test, not(any(windows, target_os = "macos"))))]
-fn fontconfig_fonts(output: &str) -> Vec<(String, String, u32)> {
+fn fontconfig_fonts(output: &str) -> Vec<FontSpec> {
     let mut seen = std::collections::HashSet::new();
     let mut has_japanese_match = false;
     let mut fonts: Vec<_> = output
@@ -271,6 +362,8 @@ fn fontconfig_fonts(output: &str) -> Vec<(String, String, u32)> {
         .filter_map(|(i, line)| {
             let mut f = line.split('\t');
             let (file, index, langs) = (f.next()?, f.next()?, f.next()?);
+            // A named instance's weight; a whole variable font gets Regular.
+            let weight = f.next().and_then(fontconfig_weight);
             let supported = [".ttf", ".otf", ".ttc", ".otc"]
                 .iter()
                 .any(|ext| file.to_ascii_lowercase().ends_with(ext));
@@ -285,10 +378,10 @@ fn fontconfig_fonts(output: &str) -> Vec<(String, String, u32)> {
             } else {
                 format!("fontconfig-{i}")
             };
-            Some((name, file.to_owned(), index))
+            Some((name, file.to_owned(), index, weight))
         })
         .collect();
-    if let Some(index) = fonts.iter().position(|(name, _, _)| name == "ja") {
+    if let Some(index) = fonts.iter().position(|(name, _, _, _)| name == "ja") {
         let primary = fonts.remove(index);
         fonts.insert(0, primary);
     }
@@ -966,7 +1059,7 @@ mod tests {
         assert_eq!(
             fonts
                 .iter()
-                .map(|(_, path, index)| (path.as_str(), *index))
+                .map(|(_, path, index, _)| (path.as_str(), *index))
                 .collect::<Vec<_>>(),
             [
                 ("/fonts/CJK.ttc", 2),
@@ -975,6 +1068,52 @@ mod tests {
                 ("/fonts/Emoji.ttf", 0),
             ],
         );
+    }
+
+    #[test]
+    fn fontconfig_weights_map_to_opentype() {
+        assert_eq!(super::fontconfig_weight("80"), Some(400.0));
+        assert_eq!(super::fontconfig_weight("200"), Some(700.0));
+        assert_eq!(super::fontconfig_weight("0"), Some(100.0));
+        assert_eq!(super::fontconfig_weight("90"), Some(450.0));
+        // A whole variable font reports its range.
+        assert_eq!(super::fontconfig_weight("[0 210]"), None);
+        let fonts = super::fontconfig_fonts("/fonts/CJK-VF.ttc\t262144\tja\t80\n");
+        assert_eq!(fonts[0].2, 0);
+        assert_eq!(fonts[0].3, Some(400.0));
+    }
+
+    #[test]
+    fn fontconfig_bold_uses_variable_font_instances() {
+        let bold = super::fontconfig_bold("/fonts/CJK-VF.ttc\t458752\t200").unwrap();
+        assert_eq!(
+            (bold.1.as_str(), bold.2, bold.3),
+            ("/fonts/CJK-VF.ttc", 0, Some(700.0))
+        );
+        let whole = super::fontconfig_bold("/fonts/CJK-VF.ttc\t0\t[0 210]").unwrap();
+        assert_eq!(whole.3, Some(super::BOLD_WEIGHT));
+        assert!(super::fontconfig_bold("").is_none());
+    }
+
+    /// Set `SWEET_UI_VARIABLE_FONT` to a variable font with a `wght` axis.
+    #[test]
+    fn variable_fonts_default_to_regular_weight() {
+        let Some(path) = std::env::var_os("SWEET_UI_VARIABLE_FONT") else {
+            return;
+        };
+        let data = egui::FontData::from_owned(std::fs::read(path).unwrap());
+        let regular = super::prepare_face(data.clone(), "ja", 0, None);
+        let bold = super::prepare_face(data, "ja_bold", 0, Some(super::BOLD_WEIGHT));
+        let wght = |data: &egui::FontData| {
+            data.tweak
+                .coords
+                .as_ref()
+                .iter()
+                .find(|(tag, _)| tag.to_string() == "wght")
+                .map(|c| c.1)
+        };
+        assert_eq!(wght(&regular), Some(400.0));
+        assert_eq!(wght(&bold), Some(700.0));
     }
 
     #[cfg(windows)]
