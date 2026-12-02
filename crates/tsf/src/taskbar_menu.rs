@@ -1474,8 +1474,7 @@ mod tests {
     use super::*;
     use windows::Win32::Foundation::COLORREF;
     use windows::Win32::Graphics::Gdi::{
-        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC,
-        GetDIBits,
+        BITMAP, GdiFlush, GetCurrentObject, GetObjectW, OBJ_BITMAP,
     };
 
     #[test]
@@ -1668,39 +1667,32 @@ mod tests {
             )
             .unwrap();
 
-            // Read back the rendered bitmap through GDI to inspect pixel output.
+            // Read the DIB section's bits directly: GetDIBits must not be
+            // given a bitmap that is selected into a DC, as this one is.
             drop(target);
-            let mut pixels = vec![0u32; (size.width * size.height) as usize];
-            let mut bmi = BITMAPINFO {
-                bmiHeader: BITMAPINFOHEADER {
-                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                    biWidth: size.width as i32,
-                    biHeight: -(size.height as i32),
-                    biPlanes: 1,
-                    biBitCount: 32,
-                    biCompression: BI_RGB.0,
-                    ..Default::default()
-                },
-                ..Default::default()
+            let pixels: Vec<u32> = unsafe {
+                let _ = GdiFlush();
+                let hbmp = GetCurrentObject(bitmap.dc(), OBJ_BITMAP);
+                let mut info = BITMAP::default();
+                let read = GetObjectW(
+                    hbmp,
+                    std::mem::size_of::<BITMAP>() as i32,
+                    Some((&mut info as *mut BITMAP).cast()),
+                );
+                assert_ne!(read, 0);
+                assert!(!info.bmBits.is_null(), "the menu bitmap is a DIB section");
+                assert_eq!(info.bmBitsPixel, 32);
+                let stride = info.bmWidthBytes as usize / 4;
+                let rows = std::slice::from_raw_parts(
+                    info.bmBits as *const u32,
+                    stride * info.bmHeight.unsigned_abs() as usize,
+                );
+                rows.chunks(stride)
+                    .take(size.height as usize)
+                    .flat_map(|row| &row[..size.width as usize])
+                    .copied()
+                    .collect()
             };
-            unsafe {
-                let dc = CreateCompatibleDC(None);
-                let hbmp = windows::Win32::Graphics::Gdi::GetCurrentObject(
-                    bitmap.dc(),
-                    windows::Win32::Graphics::Gdi::OBJ_BITMAP,
-                );
-                let copied = GetDIBits(
-                    dc,
-                    windows::Win32::Graphics::Gdi::HBITMAP(hbmp.0),
-                    0,
-                    size.height,
-                    Some(pixels.as_mut_ptr().cast()),
-                    &mut bmi,
-                    DIB_RGB_COLORS,
-                );
-                let _ = DeleteDC(dc);
-                assert_ne!(copied, 0);
-            }
             assert!(
                 pixels.iter().any(|&p| p != 0),
                 "rendered surface has pixels"

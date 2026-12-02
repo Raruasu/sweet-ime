@@ -2370,7 +2370,8 @@ fn predictions_use_the_preceding_words_and_an_unfinished_tail() {
 #[test]
 fn predictions_do_not_split_a_suru_verb_into_new_words() {
     let Some(c) = converter() else { return };
-    // 作成 | した is a verb; した must not complete as 下地 or 死体.
+    // 作成 | した is a verb; した must not complete as 下地 or 死体. Stopping
+    // at the verb can leave no prediction at all.
     for (reading, verb) in [
         ("しりょうをさくせいした", "作成し"),
         ("あしたれんらくします", "連絡し"),
@@ -2381,7 +2382,20 @@ fn predictions_do_not_split_a_suru_verb_into_new_words() {
             predictions.iter().all(|p| p.contains(verb)),
             "{reading}: {predictions:?}"
         );
+        assert!(
+            !predictions
+                .iter()
+                .any(|p| p.contains("下地") || p.contains("死体")),
+            "{reading}: {predictions:?}"
+        );
     }
+    // Positive control: a word that is not する still completes, so the
+    // checks above are not passing only because predictions are broken.
+    let predictions = c.predict_sentence("おへんじあり", 5);
+    assert!(
+        predictions.iter().any(|p| p == "お返事ありがとう"),
+        "{predictions:?}"
+    );
 }
 
 #[test]
