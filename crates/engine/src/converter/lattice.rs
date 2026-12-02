@@ -143,11 +143,17 @@ impl CostLattice {
 const BOS: u32 = 0;
 const EOS: u32 = 1;
 
-/// Pushed cost of an extra word in `text`.
+/// Pushed cost of an extra word in `text`, as `build_lattice` scores it.
 fn extra_cost(text: &str, x: &Extra) -> i32 {
     x.cost
         + if x.origin == Origin::Learned {
             standalone_penalty(text, &x.surface)
+                - context_bonus(
+                    &text[..x.start],
+                    &text[x.start..x.end],
+                    &text[x.end..],
+                    &x.surface,
+                )
         } else {
             0
         }

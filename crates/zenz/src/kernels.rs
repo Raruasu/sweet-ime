@@ -248,6 +248,8 @@ pub struct QuantizedRows {
     scales: Vec<f32>,
     k_pad: usize,
     groups: usize,
+    /// Rows written by the last quantization. The buffers can hold more.
+    rows: usize,
 }
 
 impl QuantizedRows {
@@ -260,6 +262,7 @@ impl QuantizedRows {
         };
         self.k_pad = k_pad;
         self.groups = groups;
+        self.rows = m;
         if self.q.len() < q_len {
             self.q.resize(q_len, 0);
         }
@@ -268,17 +271,19 @@ impl QuantizedRows {
         }
         let q = &mut self.q[..q_len];
         let scales = &mut self.scales[..s_len];
-        if m >= 16 && m * k >= 32_768 {
+        if m >= 16 && m * k >= 32_768 && !sweet_engine::system_load::state().high_memory {
             use rayon::prelude::*;
             let rows_per_chunk = (m / pool().current_num_threads().max(1)).max(4);
-            q.par_chunks_mut(rows_per_chunk * k_pad)
-                .zip(scales.par_chunks_mut(rows_per_chunk * groups))
-                .enumerate()
-                .for_each(|(ci, (qc, sc))| {
-                    let r0 = ci * rows_per_chunk;
-                    let rm = qc.len() / k_pad;
-                    quantize_dispatch(&x[r0 * k..(r0 + rm) * k], rm, k, k_pad, qc, sc);
-                });
+            pool().install(|| {
+                q.par_chunks_mut(rows_per_chunk * k_pad)
+                    .zip(scales.par_chunks_mut(rows_per_chunk * groups))
+                    .enumerate()
+                    .for_each(|(ci, (qc, sc))| {
+                        let r0 = ci * rows_per_chunk;
+                        let rm = qc.len() / k_pad;
+                        quantize_dispatch(&x[r0 * k..(r0 + rm) * k], rm, k, k_pad, qc, sc);
+                    });
+            });
         } else {
             quantize_dispatch(x, m, k, k_pad, q, scales);
         }
@@ -305,6 +310,7 @@ impl QuantizedRows {
         };
         self.k_pad = k_pad;
         self.groups = groups;
+        self.rows = m;
         if self.q.len() < q_len {
             self.q.resize(q_len, 0);
         }
@@ -376,6 +382,7 @@ impl QuantizedRows {
         };
         self.k_pad = k_pad;
         self.groups = groups;
+        self.rows = m;
         if self.q.len() < q_len {
             self.q.resize(q_len, 0);
         }
@@ -435,6 +442,7 @@ impl QuantizedRows {
 
     /// Quantized row `i` and its group scales.
     pub fn row(&self, i: usize) -> (&[i8], &[f32]) {
+        assert!(i < self.rows, "row {i} of {} quantized rows", self.rows);
         (
             &self.q[i * self.k_pad..(i + 1) * self.k_pad],
             &self.scales[i * self.groups..(i + 1) * self.groups],
@@ -703,6 +711,9 @@ pub fn matmul_q8_prequantized(
     if let Some(b) = bias {
         assert!(b.len() >= n);
     }
+    // The kernels read `m` activation rows of the weights' padded width.
+    assert_eq!(act.k_pad, w.k_pad, "activation width does not match the weights");
+    assert!(m <= act.rows, "{m} rows requested from {} quantized rows", act.rows);
     let load = sweet_engine::system_load::state();
     let work = m.saturating_mul(k).saturating_mul(n);
     let mut threads = if work < 1 << 18 {

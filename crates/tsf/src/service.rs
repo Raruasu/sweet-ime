@@ -183,18 +183,20 @@ impl TextService_Impl {
         };
         let Some(tm) = tm else { return };
         // Changing the value calls OnChange (mode badge) synchronously.
-        unsafe {
-            if let Ok(c) =
-                tm.cast::<ITfCompartmentMgr>().and_then(|m| m.GetCompartment(&GUID_COMPARTMENT_KEYBOARD_OPENCLOSE))
-            {
-                let _ = c.SetValue(tid, &VARIANT::from(open as i32));
-            }
-        }
+        let applied = unsafe {
+            tm.cast::<ITfCompartmentMgr>()
+                .and_then(|m| m.GetCompartment(&GUID_COMPARTMENT_KEYBOARD_OPENCLOSE))
+                .and_then(|c| c.SetValue(tid, &VARIANT::from(open as i32)))
+                .is_ok()
+        };
+        // If the compartment rejected the change, keep following its actual
+        // state rather than the requested one.
         if let Ok(mut st) = self.st.try_borrow_mut()
             && st.openclose_sink.is_some()
         {
-            st.open_cached = Some(open);
+            st.open_cached = applied.then_some(open);
         }
+        let open = if applied { open } else { self.is_open() };
         if let Some(b) = button {
             b.set_open(open);
         }
@@ -440,9 +442,13 @@ impl TextService_Impl {
 
     /// Flips the stored private-mode option and applies it to this process.
     fn toggle_private_mode(&self) {
+        // Flip what this session uses, which can differ from the file when
+        // an earlier save failed.
+        let Ok(on) = self.st.try_borrow().map(|st| !st.session.options.private_mode) else {
+            return;
+        };
         let mut options = sweet_engine::paths::load_options();
-        options.private_mode = !options.private_mode;
-        let on = options.private_mode;
+        options.private_mode = on;
         if let Err(e) = sweet_engine::paths::save_options(&options) {
             crate::debug_log!("private mode: save failed: {e}");
         }

@@ -591,9 +591,13 @@ impl ActiveMenu {
         let target = unsafe { self.d2d.CreateDCRenderTarget(&props)? };
         unsafe { target.BindDC(bitmap.dc(), &rc)? };
         let rt: ID2D1RenderTarget = target.cast()?;
-        if self.gaming_mode && self.rainbow_border.is_none() {
-            self.rainbow_border = make_rainbow_border(&rt).ok();
-        }
+        // Each frame draws into a new target, and Direct2D brushes belong to
+        // the target that created them.
+        self.rainbow_border = if self.gaming_mode {
+            make_rainbow_border(&rt).ok()
+        } else {
+            None
+        };
         render_menu_surface(
             &rt,
             self.pal,
@@ -1208,13 +1212,16 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
         }
         WM_ACTIVATE => {
             if (wparam.0 & 0xFFFF) == 0 {
+                // Hiding the popup after a choice deactivates it; keep the
+                // reason it closed.
                 let _ = with_active(hwnd, |m| {
-                    if m.armed {
+                    if m.armed && !m.done {
                         m.dismiss(false);
                     }
                 });
             }
-            LRESULT(0)
+            // The default handling gives the activated popup keyboard focus.
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
         WM_CANCELMODE | WM_CLOSE | WM_DESTROY => {
             let _ = with_active(hwnd, |m| m.dismiss(false));

@@ -755,6 +755,9 @@ impl sweet_engine::Reranker for ZenzReranker {
         } else {
             self.override_margin
         };
+        // When the model's favorite only respells the lattice result, the
+        // lattice's words are right. Keep them rather than falling back to a
+        // lower candidate that changes other words.
         if best != 0 && respells(&surfaces[0], &surfaces[best]) {
             effective_override += self.script_margin;
         }

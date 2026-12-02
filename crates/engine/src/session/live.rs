@@ -102,6 +102,7 @@ impl Session {
 
     /// Recomputes live conversion and suggestions after a composing edit.
     pub(super) fn refresh(&mut self, conv: &Converter) {
+        let restricted = self.is_restricted();
         let c = &mut self.comp;
         let previous_typo = c.live_typo.take();
         let prev_live = c.live.take();
@@ -184,6 +185,7 @@ impl Session {
             english::covers_letters(&kana, listed)
         };
         if self.options.english_words
+            && !restricted
             && c.before.is_empty()
             && c.after.is_empty()
             && !all_letters_known
@@ -270,7 +272,9 @@ impl Session {
             // When a pending consonant did not change `live_settled` (and no
             // new typo/pending spelling intervened), reuse the previous settled
             // live conversion and suggestions directly.
+            // Private mode may have been turned on since the cached result was made.
             let can_reuse = with_pending.is_none()
+                && !restricted
                 && !c.composer.pending().is_empty()
                 && !prev_english
                 && !prev_pending

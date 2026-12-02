@@ -427,13 +427,13 @@ impl Converter {
         let Some((family, given)) = self.full_name_pos else {
             return false;
         };
-        let words: Vec<&Word> = c.segments.iter().flat_map(|s| &s.words).collect();
-        words.iter().enumerate().any(|(i, w)| {
+        let mut prev_rid = None;
+        c.segments.iter().flat_map(|s| &s.words).any(|w| {
+            let after_family = prev_rid == Some(family);
+            prev_rid = Some(w.rid);
             w.lid == given
                 && w.rid == given
-                && !i
-                    .checked_sub(1)
-                    .is_some_and(|prev| words[prev].rid == family)
+                && !after_family
                 && !best
                     .segments
                     .iter()
@@ -844,6 +844,14 @@ mod tests {
         // A family name comes first.
         let full = spell("すずきたかのり", "鈴木孝典");
         let other = spell("すずきたかのり", "鈴木貴教");
+        let (family, given) = conv.full_name_pos.unwrap();
+        let words: Vec<&Word> = full.segments.iter().flat_map(|s| &s.words).collect();
+        assert!(
+            words
+                .windows(2)
+                .any(|w| w[0].rid == family && w[1].lid == given && w[1].rid == given),
+            "the fixture must spell a family name followed by a given name"
+        );
         assert!(!conv.adds_lone_given_name(&full, &other));
     }
 }

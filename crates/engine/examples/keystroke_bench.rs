@@ -8,6 +8,8 @@ fn main() {
     // With SWEET_USER_DATA set, read this user's learning history and user
     // dictionary as the input method does.
     if std::env::var_os("SWEET_USER_DATA").is_some() {
+        // The stored history and dictionary are encrypted with the user's key.
+        sweet_engine::user_file::enable_key_store();
         if let Some(h) = sweet_engine::paths::user_history() {
             c = c.with_history(h);
         }

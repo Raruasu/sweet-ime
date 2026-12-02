@@ -269,6 +269,7 @@ mod tests {
             for (a, b) in m.iter().zip(&fresh) {
                 assert_eq!(a.q(), b.q());
                 assert_eq!(a.scales(), b.scales());
+                assert_eq!(a.w_sum(), b.w_sum());
             }
         }
         assert!(cache_path(&dir, model, 7).is_file());

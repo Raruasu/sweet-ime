@@ -257,6 +257,14 @@ impl Appearance {
                 fill,
             );
         }
+        if response.has_focus() {
+            ui.painter().rect_stroke(
+                rect.shrink(1.0),
+                CornerRadius::same(sweet_ui::metrics::RADIUS_CONTROL),
+                egui::Stroke::new(2.0, self.accent),
+                egui::StrokeKind::Inside,
+            );
+        }
 
         let visuals = ui.visuals();
         let icon_color = if selected {

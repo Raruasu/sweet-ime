@@ -253,7 +253,8 @@ fn parse_proc_stat_cpu(text: &str) -> Option<CpuCounters> {
         return None;
     }
     let idle = vals[3].saturating_add(vals[4]); // idle + iowait
-    let total: u64 = vals[..count].iter().copied().sum();
+    // guest and guest_nice (fields 9 and 10) are already counted in user and nice.
+    let total: u64 = vals[..count.min(8)].iter().copied().sum();
     let busy = total.saturating_sub(idle);
     Some(CpuCounters { busy, total })
 }

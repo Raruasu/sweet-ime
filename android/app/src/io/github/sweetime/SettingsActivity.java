@@ -1525,6 +1525,8 @@ public final class SettingsActivity extends Activity {
     }
 
     private void download(String url, File out, String label, String expectedSha256) throws IOException {
+        // Every model file must have a pinned digest; refuse anything else.
+        if (expectedSha256 == null) throw new IOException("No pinned SHA-256 for " + label);
         HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
         c.setInstanceFollowRedirects(true);
         c.setConnectTimeout(20000);
