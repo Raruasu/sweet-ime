@@ -26,15 +26,20 @@ if [ ! -f data/system.dict ]; then
     SUDACHI_VER="20261015"
     SUDACHI_DIR="$STAGE_DIR/sudachidict"
     mkdir -p "$SUDACHI_DIR"
-    for name in small_lex core_lex notcore_lex; do
+    lexicons=(small_lex core_lex notcore_lex)
+    downloads=()
+    for name in "${lexicons[@]}"; do
+        downloads+=(--output "$STAGE_DIR/$name.zip" --url
+            "https://sudachi.s3.ap-northeast-1.amazonaws.com/sudachidict-raw/v1/$SUDACHI_VER/$name.zip")
+    done
+    curl -q -fsSL --parallel --parallel-max 3 --fail-early --retry 2 \
+        --proto '=https' --proto-redir '=https' "${downloads[@]}"
+    for name in "${lexicons[@]}"; do
         case "$name" in
             small_lex) want=981b78cdc532ce058b34c76cd9acd3c9a6c771cc0ce528d7de92424b21172125 ;;
             core_lex) want=e9ac06222f0ce401a0fef9b129e61e93d59e3ff395a1b037f498962ee5b8ad8b ;;
             notcore_lex) want=16072d75abe6a048947aacbcecfe1ab65a200965a9f1ddb7ceab366348fa21f2 ;;
         esac
-        curl -q -fsSL --proto '=https' --proto-redir '=https' \
-            "https://sudachi.s3.ap-northeast-1.amazonaws.com/sudachidict-raw/v1/${SUDACHI_VER}/${name}.zip" \
-            -o "$STAGE_DIR/${name}.zip"
         got=$(/usr/bin/sha256sum "$STAGE_DIR/${name}.zip" | /usr/bin/cut -d' ' -f1)
         if [ "$got" != "$want" ]; then
             echo "ERROR: ${name}.zip has SHA-256 $got, expected $want" >&2

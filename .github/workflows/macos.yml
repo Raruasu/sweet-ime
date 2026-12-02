@@ -106,6 +106,7 @@ jobs:
         with:
           name: SweetIME-macOS
           path: out/SweetIME-macOS.zip
+          compression-level: 0
           if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
