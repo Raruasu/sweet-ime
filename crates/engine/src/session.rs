@@ -123,6 +123,9 @@ struct Composing {
     live_typo: Option<LiveTypo>,
     suggestions: Vec<String>,
     typo_suggestion: Option<crate::typo::Correction>,
+    /// Keys of this composition were typed while restricted, so it stays
+    /// restricted until it ends even if private mode is turned off.
+    private: bool,
 }
 
 impl Composing {
@@ -406,6 +409,8 @@ struct LastCommit {
     raw: String,
     literal: bool,
     reportable: bool,
+    /// The composition was typed under restriction (see `Composing::private`).
+    private: bool,
     feedback_eligible: bool,
     original_candidate: Option<String>,
 }
@@ -443,7 +448,15 @@ impl Session {
     /// Whether nothing typed may be learned, reported or sent anywhere: a
     /// password/private field, or the user's private mode.
     fn is_restricted(&self) -> bool {
-        self.private || self.options.private_mode
+        self.private || self.options.private_mode || self.comp.private
+    }
+
+    /// Marks the active composition as restricted while keys are typed
+    /// under restriction.
+    fn note_restriction(&mut self) {
+        if (self.private || self.options.private_mode) && self.is_active() {
+            self.comp.private = true;
+        }
     }
 
     /// Whether a conversion (Space) is in progress, as opposed to typing.
@@ -759,6 +772,7 @@ impl Session {
 
     /// Handles a key. Returns whether the key was consumed.
     pub fn handle(&mut self, conv: &Converter, key: Key) -> bool {
+        self.note_restriction();
         if !matches!(key, Key::Space | Key::Up | Key::Down | Key::Tab | Key::PageUp | Key::PageDown) {
             self.cancel_simeji();
         }
@@ -775,6 +789,8 @@ impl Session {
         if key == Key::UndoCommit {
             let Some(last) = last.filter(|_| self.options.undo_commit && !self.is_active()) else { return false };
             self.comp = Composing::default();
+            // The restored reading keeps the restriction it was typed under.
+            self.comp.private = last.private;
             if !last.literal && romaji::to_hiragana(&last.raw) == last.kana {
                 for c in last.raw.chars() {
                     self.comp.composer.push(c);
@@ -808,10 +824,12 @@ impl Session {
         let before = self.commit_state();
         let consumed = self.handle_key(conv, key);
         self.remember_commit(before);
+        // The key may have committed the old composition and started a new one.
+        self.note_restriction();
         consumed
     }
 
-    fn commit_state(&self) -> (String, String, bool, usize, Option<String>, bool) {
+    fn commit_state(&self) -> (String, String, bool, usize, Option<String>, bool, bool) {
         let predicted = self.conv.as_ref().is_some_and(|cv| {
             cv.segs
                 .iter()
@@ -832,17 +850,20 @@ impl Session {
             self.commit.len(),
             original_candidate,
             self.capture_feedback && !self.is_restricted() && !predicted,
+            // Committing ends the composition, and with it its restriction.
+            self.is_restricted(),
         )
     }
 
     fn remember_commit(
         &mut self,
-        (kana, raw, literal, commit_start, mut original_candidate, state_eligible): (
+        (kana, raw, literal, commit_start, mut original_candidate, state_eligible, restricted): (
             String,
             String,
             bool,
             usize,
             Option<String>,
+            bool,
             bool,
         ),
     ) {
@@ -862,7 +883,8 @@ impl Session {
                 kana,
                 raw,
                 literal,
-                reportable: !self.is_restricted(),
+                reportable: !restricted,
+                private: restricted,
                 feedback_eligible,
                 original_candidate,
             });
@@ -907,6 +929,7 @@ impl Session {
     /// Keeps a dedicated symbol key in an active URL or bundled spelling.
     /// The frontend handles other symbols as usual.
     pub fn handle_symbol(&mut self, conv: &Converter, ch: char) -> bool {
+        self.note_restriction();
         self.cancel_simeji();
         let c = &self.comp;
         if self.conv.is_some() {
@@ -1030,7 +1053,10 @@ impl Session {
         let word = &text[..end];
         self.commit
             .push_str(english::canonical_spelling(word).unwrap_or(word));
+        // The rest stays in the composition, with its restriction.
+        let private = self.comp.private;
         self.comp = Composing::default();
+        self.comp.private = private && end < text.len();
         for ch in text[end..].chars() {
             self.comp.composer.push(ch);
             self.comp.raw.push(ch);

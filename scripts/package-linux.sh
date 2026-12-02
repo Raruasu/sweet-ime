@@ -187,15 +187,83 @@ fi
 /bin/mkdir -p "${PREFIX}/share"
 # Install each file as a new root-owned inode. `cp -a` would keep the owner
 # recorded in the archive, and it would truncate system.dict in place while
-# running fcitx5 instances still have it mapped. Existing directories are
-# left as they are.
+# running fcitx5 instances still have it mapped.
+#
+# An earlier archive install could leave directories owned by a non-root
+# user, who could then replace entries in them. When installing as root,
+# make Sweet IME's own directories root-owned, and in the default prefix also
+# give shared directories back to root without group or other write access.
+# A custom prefix may be a user's home, so its shared directories are left as
+# they are.
+#
+# A directory is changed only when its ancestors are root-owned and writable by
+# root alone, so no one else can swap the path between the check and the
+# change. find lists parents first, so each parent is secured before its
+# children are checked.
+own_dir() {
+    case "$1" in
+        sweet-ime|sweet-ime/*|fcitx5/themes/sweet-ime-*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+root_only() {
+    local owner mode
+    [ -d "$1" ] && [ ! -L "$1" ] || return 1
+    read -r owner mode < <(/usr/bin/stat -c '%u %a' -- "$1") || return 1
+    [ "$owner" -eq 0 ] && [ $((8#$mode & 8#022)) -eq 0 ]
+}
+trusted_dir_chain() {
+    local path="$1" parent
+    case "$path" in
+        /*) ;;
+        *) path="$(pwd -P)/$path" ;;
+    esac
+    parent=$(/usr/bin/dirname -- "$path")
+    if [ "$parent" != "$path" ]; then
+        trusted_dir_chain "$parent" || return 1
+    fi
+    root_only "$path"
+}
+secure_dir() {
+    local rel="$1" dst="$2"
+    [ "$(/usr/bin/id -u)" -eq 0 ] || return 0
+    if ! own_dir "$rel" && [ "$CUSTOM_PREFIX" -ne 0 ]; then
+        return 0
+    fi
+    if ! trusted_dir_chain "$(/usr/bin/dirname -- "$dst")"; then
+        echo "Skipping ownership changes for $dst: its parent path is not controlled by root." >&2
+        return 0
+    fi
+    [ -d "$dst" ] && [ ! -L "$dst" ] || return 0
+    if own_dir "$rel"; then
+        /usr/bin/chown -h root:root -- "$dst"
+        /usr/bin/chmod 755 -- "$dst"
+    else
+        if [ "$(/usr/bin/stat -c %u -- "$dst")" -ne 0 ]; then
+            /usr/bin/chown -h root:root -- "$dst"
+        fi
+        /usr/bin/chmod go-w -- "$dst"
+    fi
+}
+# The share directory itself is the parent of everything below.
+secure_dir "" "${PREFIX}/share"
 share_src="$SCRIPT_DIR/files/share"
 /usr/bin/find "$share_src" -mindepth 1 \( -type d -o -type f \) -printf '%P\0' |
     while IFS= read -r -d '' rel; do
         src="$share_src/$rel"
         dst="${PREFIX}/share/$rel"
         if [ -d "$src" ]; then
-            [ -d "$dst" ] || /usr/bin/install -d -m755 "$dst"
+            # A symlink in place of one of our directories is replaced, not
+            # followed as root, when root controls the whole parent path.
+            if own_dir "$rel" && [ -L "$dst" ] \
+                && trusted_dir_chain "$(/usr/bin/dirname -- "$dst")"; then
+                /usr/bin/rm -f -- "$dst"
+            fi
+            if [ -d "$dst" ] && [ ! -L "$dst" ]; then
+                secure_dir "$rel" "$dst"
+            elif [ ! -e "$dst" ]; then
+                /usr/bin/install -d -m755 "$dst"
+            fi
         elif [ -x "$src" ]; then
             /usr/bin/install -m755 "$src" "$dst"
         else

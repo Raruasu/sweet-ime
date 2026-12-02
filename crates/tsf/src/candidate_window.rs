@@ -324,6 +324,10 @@ struct State {
     placement: Option<Placement>,
     /// Last window rect applied via SetWindowPos (x, y, w, h in physical px).
     last_rect: Option<(i32, i32, i32, i32)>,
+    /// Where `show` last placed the list and the backdrop successfully, so a
+    /// failed placement is tried again at the same caret.
+    placed_rect: Option<(i32, i32, i32, i32)>,
+    backdrop_rect: Option<(i32, i32, i32, i32)>,
     shown_at: Instant,
     hidden_at: Option<Instant>,
     fading_out: Option<(Instant, f32)>,
@@ -453,6 +457,18 @@ impl State {
         self.is_resizing()
             || self.anim_start.elapsed().as_secs_f32() * 1000.0 < SLIDE_MS
             || (self.fade_enabled && self.shown_at.elapsed().as_secs_f32() * 1000.0 < FADE_MS)
+    }
+
+    /// Whether the visible window is not yet placed at its target size: the
+    /// resize ended between sampling and applying it, or Windows did not
+    /// apply the last placement.
+    fn pending_size(&self) -> bool {
+        let target_w = (self.size_to.0 * self.scale).round().max(1.0) as i32;
+        let target_h = (self.size_to.1 * self.scale).round().max(1.0) as i32;
+        self.visible
+            && self
+                .placed_rect
+                .is_none_or(|(_, _, w, h)| w != target_w || h != target_h)
     }
 }
 
@@ -689,10 +705,11 @@ pub(crate) fn create_backdrop(owner: Option<HWND>, dark: bool, blur: AcrylicBlur
     }
 }
 
-fn position_backdrop(hwnd: HWND, (x, y, w, h): (i32, i32, i32, i32)) {
+fn position_backdrop(hwnd: HWND, rect: (i32, i32, i32, i32)) {
+    let (x, y, w, h) = rect;
     if let Some(backdrop) = with_state(hwnd, |st| st.backdrop.as_ref().map(|b| b.hwnd)).flatten() {
-        unsafe {
-            if SetWindowPos(
+        let placed = unsafe {
+            SetWindowPos(
                 backdrop,
                 Some(hwnd),
                 x,
@@ -701,16 +718,22 @@ fn position_backdrop(hwnd: HWND, (x, y, w, h): (i32, i32, i32, i32)) {
                 h,
                 SWP_NOACTIVATE | SWP_SHOWWINDOW,
             )
-            .is_err()
-            {
+            .is_ok()
+        };
+        if !placed {
+            unsafe {
                 let _ = ShowWindow(backdrop, SW_HIDE);
             }
         }
+        with_state(hwnd, |st| st.backdrop_rect = placed.then_some(rect));
     }
 }
 
 fn destroy_backdrop(hwnd: HWND) {
-    drop(with_state(hwnd, |st| st.backdrop.take()));
+    drop(with_state(hwnd, |st| {
+        st.backdrop_rect = None;
+        st.backdrop.take()
+    }));
 }
 
 fn root_owner(owner: HWND) -> HWND {
@@ -841,6 +864,8 @@ impl CandidateWindow {
                 size_anim_start: Instant::now(),
                 placement: None,
                 last_rect: None,
+                placed_rect: None,
+                backdrop_rect: None,
                 shown_at: Instant::now(),
                 hidden_at: None,
                 fading_out: None,
@@ -1088,7 +1113,7 @@ impl CandidateWindow {
             );
             st.placement = Some(placement);
             let rect = placement.rect(w_px, h_px);
-            let moved = !was_visible || st.last_rect != Some(rect);
+            let moved = !was_visible || st.placed_rect != Some(rect);
             st.last_rect = Some(rect);
             (rect, moved, was_visible, fade, st.bitmap_popup, st.pal)
         });
@@ -1164,11 +1189,21 @@ impl CandidateWindow {
                     crate::rect_text(anchor),
                     windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(self.hwnd).as_bool()
                 );
+                let rect = (x, y, w, h);
+                with_state(self.hwnd, |st| {
+                    st.placed_rect = placed.is_ok().then_some(rect)
+                });
+                position_backdrop(self.hwnd, rect);
+            } else if with_state(self.hwnd, |st| {
+                st.backdrop.is_some() && st.backdrop_rect != Some((x, y, w, h))
+            })
+            .unwrap_or(false)
+            {
                 position_backdrop(self.hwnd, (x, y, w, h));
             }
             // The paint below draws a still window; frames are only needed
             // while something moves.
-            if with_state(self.hwnd, |st| st.animating()).unwrap_or(true) {
+            if with_state(self.hwnd, |st| st.animating() || st.pending_size()).unwrap_or(true) {
                 SetTimer(Some(self.hwnd), TIMER_ID, 8, None);
             }
             let _ = InvalidateRect(Some(self.hwnd), None, false);
@@ -1274,6 +1309,8 @@ fn finish_hide(hwnd: HWND) {
         st.input = None;
         st.fading_out = None;
         st.last_rect = None;
+        st.placed_rect = None;
+        st.backdrop_rect = None;
         st.hidden_at = Some(Instant::now());
         st.backdrop.as_ref().map(|b| b.hwnd)
     })
@@ -1925,7 +1962,8 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
                     let w_px = (cur_w * st.scale).round().max(1.0) as i32;
                     let h_px = (cur_h * st.scale).round().max(1.0) as i32;
                     let rect = placement.rect(w_px, h_px);
-                    if st.last_rect != Some(rect) {
+                    // Also place again when the last placement failed.
+                    if st.last_rect != Some(rect) || st.placed_rect != Some(rect) {
                         st.last_rect = Some(rect);
                         Some(rect)
                     } else {
@@ -1934,25 +1972,21 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
                 })
                 .flatten();
                 if let Some((x, y, w, h)) = resize_rect {
-                    let _ = SetWindowPos(
+                    let placed = SetWindowPos(
                         hwnd,
                         None,
                         x,
                         y,
                         w,
                         h,
-                        SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOREDRAW,
+                        SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOREDRAW | SWP_SHOWWINDOW,
                     );
+                    let rect = (x, y, w, h);
+                    with_state(hwnd, |st| st.placed_rect = placed.is_ok().then_some(rect));
                     position_backdrop(hwnd, (x, y, w, h));
                 }
                 let animating = with_state(hwnd, |st| {
-                    let target_w = (st.size_to.0 * st.scale).round().max(1.0) as i32;
-                    let target_h = (st.size_to.1 * st.scale).round().max(1.0) as i32;
-                    let pending_size = st.visible
-                        && st
-                            .last_rect
-                            .is_some_and(|(_, _, w, h)| w != target_w || h != target_h);
-                    (st.visible || st.fading_out.is_some()) && (st.animating() || pending_size)
+                    (st.visible || st.fading_out.is_some()) && (st.animating() || st.pending_size())
                 })
                 .unwrap_or(false);
                 if !animating {

@@ -2159,6 +2159,61 @@ fn private_mode_stops_reports_and_feedback() {
 }
 
 #[test]
+fn text_typed_in_private_mode_stays_private_after_it_is_turned_off() {
+    let Some(c) = converter() else { return };
+    let mut s = plain();
+    s.options.private_mode = true;
+    s.capture_feedback = true;
+    type_str(&mut s, &c, "kousya");
+    s.options.private_mode = false;
+    assert!(s.handle(&c, Key::Space));
+    assert!(s.handle(&c, Key::Space));
+    assert!(s.handle(&c, Key::Enter));
+    let text = s.take_commit();
+    assert!(s.conversion_feedback(&text).is_none());
+    assert!(s.reportable_commit().is_none());
+
+    // The next composition, typed after private mode ended, is not restricted.
+    type_str(&mut s, &c, "kyou");
+    assert!(s.handle(&c, Key::Space));
+    assert!(s.handle(&c, Key::Enter));
+    assert_eq!(s.take_commit(), "今日");
+    assert!(s.reportable_commit().is_some());
+}
+
+#[test]
+fn private_text_stays_private_through_undo_and_implicit_commits() {
+    let Some(c) = converter() else { return };
+    // Undoing a private commit restores a private reading.
+    let mut s = plain();
+    s.options.private_mode = true;
+    type_str(&mut s, &c, "kyou");
+    assert!(s.handle(&c, Key::Space));
+    assert!(s.handle(&c, Key::Enter));
+    assert_eq!(s.take_commit(), "今日");
+    assert!(s.handle(&c, Key::UndoCommit));
+    s.options.private_mode = false;
+    assert!(s.handle(&c, Key::Space));
+    assert!(s.handle(&c, Key::Enter));
+    assert_eq!(s.take_commit(), "今日");
+    assert!(s.reportable_commit().is_none());
+
+    // A key typed during a private conversion commits it and starts a new,
+    // private composition.
+    let mut s = plain();
+    s.options.private_mode = true;
+    type_str(&mut s, &c, "kyou");
+    assert!(s.handle(&c, Key::Space));
+    type_str(&mut s, &c, "kyou");
+    assert_eq!(s.take_commit(), "今日");
+    s.options.private_mode = false;
+    assert!(s.handle(&c, Key::Space));
+    assert!(s.handle(&c, Key::Enter));
+    assert_eq!(s.take_commit(), "今日");
+    assert!(s.reportable_commit().is_none());
+}
+
+#[test]
 fn direct_suggestion_pick_is_not_feedback() {
     let Some(c) = converter() else { return };
     let mut s = Session::new();
@@ -2347,7 +2402,8 @@ fn predictions_use_the_preceding_words_and_an_unfinished_tail() {
 #[test]
 fn predictions_do_not_split_a_suru_verb_into_new_words() {
     let Some(c) = converter() else { return };
-    // 作成 | した is a verb; した must not complete as 下地 or 死体.
+    // 作成 | した is a verb; した must not complete as 下地 or 死体. Stopping
+    // at the verb can leave no prediction at all.
     for (reading, verb) in [
         ("しりょうをさくせいした", "作成し"),
         ("あしたれんらくします", "連絡し"),
@@ -2358,7 +2414,20 @@ fn predictions_do_not_split_a_suru_verb_into_new_words() {
             predictions.iter().all(|p| p.contains(verb)),
             "{reading}: {predictions:?}"
         );
+        assert!(
+            !predictions
+                .iter()
+                .any(|p| p.contains("下地") || p.contains("死体")),
+            "{reading}: {predictions:?}"
+        );
     }
+    // Positive control: a word that is not する still completes, so the
+    // checks above are not passing only because predictions are broken.
+    let predictions = c.predict_sentence("おへんじあり", 5);
+    assert!(
+        predictions.iter().any(|p| p == "お返事ありがとう"),
+        "{predictions:?}"
+    );
 }
 
 #[test]

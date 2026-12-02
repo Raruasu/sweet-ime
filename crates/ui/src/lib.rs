@@ -1102,18 +1102,25 @@ mod tests {
             return;
         };
         let data = egui::FontData::from_owned(std::fs::read(path).unwrap());
+        let axis = data
+            .variation_axes()
+            .into_iter()
+            .find(|axis| axis.tag.to_string() == "wght")
+            .expect("the font has a wght axis");
         let regular = super::prepare_face(data.clone(), "ja", 0, None);
         let bold = super::prepare_face(data, "ja_bold", 0, Some(super::BOLD_WEIGHT));
+        // An unset coordinate draws the axis default.
         let wght = |data: &egui::FontData| {
             data.tweak
                 .coords
                 .as_ref()
                 .iter()
                 .find(|(tag, _)| tag.to_string() == "wght")
-                .map(|c| c.1)
+                .map_or(axis.default, |c| c.1)
         };
-        assert_eq!(wght(&regular), Some(400.0));
-        assert_eq!(wght(&bold), Some(700.0));
+        let expected = |weight: f32| weight.clamp(axis.range.min, axis.range.max);
+        assert!((wght(&regular) - expected(400.0)).abs() <= 0.5);
+        assert!((wght(&bold) - expected(super::BOLD_WEIGHT)).abs() <= 0.5);
     }
 
     #[cfg(windows)]

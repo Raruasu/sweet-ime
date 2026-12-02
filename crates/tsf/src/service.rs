@@ -449,9 +449,9 @@ impl TextService_Impl {
         };
         let mut options = sweet_engine::paths::load_options();
         options.private_mode = on;
-        if let Err(e) = sweet_engine::paths::save_options(&options) {
-            crate::debug_log!("private mode: save failed: {e}");
-        }
+        let saved = sweet_engine::paths::save_options(&options)
+            .inspect_err(|e| crate::debug_log!("private mode: save failed: {e}"))
+            .is_ok();
         // Force the flipped state in-process even if save_options failed (e.g.
         // inside an AppContainer where config.txt is read-only).
         let mut loaded = crate::load_options();
@@ -473,7 +473,11 @@ impl TextService_Impl {
         };
         self.update_preserved_keys();
         if let Some(b) = button {
-            b.set_private(on);
+            if on && !saved {
+                b.set_private_local_only();
+            } else {
+                b.set_private(on);
+            }
         }
         self.show_mode_indicator(self.is_open());
     }
