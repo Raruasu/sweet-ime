@@ -1979,7 +1979,7 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
                         y,
                         w,
                         h,
-                        SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOREDRAW,
+                        SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOREDRAW | SWP_SHOWWINDOW,
                     );
                     let rect = (x, y, w, h);
                     with_state(hwnd, |st| st.placed_rect = placed.is_ok().then_some(rect));

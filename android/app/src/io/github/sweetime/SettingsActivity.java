@@ -101,6 +101,7 @@ public final class SettingsActivity extends Activity {
         Updater.Release release;
         boolean checking;
         boolean updating;
+        boolean restoredInstall;
         String progress;
         String error;
         volatile int installingSession = -1;
@@ -112,7 +113,8 @@ public final class SettingsActivity extends Activity {
          * id are restored whenever they were saved, so a result that arrives
          * after the installer has dropped the session is still accepted. The
          * busy state is restored only for a committed session the installer
-         * still holds, so a retry cannot replace it while it is outstanding.
+         * still holds. The user can cancel a restored session if the system
+         * confirmation was lost.
          * A session that was never committed belongs to a process that died
          * while staging; nothing will report its result, so it is abandoned.
          */
@@ -146,6 +148,7 @@ public final class SettingsActivity extends Activity {
             installToken = savedToken;
             if (info != null) {
                 updating = true;
+                restoredInstall = true;
                 progress = "インストールの確認を待っています…";
             }
         }
@@ -167,6 +170,7 @@ public final class SettingsActivity extends Activity {
         }
 
         void clearInstallSession(Context ctx) {
+            restoredInstall = false;
             installingSession = -1;
             installToken = null;
             Prefs.keyboard(ctx).edit()
@@ -880,11 +884,14 @@ public final class SettingsActivity extends Activity {
             if (notes.length() > 800) notes = notes.substring(0, 800) + "…";
             updateNotes.setText(notes);
             updateNotes.setVisibility(notes.isEmpty() ? View.GONE : View.VISIBLE);
-            updateButton.setText(newer ? "ダウンロードして更新" : "アップデートを確認");
-            updateButton.setEnabled(!updateState.checking && !updateState.updating);
-            updateButton.setAlpha(updateState.checking || updateState.updating ? 0.5f : 1f);
+            updateButton.setText(updateState.restoredInstall ? "保留中の更新を取り消す"
+                    : newer ? "ダウンロードして更新" : "アップデートを確認");
+            boolean canAct = !updateState.checking && (!updateState.updating || updateState.restoredInstall);
+            updateButton.setEnabled(canAct);
+            updateButton.setAlpha(canAct ? 1f : 0.5f);
             updateButton.setOnClickListener(v -> {
-                if (newer()) startUpdate();
+                if (updateState.restoredInstall) cancelRestoredInstall();
+                else if (newer()) startUpdate();
                 else checkUpdate(false);
             });
             updateSkip.setVisibility(newer && !updateState.updating && !rel.version.equals(Updater.skipped(this))
@@ -895,6 +902,21 @@ public final class SettingsActivity extends Activity {
             homeBanner.setVisibility(offer ? View.VISIBLE : View.GONE);
             if (offer) homeBannerText.setText("Sweet IME " + rel.version + " が出ています");
         }
+    }
+
+    private void cancelRestoredInstall() {
+        android.content.pm.PackageInstaller installer = getPackageManager().getPackageInstaller();
+        int id = updateState.installingSession;
+        try {
+            if (installer.getSessionInfo(id) != null) installer.abandonSession(id);
+        } catch (RuntimeException e) {
+            Toast.makeText(this, "保留中の更新を取り消せませんでした", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        updateState.updating = false;
+        updateState.clearInstallSession(this);
+        updateState.error = null;
+        updateUpdate();
     }
 
     /** Asks GitHub for the latest release; `quiet` keeps failures to itself. */

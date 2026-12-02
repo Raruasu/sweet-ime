@@ -121,6 +121,7 @@ struct ModelInventory {
     sweet_small: ModelSlot,
     sweet_small_v1: ModelSlot,
     custom_active: Option<u64>,
+    legacy_active: bool,
 }
 
 impl ModelInventory {
@@ -130,6 +131,7 @@ impl ModelInventory {
         sweet_small: ModelSlot::NotInstalled,
         sweet_small_v1: ModelSlot::NotInstalled,
         custom_active: None,
+        legacy_active: false,
     };
 
     fn slot(&self, kind: ModelKind) -> ModelSlot {
@@ -155,6 +157,7 @@ impl ModelInventory {
             .into_iter()
             .any(|kind| matches!(self.slot(kind), ModelSlot::Active(_)))
             || self.custom_active.is_some()
+            || self.legacy_active
     }
 }
 
@@ -180,6 +183,9 @@ const ACTIVE_MARKER: &str = "zenz-active.txt";
 enum ActiveModel {
     Builtin(ModelKind),
     Custom,
+    /// sweet-zenz under the legacy label whose version is not known yet
+    /// (see `migrate_legacy_sweet`).
+    LegacySweet,
 }
 
 fn file_fingerprint(path: &Path) -> Option<(u64, String)> {
@@ -212,6 +218,8 @@ fn read_marker(data_dir: &Path, active_fp: &(u64, String)) -> Option<ActiveModel
     let label = parts.next()?;
     let kind = if label == "custom" {
         ActiveModel::Custom
+    } else if label == LEGACY_SWEET_LABEL {
+        ActiveModel::LegacySweet
     } else {
         ActiveModel::Builtin(
             ModelKind::ALL
@@ -231,6 +239,7 @@ fn format_marker(model: ActiveModel, fp: &(u64, String)) -> String {
     let label = match model {
         ActiveModel::Builtin(kind) => kind.marker_label(),
         ActiveModel::Custom => "custom",
+        ActiveModel::LegacySweet => LEGACY_SWEET_LABEL,
     };
     format!("{label} {} {}", fp.0, fp.1)
 }
@@ -242,7 +251,21 @@ fn write_marker_raw(data_dir: &Path, content: Option<&str>) -> std::io::Result<(
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
             _ => Ok(()),
         },
-        Some(text) => std::fs::write(&path, text),
+        // Write a new file and rename it, so an interrupted write never
+        // leaves a truncated marker.
+        Some(text) => {
+            use std::io::Write;
+
+            let temp = path.with_extension(format!("{}.tmp", std::process::id()));
+            let mut file = std::fs::File::create(&temp)?;
+            let written = file.write_all(text.as_bytes());
+            drop(file);
+            let result = written.and_then(|()| std::fs::rename(&temp, &path));
+            if result.is_err() {
+                let _ = std::fs::remove_file(&temp);
+            }
+            result
+        }
     }
 }
 
@@ -339,6 +362,7 @@ fn inspect_models(data_dir: &Path) -> ModelInventory {
     match active_model(data_dir) {
         Some((ActiveModel::Builtin(kind), sz)) => *inv.slot_mut(kind) = ModelSlot::Active(sz),
         Some((ActiveModel::Custom, sz)) => inv.custom_active = Some(sz),
+        Some((ActiveModel::LegacySweet, _)) => inv.legacy_active = true,
         None => {}
     }
     for kind in ModelKind::ALL {
@@ -380,6 +404,15 @@ fn move_active_aside(
         ActiveModel::Builtin(old) if Some(old) != keep => {
             let archive = data_dir.join(old.stored_filename());
             safe_remove(&archive).map_err(fail)?;
+            std::fs::rename(&active, &archive).map_err(fail)?;
+            Ok(Some((archive, false)))
+        }
+        // Keep the legacy name, so a later run can still tell its version.
+        ActiveModel::LegacySweet => {
+            let archive = data_dir.join(LEGACY_SWEET_FILE);
+            if archive.exists() {
+                return Err("旧モデルの退避先が使用中です。設定を開き直してください。".into());
+            }
             std::fs::rename(&active, &archive).map_err(fail)?;
             Ok(Some((archive, false)))
         }
@@ -1060,6 +1093,15 @@ impl App {
         let mut action: Option<ModelAction> = None;
 
         card_group(ui, |ui| {
+            if inv.legacy_active {
+                setting_row(
+                    ui,
+                    "旧 sweet-zenz モデルを使用中",
+                    "バージョンを確認できませんでした。設定を開き直すと再確認します。",
+                    |_| {},
+                );
+                setting_divider(ui);
+            }
             let shown = ModelKind::ALL
                 .into_iter()
                 .filter(|&kind| !kind.legacy() || inv.slot(kind) != ModelSlot::NotInstalled);
@@ -1512,6 +1554,27 @@ mod tests {
         write(&dir3.join(LEGACY_SWEET_FILE), 1);
         migrate_legacy_sweet(&dir3, |_| None);
         assert!(dir3.join(LEGACY_SWEET_FILE).exists());
+        let _ = std::fs::remove_file(dir3.join(LEGACY_SWEET_FILE));
+
+        // An active one keeps its legacy label, is not taken for small, and
+        // goes back to the legacy name when another model is activated.
+        write(&dir3.join("zenz.swz"), 1);
+        write(&dir3.join(ModelKind::Small.stored_filename()), 3);
+        let fp = file_fingerprint(&dir3.join("zenz.swz")).unwrap();
+        write_marker_raw(
+            &dir3,
+            Some(&format!("{LEGACY_SWEET_LABEL} {} {}", fp.0, fp.1)),
+        )
+        .unwrap();
+        migrate_legacy_sweet(&dir3, |_| None);
+        let inv = inspect_models(&dir3);
+        assert!(inv.legacy_active);
+        assert!(inv.has_active());
+        assert_eq!(inv.sweet_small, ModelSlot::NotInstalled);
+        assert_eq!(inv.small, ModelSlot::Downloaded(380_000_000));
+        activate_model(&dir3, ModelKind::Small).unwrap();
+        assert_eq!(std::fs::read(dir3.join(LEGACY_SWEET_FILE)).unwrap()[0], 1);
+        assert_eq!(std::fs::read(dir3.join("zenz.swz")).unwrap()[0], 3);
 
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&dir2);

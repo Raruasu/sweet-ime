@@ -196,7 +196,7 @@ fi
 # A custom prefix may be a user's home, so its shared directories are left as
 # they are.
 #
-# A directory is changed only when its parent is root-owned and writable by
+# A directory is changed only when its ancestors are root-owned and writable by
 # root alone, so no one else can swap the path between the check and the
 # change. find lists parents first, so each parent is secured before its
 # children are checked.
@@ -208,8 +208,21 @@ own_dir() {
 }
 root_only() {
     local owner mode
+    [ -d "$1" ] && [ ! -L "$1" ] || return 1
     read -r owner mode < <(/usr/bin/stat -c '%u %a' -- "$1") || return 1
     [ "$owner" -eq 0 ] && [ $((8#$mode & 8#022)) -eq 0 ]
+}
+trusted_dir_chain() {
+    local path="$1" parent
+    case "$path" in
+        /*) ;;
+        *) path="$(pwd -P)/$path" ;;
+    esac
+    parent=$(/usr/bin/dirname -- "$path")
+    if [ "$parent" != "$path" ]; then
+        trusted_dir_chain "$parent" || return 1
+    fi
+    root_only "$path"
 }
 secure_dir() {
     local rel="$1" dst="$2"
@@ -217,8 +230,8 @@ secure_dir() {
     if ! own_dir "$rel" && [ "$CUSTOM_PREFIX" -ne 0 ]; then
         return 0
     fi
-    if ! root_only "$(/usr/bin/dirname -- "$dst")"; then
-        echo "Skipping $dst: its parent directory is writable by another user." >&2
+    if ! trusted_dir_chain "$(/usr/bin/dirname -- "$dst")"; then
+        echo "Skipping ownership changes for $dst: its parent path is not controlled by root." >&2
         return 0
     fi
     [ -d "$dst" ] && [ ! -L "$dst" ] || return 0
@@ -241,9 +254,9 @@ share_src="$SCRIPT_DIR/files/share"
         dst="${PREFIX}/share/$rel"
         if [ -d "$src" ]; then
             # A symlink in place of one of our directories is replaced, not
-            # followed as root, when no one else can write to its parent.
+            # followed as root, when root controls the whole parent path.
             if own_dir "$rel" && [ -L "$dst" ] \
-                && root_only "$(/usr/bin/dirname -- "$dst")"; then
+                && trusted_dir_chain "$(/usr/bin/dirname -- "$dst")"; then
                 /usr/bin/rm -f -- "$dst"
             fi
             if [ -d "$dst" ] && [ ! -L "$dst" ]; then
