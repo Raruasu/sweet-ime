@@ -371,10 +371,11 @@ static void OnLiveReady(void *user) {
 - (void)openSettingsPage:(NSString *)page {
     NSURL *url = [[NSBundle mainBundle] URLForResource:@"Sweet IME Settings" withExtension:@"app"];
     if (!url) return;
-    NSWorkspaceOpenConfiguration *configuration = [NSWorkspaceOpenConfiguration configuration];
-    if (page) configuration.arguments = @[@"--page", page];
+    // A running Settings app is only activated and keeps its arguments, so
+    // it reads the page request from a file when it gets focus.
+    if (page) sweet_macos_request_settings_page(page.UTF8String);
     [[NSWorkspace sharedWorkspace] openApplicationAtURL:url
-                                        configuration:configuration
+                                        configuration:[NSWorkspaceOpenConfiguration configuration]
                                     completionHandler:nil];
 }
 

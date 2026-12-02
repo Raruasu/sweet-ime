@@ -479,6 +479,21 @@ public final class SweetIme extends InputMethodService implements KeyboardView.L
         return super.onEvaluateInputViewShown() || hardwareCandidates;
     }
 
+    @Override
+    public boolean onEvaluateFullscreenMode() {
+        // The candidate row for a hardware keyboard must not open the
+        // landscape extract editor.
+        return !hardwareCandidates && super.onEvaluateFullscreenMode();
+    }
+
+    @Override
+    public void onWindowHidden() {
+        super.onWindowHidden();
+        // The candidate-only window stays across a change of editor and ends
+        // only when the window closes.
+        hardwareCandidates = false;
+    }
+
     private void refreshTheme() {
         Theme t = Theme.of(this);
         theme = t;
@@ -617,6 +632,9 @@ public final class SweetIme extends InputMethodService implements KeyboardView.L
         if (hardwareCandidates) {
             populateCandidateRow(hwCandidateRow, hwCandidateScroll, candidateItems, selectedCandidate,
                     false, true, -1);
+            // A new editor starts with no candidates: close the row without
+            // showing the soft keys.
+            if (candidateItems.length == 0) requestHideSelf(0);
             return;
         }
         cloudEnabled = Prefs.flag(this, Prefs.SIMEJI_CLOUD, false);
@@ -653,9 +671,9 @@ public final class SweetIme extends InputMethodService implements KeyboardView.L
     @Override
     public void onFinishInputView(boolean finishingInput) {
         if (hardwareCandidates) {
-            hardwareCandidates = false;
             // The candidate row can close independently of the editor and
-            // its composition. onFinishInput handles a change of editor.
+            // its composition. onFinishInput handles a change of editor, and
+            // onWindowHidden ends the candidate-only mode.
             return;
         }
         hidingInput = true;

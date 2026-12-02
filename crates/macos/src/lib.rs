@@ -438,6 +438,21 @@ pub extern "C" fn sweet_macos_set_private_mode(context: &mut Context, on: bool) 
     guard(false, || context.set_private_mode(on))
 }
 
+/// Leaves a page request for the settings app, which macOS reuses when it is
+/// already running and so does not see new arguments.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sweet_macos_request_settings_page(page: *const c_char) -> bool {
+    if page.is_null() {
+        return false;
+    }
+    guard(false, || {
+        let Ok(page) = (unsafe { CStr::from_ptr(page) }).to_str() else {
+            return false;
+        };
+        paths::request_settings_page(page).is_ok()
+    })
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn sweet_macos_select(context: &mut Context, row: usize) -> bool {
     guard(false, || context.select(row))

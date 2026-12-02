@@ -15,6 +15,7 @@ bool sweet_macos_enabled(const SweetContext *context);
 void sweet_macos_set_enabled(SweetContext *context, bool enabled);
 bool sweet_macos_private_mode(SweetContext *context);
 bool sweet_macos_set_private_mode(SweetContext *context, bool on);
+bool sweet_macos_request_settings_page(const char *page);
 bool sweet_macos_select(SweetContext *context, size_t row);
 void sweet_macos_finish(SweetContext *context, bool commit);
 const char *sweet_macos_snapshot(SweetContext *context);

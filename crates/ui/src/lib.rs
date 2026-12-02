@@ -724,22 +724,30 @@ pub fn title_with_chips<R>(
 ) -> R {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = S;
-        let galley = egui::WidgetText::from(title).into_galley(
-            ui,
-            Some(egui::TextWrapMode::Extend),
-            f32::INFINITY,
-            egui::TextStyle::Body,
-        );
-        let ink = ink_rect(&galley);
-        let line = ChipLine {
-            height: galley.size().y,
-            ink_center: if ink.is_positive() {
-                ink.center().y
-            } else {
-                galley.size().y * 0.5
+        // Lay the title out as a label would, wrapping within the column.
+        let (pos, galley, _) = egui::Label::new(title).selectable(false).layout_in_ui(ui);
+        // Chips follow the title's last row, so center them on it.
+        let line = match galley.rows.last() {
+            Some(row) => {
+                let rect = row.rect();
+                let ink = row.visuals.mesh_bounds.translate(row.pos.to_vec2());
+                ChipLine {
+                    height: rect.height(),
+                    ink_center: if ink.is_positive() {
+                        ink.center().y - rect.top()
+                    } else {
+                        rect.height() * 0.5
+                    },
+                }
+            }
+            None => ChipLine {
+                height: galley.size().y,
+                ink_center: galley.size().y * 0.5,
             },
         };
-        ui.add(egui::Label::new(galley));
+        let color = ui.visuals().text_color();
+        ui.painter()
+            .add(egui::epaint::TextShape::new(pos, galley, color));
         chips(&mut ChipRow { ui, line })
     })
     .inner

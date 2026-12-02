@@ -532,6 +532,21 @@ mod tests {
     }
 
     #[test]
+    fn private_mode_keeps_a_settings_file_it_cannot_read() {
+        use_test_dirs();
+        let config = paths::config_file().unwrap();
+        std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+        let unreadable = b"neural = off\n\xff\n";
+        std::fs::write(&config, unreadable).unwrap();
+        let mut c = SweetContext::bare();
+        // Not saved, but this context still uses private mode.
+        assert!(!c.set_private_mode(true));
+        assert!(c.session.options.private_mode);
+        assert_eq!(std::fs::read(&config).unwrap(), unreadable);
+        std::fs::remove_file(&config).unwrap();
+    }
+
+    #[test]
     fn keysyms_go_through_the_keymap() {
         let c = SweetContext::bare();
         // Zenkaku_Hankaku toggles, Henkan turns on (built-in layout).

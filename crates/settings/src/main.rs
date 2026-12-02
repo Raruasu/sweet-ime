@@ -399,6 +399,12 @@ impl eframe::App for App {
         let focused = ui.input(|i| i.viewport().focused).unwrap_or(false);
         if focused && !self.focused {
             self.opts = paths::load_options();
+            // macOS activates a running Settings app without new arguments,
+            // so the input menu leaves its page request in a file.
+            #[cfg(target_os = "macos")]
+            if let Some(page) = requested_page() {
+                self.select_page(Page::from_arg(Some(&page)));
+            }
         }
         self.focused = focused;
         #[cfg(windows)]
