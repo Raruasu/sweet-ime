@@ -117,6 +117,8 @@ type ButtonHandler = Box<dyn Fn(ButtonEvent)>;
 pub struct ModeButton {
     open: Cell<bool>,
     private: Cell<bool>,
+    /// Private mode applies only to this process because saving it failed.
+    private_local: Cell<bool>,
     detached: Cell<bool>,
     next_cookie: Cell<u32>,
     sinks: RefCell<Vec<(u32, ITfLangBarItemSink)>>,
@@ -128,6 +130,7 @@ impl ModeButton {
         Self {
             open: Cell::new(open),
             private: Cell::new(private),
+            private_local: Cell::new(false),
             detached: Cell::new(false),
             next_cookie: Cell::new(SINK_COOKIE),
             sinks: RefCell::new(Vec::new()),
@@ -145,10 +148,20 @@ impl ModeButton {
 
     /// Updates the private-mode marker and notifies the language bar.
     pub fn set_private(&self, private: bool) {
+        self.private_local.set(false);
         if self.private.replace(private) == private {
             return;
         }
         self.notify();
+    }
+
+    /// Shows that private mode is on only in this application because the
+    /// setting could not be saved.
+    pub fn set_private_local_only(&self) {
+        self.private_local.set(true);
+        if !self.private.replace(true) {
+            self.notify();
+        }
     }
 
     fn notify(&self) {
@@ -229,7 +242,11 @@ impl ITfLangBarItem_Impl for ModeButton_Impl {
         }
         .to_string();
         if self.private.get() {
-            text.push_str("・プライベートモード");
+            text.push_str(if self.private_local.get() {
+                "・プライベートモード（設定を保存できず、このアプリだけで有効）"
+            } else {
+                "・プライベートモード"
+            });
         }
         text.push_str("・左クリックで切替・右クリックでメニュー");
         Ok(BSTR::from(text))

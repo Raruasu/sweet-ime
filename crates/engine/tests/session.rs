@@ -2159,6 +2159,29 @@ fn private_mode_stops_reports_and_feedback() {
 }
 
 #[test]
+fn text_typed_in_private_mode_stays_private_after_it_is_turned_off() {
+    let Some(c) = converter() else { return };
+    let mut s = plain();
+    s.options.private_mode = true;
+    s.capture_feedback = true;
+    type_str(&mut s, &c, "kousya");
+    s.options.private_mode = false;
+    assert!(s.handle(&c, Key::Space));
+    assert!(s.handle(&c, Key::Space));
+    assert!(s.handle(&c, Key::Enter));
+    let text = s.take_commit();
+    assert!(s.conversion_feedback(&text).is_none());
+    assert!(s.reportable_commit().is_none());
+
+    // The next composition, typed after private mode ended, is not restricted.
+    type_str(&mut s, &c, "kyou");
+    assert!(s.handle(&c, Key::Space));
+    assert!(s.handle(&c, Key::Enter));
+    assert_eq!(s.take_commit(), "今日");
+    assert!(s.reportable_commit().is_some());
+}
+
+#[test]
 fn direct_suggestion_pick_is_not_feedback() {
     let Some(c) = converter() else { return };
     let mut s = Session::new();
