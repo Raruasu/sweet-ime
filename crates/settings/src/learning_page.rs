@@ -177,9 +177,14 @@ impl App {
             }
             let mut forget = None;
             let row_h = 30.0;
+            // Inside the page's scroll area the list only gets the room left
+            // in view, down to egui's 64 points: keep it at its full height
+            // and let the page scroll instead.
+            let list_h = (rows.len() as f32 * (row_h + ui.spacing().item_spacing.y)).min(320.0);
             egui::ScrollArea::vertical()
                 .id_salt("learned_words")
                 .max_height(320.0)
+                .min_scrolled_height(list_h)
                 .auto_shrink([false, true])
                 .show_rows(ui, row_h, rows.len(), |ui, range| {
                     for &i in &rows[range] {
