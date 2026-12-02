@@ -156,8 +156,8 @@ jobs:
           sparse-checkout: src/data/dictionary_oss
           persist-credentials: false
 
-      - name: Add the 32-bit Rust target
-        run: rustup target add i686-pc-windows-msvc
+      - name: Set up Rust
+        run: rustup toolchain install stable --profile minimal --target i686-pc-windows-msvc
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
@@ -248,6 +248,9 @@ jobs:
           sparse-checkout: src/data/dictionary_oss
           persist-credentials: false
 
+      - name: Set up Rust
+        run: rustup toolchain install stable --profile minimal
+
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           # Only main saves: tag and PR runs restore its caches instead of
@@ -292,8 +295,8 @@ jobs:
           sparse-checkout: src/data/dictionary_oss
           persist-credentials: false
 
-      - name: Add the Android Rust targets
-        run: rustup target add aarch64-linux-android x86_64-linux-android
+      - name: Set up Rust
+        run: rustup toolchain install stable --profile minimal --target aarch64-linux-android --target x86_64-linux-android
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
