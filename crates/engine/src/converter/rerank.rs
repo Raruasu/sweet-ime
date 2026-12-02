@@ -384,6 +384,12 @@ impl Converter {
                     Some((scored, conversion)) if scored == surface => conversion,
                     _ => self.spell(text, &surface),
                 };
+                if conversion
+                    .as_ref()
+                    .is_some_and(|c| self.adds_lone_given_name(c, best))
+                {
+                    return res;
+                }
                 let segments = conversion.map_or_else(
                     || {
                         vec![super::Segment {
@@ -412,6 +418,28 @@ impl Converter {
             }
         }
         res
+    }
+
+    /// Whether `c` uses a given name that neither follows a family name nor
+    /// appears in `best`. Given names have many readings, so a model
+    /// generation can read an ordinary word as one (正典 for ただのり).
+    fn adds_lone_given_name(&self, c: &Conversion, best: &Conversion) -> bool {
+        let Some((family, given)) = self.full_name_pos else {
+            return false;
+        };
+        let words: Vec<&Word> = c.segments.iter().flat_map(|s| &s.words).collect();
+        words.iter().enumerate().any(|(i, w)| {
+            w.lid == given
+                && w.rid == given
+                && !i
+                    .checked_sub(1)
+                    .is_some_and(|prev| words[prev].rid == family)
+                && !best
+                    .segments
+                    .iter()
+                    .flat_map(|s| &s.words)
+                    .any(|b| b.surface == w.surface)
+        })
     }
 
     fn rerank_index(
@@ -798,6 +826,25 @@ mod tests {
         assert_eq!(res1.as_deref(), Some("安曇野"));
         assert_eq!(res2.as_deref(), Some("安曇野"));
         assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_given_name_is_lone_unless_it_follows_a_family_name_or_is_kept() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/system.dict");
+        let Ok(dict) = crate::Dictionary::open(path) else {
+            return;
+        };
+        let conv = Converter::new(dict);
+        let spell = |reading, surface| conv.spell(reading, surface).unwrap();
+        let best = spell("ただのりはだめ", "タダ乗りはだめ");
+        let generated = spell("ただのりはだめ", "正典はだめ");
+        assert!(conv.adds_lone_given_name(&generated, &best));
+        // The lattice already chose the name.
+        assert!(!conv.adds_lone_given_name(&generated, &generated));
+        // A family name comes first.
+        let full = spell("すずきたかのり", "鈴木孝典");
+        let other = spell("すずきたかのり", "鈴木貴教");
+        assert!(!conv.adds_lone_given_name(&full, &other));
     }
 }
 

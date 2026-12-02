@@ -526,6 +526,11 @@ pub struct ZenzReranker {
     /// best lattice candidate before it replaces it. Near-ties keep the
     /// lattice order, which carries the dictionary's own preferences.
     pub override_margin: f32,
+    /// Extra margin for a reranked candidate that only writes kana of the
+    /// lattice best in the other script (やばい for ヤバい). The model leans to
+    /// general orthography; the dictionary and the user's history carry the
+    /// spelling the user prefers.
+    pub script_margin: f32,
     /// The least the model must prefer its own conversion when dictionary
     /// words spell it, on top of the lattice cost difference.
     pub generate_spelled_margin: f32,
@@ -553,6 +558,7 @@ impl ZenzReranker {
             n_very_long: 20,
             mix,
             override_margin: 0.35,
+            script_margin: 1.0,
             generate_min_chars: 10,
             generate_margin,
             generate_margin_long,
@@ -591,6 +597,41 @@ fn repeated_homophone_in<'a>(
     } else {
         None
     }
+}
+
+/// Whether `other` differs from `lattice` only by writing some kana in the
+/// other script (ヤバい and やばい, ホント and ほんと).
+fn respells(lattice: &str, other: &str) -> bool {
+    let hiragana = |c: char| match c {
+        'ァ'..='ヶ' => char::from_u32(u32::from(c) - 0x60).unwrap_or(c),
+        c => c,
+    };
+    lattice != other
+        && lattice.chars().count() == other.chars().count()
+        && lattice
+            .chars()
+            .map(hiragana)
+            .eq(other.chars().map(hiragana))
+}
+
+/// Readings shorter than this, in characters, rarely hold more than one
+/// ambiguous span.
+const SHORT_READING_CHARS: usize = 16;
+
+/// Whether `generated` writes kanji where it departs from `best`.
+fn changes_kanji(best: &str, generated: &str) -> bool {
+    let a: Vec<char> = best.chars().collect();
+    let b: Vec<char> = generated.chars().collect();
+    let prefix = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let suffix = a[prefix..]
+        .iter()
+        .rev()
+        .zip(b[prefix..].iter().rev())
+        .take_while(|(x, y)| x == y)
+        .count();
+    b[prefix..b.len() - suffix]
+        .iter()
+        .any(|&c| matches!(c, '一'..='鿿' | '々'))
 }
 
 fn is_protected_word(w: &sweet_engine::Word) -> bool {
@@ -709,11 +750,14 @@ impl sweet_engine::Reranker for ZenzReranker {
         let best = (0..eligible.len()).max_by(|&a, &b| rank(a).total_cmp(&rank(b)))?;
         // When continuing mid-sentence, the lattice cannot see `left_context`,
         // so let zenz break ties without requiring an extra override margin.
-        let effective_override = if mid_sentence {
+        let mut effective_override = if mid_sentence {
             0.0
         } else {
             self.override_margin
         };
+        if best != 0 && respells(&surfaces[0], &surfaces[best]) {
+            effective_override += self.script_margin;
+        }
         if best != 0 && rank(best) < rank(0) + effective_override {
             return Some(eligible[0]);
         }
@@ -836,6 +880,15 @@ impl sweet_engine::Reranker for ZenzReranker {
                 };
                 (mix * (cost - best.cost) as f32 / 500.0).max(self.generate_spelled_margin)
             }
+            // A short reading has few ambiguous spans, and the dictionary
+            // knows the readings of the kanji a correct conversion uses. Kanji
+            // that no dictionary words spell, where the generation departs from
+            // the best candidate, were read wrongly (忍娘 for おしむすめ).
+            None if reading_chars < SHORT_READING_CHARS
+                && changes_kanji(&best_surface, &generated) =>
+            {
+                return None;
+            }
             None => generate_margin,
         };
         if *generated_score > *best_score + margin {
@@ -848,8 +901,32 @@ impl sweet_engine::Reranker for ZenzReranker {
 
 #[cfg(test)]
 mod tests {
-    use super::{Zenz, ZenzReranker};
+    use super::{Zenz, ZenzReranker, changes_kanji, respells};
     use sweet_engine::{Converter, Dictionary, Reranker};
+
+    #[test]
+    fn changed_kanji_are_found_only_where_the_generation_departs() {
+        assert!(changes_kanji("ポルティチの唖娘", "ポルティチの忍娘"));
+        assert!(changes_kanji("今日給料日！", "供給良備！"));
+        // Kanji shared with the best candidate are not a change.
+        assert!(!changes_kanji(
+            "ワイファイに繋がらない",
+            "Wi-Fiにつながらない"
+        ));
+        assert!(!changes_kanji("%に換算すると", "％に換算すると"));
+    }
+
+    #[test]
+    fn respelling_kana_in_the_other_script_is_not_another_word() {
+        assert!(respells("それはヤバい", "それはやばい"));
+        assert!(respells("ほんとだね", "ホントだね"));
+        // Another word, another kanji, or kana for kanji is a real choice.
+        assert!(!respells("それはヤバい", "それはヤバい"));
+        assert!(!respells("透過", "投下"));
+        assert!(!respells("バカだね", "馬鹿だね"));
+        assert!(!respells("バレた", "晴れた"));
+        assert!(!respells("ないしは", "ない子は"));
+    }
 
     #[test]
     fn prefix_kv_cache_matches_uncached_scores() {

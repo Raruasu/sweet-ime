@@ -58,6 +58,12 @@ fn main() -> Result<()> {
         {
             r.override_margin = m;
         }
+        if let Some(m) = std::env::var("SWEET_SCRIPT_MARGIN")
+            .ok()
+            .and_then(|v| v.parse().ok())
+        {
+            r.script_margin = m;
+        }
         if let Some(n) = std::env::var("SWEET_GEN_MIN")
             .ok()
             .and_then(|v| v.parse().ok())
