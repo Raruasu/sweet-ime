@@ -453,6 +453,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn mode_indicator_can_be_hidden() {
+        unsafe {
+            let p = Box::into_raw(Box::new(SweetContext::bare()));
+            assert!(sweet_mode_indicator(p));
+            (*p).session.options.mode_indicator = false;
+            assert!(!sweet_mode_indicator(p));
+            sweet_context_free(p);
+        }
+    }
+
+    #[test]
     fn keysyms_go_through_the_keymap() {
         let c = SweetContext::bare();
         // Zenkaku_Hankaku toggles, Henkan turns on (built-in layout).

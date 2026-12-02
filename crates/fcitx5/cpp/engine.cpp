@@ -191,7 +191,14 @@ public:
 
     std::string subModeLabelImpl(const fcitx::InputMethodEntry &, fcitx::InputContext &ic) override {
         auto *ctx = state(&ic)->ctx();
-        return ctx && sweet_is_open(ctx) ? "あ" : "A";
+        if (!ctx) return "";
+        if (!sweet_mode_indicator(ctx)) {
+            // fcitx5 falls back to the input method label when this is empty.
+            // A zero-width space hides only the dynamic mode label and keeps
+            // the label in the input method picker unchanged.
+            return "\xE2\x80\x8B";
+        }
+        return sweet_is_open(ctx) ? "あ" : "A";
     }
 
     const fcitx::Configuration *getConfig() const override { return &config_; }
