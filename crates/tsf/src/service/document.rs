@@ -271,12 +271,9 @@ fn update_document_inner(
             }
             return Ok(());
         }
-        let new_composition = st.composition.is_none();
         let comp = ensure_composition(this, st, ec, ctx)?;
         let range = comp.GetRange()?;
-        if new_composition
-            && let Some(c) = read_left_context(ec, &range)
-        {
+        if let Some(c) = read_left_context(ec, &range) {
             st.session.set_left_context(&c);
         }
         let text: Vec<u16> = pre.text.encode_utf16().collect();
