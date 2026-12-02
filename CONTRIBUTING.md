@@ -1,56 +1,102 @@
-# Contributing to Sweet IME
+# Sweet IME への貢献
 
-[日本語](CONTRIBUTING.ja.md)
+バグ報告、変換例の提供、ドキュメントの改善、コードの変更を歓迎します。
 
-Bug reports, conversion examples, documentation improvements, and code changes are welcome.
+このプロジェクトに参加するすべての人は、[行動規範](CODE_OF_CONDUCT.md)に従ってください。
 
-Everyone who takes part in this project is expected to follow the [Code of Conduct](CODE_OF_CONDUCT.md).
+## Issue を作る
 
-## Open an issue
+[Issue 一覧](https://github.com/frost-1256/sweet-ime/issues)で同じ報告がないか確認し、[内容に合うテンプレート](https://github.com/frost-1256/sweet-ime/issues/new/choose)を選んでください。
 
-Check the [issue list](https://github.com/frost-1256/sweet-ime/issues) for similar reports, then pick the [template that matches your report](https://github.com/frost-1256/sweet-ime/issues/new/choose).
+- **動作の不具合** は、Sweet IME と OS のバージョン、入力先アプリ、再現手順、実際の動作と期待する動作を書いてください。
+- **変換結果や候補順の問題** は、入力した読み、実際の候補、期待する候補を書いてください。直前の文脈や AI 変換の有無が影響する場合は、それも添えてください。
+- **機能の提案** は、困っている場面と、どう使えると助かるかを書いてください。
 
-- **Bugs** should include your Sweet IME version, OS version, the app you were typing in, steps to reproduce, and what happened compared with what you expected.
-- **Conversion errors or candidate ranking** reports should include the reading, the candidate you got, and the candidate you expected. Include the preceding text or your AI conversion setting if it affects the result.
-- **Feature requests** should describe what you are trying to do and what would make it easier.
+Issue を作るときは、次のルールを守ってください。
 
-Follow these rules when you open an issue:
+- 1 つの Issue には 1 つの問題だけを書いてください。別の問題を既存の Issue のコメントに追記せず、新しい Issue を作ってください。
+- Issue は必ずテンプレートから作成してください。テンプレートに合わない Issue は閉じることがあります。
+- 設定アプリの「GitHub に送る」は、変換結果の報告だけに使ってください。表示や操作の不具合は「バグ報告」、改善の提案は「機能要望」のテンプレートから送ってください。
 
-- Report one problem per issue. Do not add a different problem as a comment on an existing issue; open a new issue instead.
-- Always start from a template. Issues that do not fit a template may be closed.
-- Use **GitHub に送る** in the settings app only for conversion results. Report display or behavior problems with the bug report template and suggestions with the feature request template.
+再現例、ログ、スクリーンショットに個人情報や入力履歴が含まれる場合は、公開できる内容に置き換えてください。
 
-Replace personal details and private input history in examples, logs, and screenshots with information you can share publicly.
+## コードを変更する
 
-## Make a change
+開発中の変更は `develop` に集めます。PR の対象は通常 `main` です。メンテナーから先に `develop` へ入れるよう依頼された場合は、そちらを対象にしてください。
 
-Development is staged on `develop`. The usual PR target is `main`. Use `develop` as the target if a maintainer asks to stage the change there first.
+1. リポジトリをフォークし、PR の対象ブランチを起点に作業ブランチを作ります。
+2. 変更は目的ごとにまとめます。共通の変換処理は `crates/engine`、OS 固有の処理は各プラットフォームの実装に置きます。
+3. Rust の変更箇所は `rustfmt` で整形します。短いコミットメッセージで変更内容を表してください。
+4. 変更した箇所の動作を確認し、PR を作ります。`develop` で作業したあとに `main` に出す場合は、無関係な差分が含まれていないか確認してください。含まれている場合は、`main` から作ったブランチに自分のコミットだけを `cherry-pick` してください。
 
-1. Fork the repository and create a working branch from the intended PR target.
-2. Keep the change focused. Put shared conversion logic in `crates/engine` and platform-specific logic in the corresponding frontend.
-3. Format the Rust code you changed with `rustfmt` and use a short, descriptive commit subject.
-4. Verify the behavior you changed and open the PR. If you already worked on `develop` and the PR targets `main`, create a branch from `main` and cherry-pick your own commits if the diff includes unrelated changes.
+Windows、Linux（fcitx5）、macOS、Android のビルド手順は下の [ソースからビルドする](#ソースからビルドする) を参照してください。生成した辞書、モデル、ビルド成果物は Git に追加しないでください。
 
-See [Development in the README](README.md#development) for Windows, Linux (fcitx5), macOS, and Android build instructions. Keep generated dictionaries, models, and build outputs out of Git.
+### AI ツールを使う場合
 
-### AI-assisted contributions
+AI ツールは利用できます。PR を送る前に、変更内容を自分で読み、動作を確認してください。外部のコード、画像、その他の素材を取り込む場合は、出典とライセンスを確認し、今回の使い方が許可されていることを確かめてください。必要な著作権表示やライセンス文は残してください。AI が提案した素材の出典や利用条件を確認できない場合は、PR に含めないでください。
 
-You are welcome to use AI tools. Before opening a PR, review and test the resulting changes yourself. For any third-party code, images, or other material you include, verify the source and check that the license permits the proposed use. Keep any required attribution and license notices. If you cannot verify the origin or terms of material suggested by an AI tool, leave it out of the PR.
+## ソースからビルドする
 
-## Run tests
+### 必要なもの
+- Stable Rust（Edition 2024）
+- `third_party/mozc-data` に Mozc OSS 辞書（リビジョンは `.github/workflows/windows.yml` に固定）
 
-Run the workspace tests serially.
+### Windows
+```powershell
+rustup target add i686-pc-windows-msvc
+powershell -ExecutionPolicy Bypass -File scripts\build.ps1
+```
+`dist\` とインストーラー `out\SweetIME-Setup.exe` を生成します。辞書のみ作成する場合は `./scripts/build-dictionary.ps1 -Output data/system.dict` を実行します。
+
+### Linux (fcitx5)
+```sh
+# Nix ビルド + D-Bus テストハーネス
+nix build
+nix develop --command sh crates/fcitx5/tests/run-dbus-harness.sh result
+
+# ポータブルバイナリアーカイブ生成
+bash scripts/package-linux.sh x86_64 out/SweetIME-Linux-x86_64.tar.gz
+```
+
+CMake での手動ビルド（Rust・CMake・`libfcitx5core-dev` が必要。fcitx5 アドオンと `system.dict` のみを導入します）:
+```sh
+git clone --filter=blob:none --no-checkout https://github.com/google/mozc third_party/mozc-data
+git -C third_party/mozc-data sparse-checkout set src/data/dictionary_oss
+git -C third_party/mozc-data checkout 1527a4cd1217cec4611cd4bc8d46f8c66ea79e6a
+cmake -S crates/fcitx5 -B build -DCMAKE_INSTALL_PREFIX=/usr
+cmake --build build && sudo cmake --install build
+cargo build --release -p sweet-dictc
+target/release/sweet-dictc third_party/mozc-data/src/data/dictionary_oss system.dict
+sudo install -Dm644 system.dict /usr/share/sweet-ime/system.dict
+```
+
+### macOS
+```sh
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+pwsh -File scripts/build-dictionary.ps1 -Output data/system.dict
+bash macos/build.sh
+```
+
+### Android
+```powershell
+powershell -ExecutionPolicy Bypass -File android/build.ps1 -Install
+```
+Android SDK（`platforms;android-36`, `build-tools;36.0.0`, NDK）、JDK 17+、`cargo-ndk`、`aarch64-linux-android` / `x86_64-linux-android` ターゲットが必要です。
+
+## テストする
+
+ワークスペースのテストは直列で実行します。
 
 ```sh
 cargo test --locked --workspace --all-targets -- --test-threads=1
 ```
 
-Some conversion tests skip when `data/system.dict` is missing. If your change touches conversion, prepare a dictionary using the README instructions before running the tests. For a candidate ranking change, use the CLI's `eval` command to compare accuracy and latency before and after.
+`data/system.dict` がないと、一部の変換テストがスキップされます。変換処理を変更した場合は、先に辞書を用意してから実行してください。
+- **Windows TSF ハーネス**: `cargo run --locked --release -p sweet-tsf --example harness`
+- **精度・速度評価**: `sweet-cli data/system.dict eval <evaluation.tsv>`（`SWEET_ZENZ` 指定で AI 変換込み評価）
 
-## Open a pull request
+## PR を作る
 
-GitHub fills in the [English template](.github/pull_request_template.md) by default. For Japanese, add `template=japanese.md` to the PR creation URL or copy the [Japanese template](.github/PULL_REQUEST_TEMPLATE/japanese.md).
+変更の理由、利用者から見た違い、影響するプラットフォーム、確認した内容を書いてください。関連する Issue があればリンクし、表示を変更した場合はスクリーンショット、性能を変更した場合は計測条件と結果を添えてください。実行できなかった確認も書いておくと、レビュー時に残りの確認が分かります。
 
-Explain why you made the change, what users will notice, which platforms it affects, and how you verified it. Link any related issues. Include screenshots for visual changes and measurement conditions and results for performance changes. Mention any checks you could not run.
-
-Merging into `main` requires the GitHub Actions checks and CodeRabbit. Once CodeRabbit has reviewed the latest commit, read the inline comments. Fix valid findings or reply with your reasoning.
+`main` へのマージには必須の GitHub Actions チェックと CodeRabbit が必要です。更新したコミットへのレビューが出たら、インラインの指摘を確認し、修正するか対応しない理由を返信してください。

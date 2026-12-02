@@ -1,12 +1,12 @@
 <p align="center">
-  <img src="assets/icon/sweet-ime-128.png" width="96" height="96" alt="Sweet IME icon">
+  <img src="assets/icon/sweet-ime-128.png" width="96" height="96" alt="Sweet IME アイコン">
 </p>
 
 <h1 align="center">Sweet IME</h1>
 
 <p align="center">
-  A fast, private Japanese input method written from scratch in Rust<br>
-  for <b>Windows</b>, <b>Linux (fcitx5)</b>, <b>macOS</b>, and <b>Android</b>.
+  軽くてプライベートな、ライブ変換・端末内 AI 変換対応の日本語入力（IME）<br>
+  <b>Windows</b>・<b>Linux (fcitx5)</b>・<b>macOS</b>・<b>Android</b> 対応
 </p>
 
 <p align="center">
@@ -15,111 +15,56 @@
   <a href="LICENSE"><img src="https://img.shields.io/github/license/frost-1256/sweet-ime?style=flat-square" alt="License"></a>
 </p>
 
-<p align="center">
-  <b>English</b> · <a href="README.ja.md">日本語</a>
-</p>
+---
+
+## Sweet IME の特徴
+
+- **ライブ変換 ＋ 端末内 AI 変換**<br>
+  変換キーを押さなくても、打ちながら自然な漢字になります。無料の AI モデルを追加すれば、文脈を読んで同音異義語や VRChat・技術用語・ネット用語まで高精度に変換。入力ももたつきません。
+
+- **プライバシー重視（既定で完全オフライン）**<br>
+  変換も学習も既定ではすべて端末内で完結し、任意機能（クラウド変換や Windows プレリリース版のフィードバック）を有効にしない限り入力内容を外部に送りません。パスワード欄（macOS はセキュア入力時）やシークレットウィンドウ（Windows / Android）では学習せず、ワンクリックで**プライベートモード**にも切り替えられます。
+
+- **日本語モードのまま英語も自然に入力**<br>
+  `Shift` から打ち始めれば英単語をそのまま入力でき、後ろに日本語が続くと自動で切り替わります（`Googlehakensaku` → `Googleは検索`）。文中の英単語（`korehabestdesu` → `これはベストです`）や URL もそのまま打てて、タイポも自動補正します。
+
+- **見た目を自由にカスタマイズ（Windows / Linux）**<br>
+  OS のライト/ダークやアクセントカラーに追従するほか、色や透過度を自由に変えたオリジナルテーマを保存できます。虹色に光るゲーミングモードも選べます。
+
+- **マルチプラットフォーム対応**<br>
+  Windows・Linux（fcitx5）・macOS・Android で同じ変換エンジンと操作感で使えます。
 
 ---
 
-## Highlights
+## インストール
 
-- **Sub-millisecond dictionary engine.** Lattice Viterbi & N-best search over the Mozc OSS dictionary + SudachiDict vocabulary, converting in **~0.1 ms**.
-- **Ultra-fast on-device AI conversion (optional).** Native Rust [zenz](https://huggingface.co/Miwa-Keita/zenz-v3.1-xsmall) (GPT-2) inference with per-column **INT8 (Q8) quantized matmul**, AVX2+FMA / NEON kernels, prompt prefix KV caching, and a **reading-guarded neural generation hybrid** reranks candidates and recovers rare/proper nouns in **~3.4 ms** (`xsmall`) or **~12.4 ms** (`small`) on a background thread—typing never waits.
-- **Comfortable everyday typing.** Live conversion (with optional debounce), mid-sentence predictive suggestions, romaji typo correction (including long inputs and punctuation), mixed Japanese-English conversion (`korehabestdesu` → `これはベストです`, `pcha` → `PCは`), kana numbers (`さんぜんえん` → `三千円` / `3000円`), date/time & calculator candidates (excluded from learning history), bunsetsu resizing, and F6–F10 transliteration.
-- **Unicode symbols by reading.** Convert `やじるし` for arrows, `すうがくきごう` for math symbols, `つうかきごう` for currency signs, `おんぷ` for music symbols, or `まるつきすうじ` for circled numbers. Greek letter names such as `あるふぁ` offer both cases (`α` / `Α`).
-- **Customizable appearance.** Built-in themes (Default following system light/dark & accent, Light, Dark, Sakura, Matcha, Midnight, Lavender, Dracula, GTK Adwaita) plus a **User Theme** editor with custom colors, **background transparency**, and **named saved presets**.
-- **Private by default.** Conversion runs locally. Settings, learning history, and reports stay on your device by default. A Windows Alpha build can offer [opt-in conversion feedback](contrib/alpha-feedback/README.md). Password fields and private windows never learn (Windows, Android), and **private mode** turns off learning, the user dictionary, cloud candidates, and reports entirely.
+**[最新リリース](https://github.com/frost-1256/sweet-ime/releases/latest)** からお使いの OS 向けファイルをダウンロードしてください。
 
-## Platforms
+- **Windows（10 / 11・64bit）**<br>
+  `SweetIME-Setup.exe` を実行します。更新も設定アプリから自動で確認できます。
+- **macOS（15 以降）**<br>
+  `SweetIME-macOS.zip` を展開して **Install Sweet IME.command** を実行し、再ログイン後に **システム設定 → キーボード → テキスト入力** から **Sweet IME** を追加します。
+- **Android（10 以降）**<br>
+  `SweetIME-Android.apk` をインストールし、アプリからキーボードを有効にします。QWERTY・12キーフリック・ハードウェアキーボードに対応しています。
 
-| Platform | Download | Highlights |
-|---|---|---|
-| **Windows** | `SweetIME-Setup.exe` | 64-bit & 32-bit TSF text service, Direct2D candidate window (follows Windows light/dark & accent color, transparent user themes, optional rainbow border), live "あ"/"A" badge, taskbar menu (input mode, private mode, settings), one hot-swap to a new core per running app (restart the app to apply further updates) |
-| **Linux (fcitx5)** | `SweetIME-Linux-{x86_64,aarch64}.tar.gz` / Nix Flake | fcitx5 addon for Wayland (`input-method-v2` native caret popup: niri, Sway, Hyprland, …) & X11, transparent classicui themes with blur, customizable font size / padding / vertical-horizontal layout, tray menu (input mode, private mode, settings) |
-| **macOS** | `SweetIME-macOS.zip` | Universal (Apple Silicon & Intel) InputMethodKit IME for macOS 15+, compact candidate window, input menu (input mode, private mode, settings), shared Settings app, in-app updates |
-| **Android** | `SweetIME-Android.apk` | QWERTY & 12-key kana/alphanumeric flick keyboards, Material 3 / Expressive wallpaper colors, custom TTF/OTF fonts, on-device AI conversion (Android 10+) |
+<details>
+<summary><b>Linux（fcitx5）</b> — ビルド済みバイナリ / Nix Flake・Cachix</summary>
+<br>
 
-## System Requirements
+**ビルド済みバイナリ（Ubuntu / Arch / Fedora など）:**<br>
+`x86_64` または `aarch64` 向けの `.tar.gz` を展開して `sudo ./install.sh` を実行し、`fcitx5 -r` で再起動して `fcitx5-configtool` から **Sweet IME** を追加します。
 
-| | Minimum | Recommended (AI + Live Conversion) |
-|---|---|---|
-| **Windows** | Windows 10 (64-bit `x86_64`; supports 64-bit & 32-bit apps) | Windows 11 (64-bit `x86_64`) |
-| **Linux** | 64-bit (`x86_64` / `aarch64`) with fcitx5 (Wayland or X11) | Recent distro with fcitx5 + Wayland (`input-method-v2`) |
-| **macOS** | macOS 15 (Sequoia) or later (Apple Silicon / Intel) | macOS 15+ on Apple Silicon |
-| **Android** | Android 10 (API 29) or later (`arm64-v8a` / `x86_64`) | Android 12+ (`arm64-v8a`) |
-| **CPU** | 64-bit processor (`x86_64` or `aarch64`) | 4+ cores with **AVX2 + FMA** (`x86_64`) or **NEON** (`aarch64`) |
-| **RAM** | ~100 MB free (dictionary only) / ~250 MB free (`xsmall`) | 4 GB+ total (512 MB+ free for `zenz-v3.1-small`) |
-| **Storage** | ~100 MB free (~200 MB with `xsmall`) | ~500 MB free (with `zenz-v3.1-small` + user history) |
-
-> **Note:** AI conversion (`zenz`) runs on any supported CPU using a portable fallback, but **AVX2 + FMA** (Intel Haswell / AMD Excavator or newer) or **ARM64 NEON** is strongly recommended for single-digit-millisecond live conversion.
-
-## Accuracy & Speed
-
-Measured on Windows (`x86_64` AVX2+FMA) with Q8 quantized `zenz` inference:
-
-| Configuration | `eval/everyday.tsv` (169 cases) | Mean latency | Max latency |
-|---|---|---|---|
-| Lattice only | 95.9% | ~0.13 ms | ~4.7 ms |
-| **+ zenz v3.1 xsmall (default)** | **95.9%** | **~3.4 ms** | **~11.6 ms** |
-| **+ zenz v3.1 small** | **97.6%** | **~12.4 ms** | **~41.9 ms** |
-
-On Mozc's `evaluation.tsv` (397 cases), Sweet IME scores **89.7%** Top-1 with `zenz` vs **76.8%** lattice-only (**74.6%** for Mozc OSS reference). You can also benchmark against [AJIMEE-Bench](https://github.com/azooKey/AJIMEE-Bench) with `sweet-cli data/system.dict eval-ajimee <evaluation_items.json>` (set `SWEET_ZENZ` to evaluate with a model).
-
----
-
-## Install
-
-Download the package for your platform from the **[Latest Release](https://github.com/frost-1256/sweet-ime/releases/latest)**.
-
-### Windows
-Run `SweetIME-Setup.exe`. It installs to `%ProgramFiles%\SweetIME`, registers both 64-bit and 32-bit TSF services, and can optionally add Sweet IME to your Japanese keyboard list and download the AI model.
-- Updates are checked automatically via GitHub Releases (toggleable under **設定 → 情報**) and verified by SHA-256.
-- Run `SweetIME-Setup.exe --preview` to preview the installer UI without changing anything.
-
-### Linux (fcitx5)
-
-**Option A — Prebuilt Binary Archive (Ubuntu, Arch, Fedora, etc.):**
-Download `SweetIME-Linux-x86_64.tar.gz` or `SweetIME-Linux-aarch64.tar.gz` from the latest release and run the bundled installer:
-
-```sh
-tar -xzf SweetIME-Linux-x86_64.tar.gz
-cd sweet-ime-linux-x86_64
-sudo ./install.sh
-```
-
-Restart fcitx5 (`fcitx5 -r`) and add **Sweet IME** (`sweetime`) in `fcitx5-configtool`.
-Pass `--prefix <dir>`, `--addon-dir <dir>`, or `--uninstall` as needed.
-
-On GNOME (Wayland), which has no `wlr-layer-shell`, the candidate window comes from the [Input Method Panel (KIMPanel)](https://extensions.gnome.org/extension/261/kimpanel/) GNOME Shell extension or fcitx5's classic UI instead of Sweet IME's own window, so Sweet IME's candidate window themes do not apply there.
-
-On Ubuntu, the default Snap build of Firefox may show no preedit or commit text and place candidates at the window's top-left with any fcitx5 input method. Install the `.deb` build from [Mozilla's APT repository](https://support.mozilla.org/kb/install-firefox-linux) instead.
-
-When fcitx5 starts, Sweet IME checks for a new release (at most once a day) and shows a desktop notification (`notify-send`). **更新する** in the notification or in the settings app downloads the archive, verifies its SHA-256, runs its `install.sh` with the same locations through `pkexec` (polkit), and restarts fcitx5. Turn the check off in **設定 → 情報**.
-
-**Option B — Nix Flake / NixOS:**
-A public Cachix binary cache (`https://sweet-ime.cachix.org`) serves CI-tested `x86_64-linux` and `aarch64-linux` builds.
-
+**Nix Flake / NixOS（Cachix バイナリキャッシュ対応）:**
 ```nix
 # flake.nix inputs
 sweet-ime.url = "github:frost-1256/sweet-ime";
 
 # NixOS / Home Manager
-i18n.inputMethod.fcitx5.addons = [ inputs.sweet-ime.packages.${pkgs.system}.default ];
-```
+i18n.inputMethod.fcitx5.addons = [
+  inputs.sweet-ime.packages.${pkgs.system}.default
+];
 
-Nix builds also notify you of new releases, but they never update themselves: run `nix flake update sweet-ime` and rebuild.
-
-<details>
-<summary>Cachix setup & manual CMake build on Linux</summary>
-
-On non-NixOS with Nix (for building into `./result`; to install on non-NixOS distros, use Option A above):
-```sh
-cachix use sweet-ime
-nix build github:frost-1256/sweet-ime
-```
-
-On NixOS:
-```nix
+# Cachix バイナリキャッシュ（任意）
 nix.settings = {
   extra-substituters = [ "https://sweet-ime.cachix.org" ];
   extra-trusted-public-keys = [
@@ -127,175 +72,48 @@ nix.settings = {
   ];
 };
 ```
+Nix 版の更新は `nix flake update sweet-ime` を実行して再ビルドしてください。
 
-Manual CMake build (requires Rust, CMake, `libfcitx5core-dev`; installs only the fcitx5 addon and `system.dict`—use Option A or the Nix package to also install `sweet-settings` and `get-zenz.sh`):
-```sh
-git clone --filter=blob:none --no-checkout https://github.com/google/mozc third_party/mozc-data
-git -C third_party/mozc-data sparse-checkout set src/data/dictionary_oss
-git -C third_party/mozc-data checkout 1527a4cd1217cec4611cd4bc8d46f8c66ea79e6a
-cmake -S crates/fcitx5 -B build -DCMAKE_INSTALL_PREFIX=/usr
-cmake --build build && sudo cmake --install build
-cargo build --release -p sweet-dictc
-target/release/sweet-dictc third_party/mozc-data/src/data/dictionary_oss system.dict
-sudo install -Dm644 system.dict /usr/share/sweet-ime/system.dict
-```
+※GNOME（Wayland）や Ubuntu の Snap 版 Firefox での注意点は [詳細ドキュメント](docs/ADVANCED.md) を参照してください。
 </details>
 
-If the first letter sometimes bypasses the IME after focusing a field on Niri, run `fcitx5 -r --verbose default=4,sweetime=5` and reproduce the issue. The `First letter after input-context activation` line reports the IME mode, modifier flags, and whether Sweet IME handled the event, without logging the letter itself.
+### AI 変換モデルの追加（任意）
 
-### macOS
-Extract `SweetIME-macOS.zip` and open **Install Sweet IME.command** (or copy `Sweet IME.app` to `~/Library/Input Methods`). Log out and back in, then add **Sweet IME** under **System Settings → Keyboard → Text Input → Edit → Japanese**.
+設定アプリの **AI 変換**（Android はアプリ内の **AI 変換**）からワンクリックで追加できます。
 
-### Android
-Install `SweetIME-Android.apk`, open **Sweet IME** to enable the keyboard, and select it from the keyboard switcher. The system dictionary is bundled.
+- **zenz v3.1 xsmall**（約 100 MB）— 軽くて速い。ライブ変換におすすめ
+- **sweet-zenz v1.2 small**（約 380 MB）— 高精度。同音異義語や VRChat・技術用語・ネット用語に強い
 
-### AI Conversion Model (Optional)
-Because the zenz model is licensed under CC BY-SA 4.0, it is downloaded separately on demand:
-- **Windows / Linux / macOS**: Open **設定 → AI 変換** and click download (`zenz-v3.1-xsmall` or `sweet-zenz-v1.2-small`). An installed `zenz-v3.1-small` stays listed until you delete it. Each process loads the model once: on Windows, restart the apps you type in; on Linux, restart fcitx5 (`fcitx5 -r`); on macOS, log out and back in.
-- **Android**: Open **AI 変換** in the app (~100 MB for `xsmall`, ~380 MB for `sweet-zenz-v1.2-small`).
-- **sweet-zenz v1.2 small**: [`zenz-v3.1-small` fine-tuned](https://huggingface.co/haruuuuu-1256/sweet-zenz-v1.2-small-gguf) for homophones and for VRChat, technical, and internet terms. It is downloaded as `ggml-model-Q8_0.gguf` and converted on the device. It replaces `zenz-v3.1-small` in the download list.
+> 追加したモデルを反映するには、Windows は入力先アプリの再起動、Linux は `fcitx5 -r`、macOS は再ログインが必要です。
 
-### Verifying downloads
-Releases publish `SHA256SUMS`, its Ed25519 signature, a Sigstore bundle, and a GitHub attestation. The settings app checks the signed checksums before an update. See [SECURITY.md](SECURITY.md) for the public key and the `gh` / `cosign` commands.
+### 動作要件
+
+- **OS**: Windows 10/11（64bit）、macOS 15 以降、Linux（64bit・fcitx5）、Android 10 以降
+- **CPU**: 64bit プロセッサ（AI 変換＋ライブ変換には 4 コア以上の比較的新しい CPU を推奨）
+- **メモリ**: 空き約 100 MB（辞書のみ）/ 約 250 MB（`xsmall`）/ 空き 512 MB 以上（`sweet-zenz v1.2 small`）
+- **ストレージ**: 空き約 100 MB（辞書のみ）/ 約 200 MB（`xsmall`）/ 約 500 MB（`sweet-zenz v1.2 small`）
 
 ---
 
-## Typing & Features
+## 便利な操作
 
-### Default Key Bindings
-
-| Key | While typing | While converting |
-|---|---|---|
-| `Space` | Convert | Next candidate / open list |
-| `Enter` | Commit (live result) | Commit |
-| `Tab` | Choose from suggestions | — |
-| `Esc` | Show reading, then cancel | Back to reading |
-| `←` / `→` | Move caret | Move between segments |
-| `Shift+←` / `Shift+→` | — | Shrink / extend segment |
-| `1`–`9` | — | Select candidate |
-| `F6`–`F10` | Hiragana / Katakana / Half-width Katakana / Full-width ASCII / ASCII | Same |
-| `半角/全角`, `Alt+\``, `変換`, `無変換` | Toggle / On / Off | — |
-| `Ctrl+Backspace` | Undo last commit back to reading (Windows) | — |
-| `Ctrl+F12` | Report last conversion (Windows) | — |
-
-Customize any binding on the **キー** page of Settings (`keymap.txt`).
-Left and right Shift, Ctrl, and Alt (Option on macOS) can be bound separately. A modifier binding runs when you release that key after pressing it by itself.
-
-Edit the romaji-to-kana table on the **ローマ字** page (`romaji.tsv`). Rows have an input, an output, and an optional next input (`tt` → `っ` + `t`). You can import and export tables in the Mozc / Google Japanese Input format.
-
-### English inside Japanese
-- **Shift starts an English word:** Type `Shift+letter`, release Shift, and keep typing (`Space` commits with a space, `Enter` commits alone, `Esc` cancels). Known words end automatically when Japanese follows (`Googlehakensaku` → `Googleは検索`).
-- **Mid-sentence English & tech terms:** `korehabestdesu` → `これはベストです`, `ime` / `github` → `IME` / `GitHub`.
-- **Addresses stay ASCII:** URLs, `dev@example.com`, and `localhost:3000` commit as ASCII in Japanese mode.
-
-### Themes & Customization
-Open **設定 → テーマ** (Windows & Linux):
-- Choose from 9 built-in themes or create a **User Theme** with custom colors and **background opacity (35%–100%)**.
-- Save multiple custom themes by name (`user_themes.txt`) and switch between them from live preview tiles.
-- Pick any installed font for candidate windows. On Linux (fcitx5), you can also adjust **candidate font size**, **vertical/horizontal layout**, and **panel padding** directly from Settings.
-- On Windows, enable **ゲーミングモード** for an animated rainbow border.
-
-<details>
-<summary>Settings files & <code>config.txt</code> reference</summary>
-
-| File | Windows (`%APPDATA%\SweetIME\`) | Linux (`$XDG_CONFIG_HOME/sweet-ime/`) |
-|---|---|---|
-| `config.txt` | General options | General options |
-| `keymap.txt` | Key bindings | Key bindings |
-| `romaji.tsv` | Romaji table (Mozc compatible; built-in table when missing) | Romaji table |
-| `user_theme.txt` | Active custom user theme | Active custom user theme |
-| `user_themes.txt` | Saved named user themes | Saved named user themes |
-| `history.tsv` | Learned words | Learned words |
-| `user_dict.tsv` | User dictionary (Mozc / MS IME compatible) | User dictionary |
-| `reports.tsv` | Conversion reports | Conversion reports |
-| `apps.txt` | Per-app input modes | — |
-| `zenz.swz` | `%LOCALAPPDATA%\SweetIME\` | `$XDG_DATA_HOME/sweet-ime/` |
-
-Example `config.txt`:
-```ini
-live_conversion = on   # show converted text while typing
-suggestions = on       # show predictions while typing
-show_typed_input = off # show romaji beside the composition (Windows)
-neural = on            # rerank with the zenz model when installed
-learning = on          # learn from chosen candidates
-private_mode = off     # ignore learning and the user dictionary, store nothing typed
-theme = default        # default, light, dark, sakura, matcha, midnight, lavender, dracula, adwaita, custom
-gaming_mode = off      # animated rainbow border (Windows)
-update_check = on      # check GitHub Releases
-dates = on             # きょう / いま -> dates and times
-emoji = on             # えがお -> 😊, かお -> kaomoji
-calculator = on        # 1+2*3= -> 7
-undo_commit = on       # Ctrl+Backspace right after commit restores reading
-private_fields = on    # skip learning in password fields / private windows
-english_words = on     # convert common English words mid-sentence
-english_katakana = on  # prefer katakana loanword first (best -> ベスト)
-shift_one_word = on    # auto-end Shift-started English words when Japanese follows
-```
-</details>
-
-<details>
-<summary>Android keyboard details</summary>
-
-- Supports both **QWERTY** and **12-key kana / alphanumeric flick** layouts ([flick layout guide](assets/android/flick-guide.png)).
-- Customize key height, number row, vibration, sound, Material 3 / Expressive themes, and custom TTF/OTF fonts.
-- Optional **Simejiクラウド変換** (off by default, disabled in password/private fields; [Simeji privacy policy](https://simeji.me/privacy/)).
-</details>
+- **`Shift` + 英字** — 日本語モードのまま英単語を入力
+- **`Ctrl+Backspace`** — 確定直後に読みへ戻す（Windows）
+- **`Ctrl+F12`** — 直前の変換結果を誤変換レポートとして記録（Windows）
+- **修飾キーの単押し割り当て** — 左右の Shift / Ctrl / Alt（macOS は Option）をそれぞれ別々に **設定 → キー** から割り当て可能
 
 ---
 
-## Development
+## 詳細・開発者向け情報
 
-See the [contribution guide](CONTRIBUTING.md) for reporting issues and submitting pull requests.
+- [設定ファイル・Linux の詳細・ベンチマーク](docs/ADVANCED.md)
+- [バグ報告・ソースからのビルド・テスト](CONTRIBUTING.md)
+- [セキュリティ・ダウンロードの検証](SECURITY.md)
 
-<details>
-<summary>Building from source & running tests</summary>
+## ライセンス
 
-### Prerequisites
-- Stable Rust (2024 edition)
-- Mozc OSS dictionary checked out at `third_party/mozc-data` (revision pinned in `.github/workflows/windows.yml`)
-
-### Windows
-```powershell
-rustup target add i686-pc-windows-msvc
-powershell -ExecutionPolicy Bypass -File scripts\build.ps1
-```
-Produces `dist\` and `out\SweetIME-Setup.exe`. Build just the dictionary with `./scripts/build-dictionary.ps1 -Output data/system.dict`.
-
-### Linux
-```sh
-# Nix build + D-Bus fcitx5 harness
-nix build
-nix develop --command sh crates/fcitx5/tests/run-dbus-harness.sh result
-
-# Portable binary archive
-bash scripts/package-linux.sh x86_64 out/SweetIME-Linux-x86_64.tar.gz
-```
-
-### macOS
-```sh
-rustup target add aarch64-apple-darwin x86_64-apple-darwin
-pwsh -File scripts/build-dictionary.ps1 -Output data/system.dict
-bash macos/build.sh
-```
-
-### Android
-```powershell
-powershell -ExecutionPolicy Bypass -File android/build.ps1 -Install
-```
-Requires Android SDK (`platforms;android-36`, `build-tools;36.0.0`, NDK), JDK 17+, `cargo-ndk`, and Android Rust targets (`aarch64-linux-android`, `x86_64-linux-android`).
-
-### Test Suite & CLI
-```sh
-cargo test --locked --workspace --all-targets -- --test-threads=1
-```
-- **Windows TSF in-process harness:** `cargo run --locked --release -p sweet-tsf --example harness`
-- **Accuracy & latency eval:** `sweet-cli data/system.dict eval <evaluation.tsv>` (set `SWEET_ZENZ` to include neural reranking)
-</details>
-
-## Licenses
-
-- **Code:** MIT ([LICENSE](LICENSE))
-- **System dictionary (`system.dict`):** Derived from Mozc OSS (including IPAdic and Okinawa dictionary) and [SudachiDict](https://github.com/WorksApplications/SudachiDict) (Apache-2.0, see [assets/licenses/sudachidict.txt](assets/licenses/sudachidict.txt)).
-- **English word list:** Derived from SCOWL / ESDB by Kevin Atkinson ([assets/licenses/english-words.txt](assets/licenses/english-words.txt)).
-- **zenz model (optional, not bundled):** By Miwa Keita, licensed under CC BY-SA 4.0.
-- **sweet-zenz model (optional, not bundled):** Fine-tuned from `zenz-v3.1-small`, licensed under CC BY-SA 4.0. See its [model card](https://huggingface.co/haruuuuu-1256/sweet-zenz-v1-small-gguf) for the training data and its licenses.
+- **ソースコード**: MIT（[LICENSE](LICENSE)）
+- **システム辞書**: Mozc OSS 辞書（IPAdic・沖縄辞書を含む）および [SudachiDict](https://github.com/WorksApplications/SudachiDict)（Apache-2.0、[sudachidict.txt](assets/licenses/sudachidict.txt)）
+- **英単語リスト**: SCOWL / ESDB（[english-words.txt](assets/licenses/english-words.txt)）
+- **Wayland プロトコル（Linux）**: [wayland-protocols.txt](assets/licenses/wayland-protocols.txt)
+- **AI モデル（任意・非同梱）**: `zenz`（Miwa Keita 氏）・`sweet-zenz`（[モデルカード](https://huggingface.co/haruuuuu-1256/sweet-zenz-v1.2-small-gguf)）、CC BY-SA 4.0
