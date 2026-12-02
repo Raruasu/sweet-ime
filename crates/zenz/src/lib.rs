@@ -377,6 +377,7 @@ impl Zenz {
         // candidate. Keep them in the prompt and skip their vocabulary projections.
         let mut shared = 0;
         if relative
+            && toks.len() > 1
             && !ids.is_empty()
             && let Some(first) = toks.first()
         {
@@ -765,7 +766,7 @@ impl sweet_engine::Reranker for ZenzReranker {
         let (best_score, generated_score) = if generated_ids == raw_ids
             && let Some(gen_score) = raw_score
         {
-            let scores = self.zenz.score_tokens(prompt_ids, &[draft_ids], true);
+            let scores = self.zenz.score_tokens(prompt_ids, &[draft_ids], false);
             if sweet_engine::cancel::is_cancelled() {
                 return None;
             }
@@ -1008,6 +1009,20 @@ mod tests {
                 "ctx={ctx:?} reading={reading:?}"
             );
         }
+    }
+
+    #[test]
+    fn single_candidate_relative_score_matches_absolute_score() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../data/zenz-v3.1-xsmall.swz"
+        );
+        let Ok(zenz) = Zenz::load(path) else { return };
+        let prompt = Zenz::prompt("きょうはいいてんきですね", "");
+        let cand = ["今日はいい天気ですね".to_string()];
+        let abs = zenz.score(&prompt, &cand);
+        let rel = zenz.score_candidates(&prompt, &cand, true);
+        assert!((abs[0] - rel[0]).abs() < 1e-4, "abs={abs:?} rel={rel:?}");
     }
 }
 
