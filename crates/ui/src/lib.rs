@@ -100,7 +100,78 @@ fn install_fonts(ctx: &egui::Context) {
             list.insert(i, name.clone());
         }
     }
+    // Bold faces first, then the regular chain for the characters they lack.
+    // Without a bold face the family falls back to regular text.
+    let mut bold = Vec::new();
+    for (name, path, index) in bold_fonts() {
+        if let Ok(bytes) = std::fs::read(&path) {
+            let mut data = egui::FontData::from_owned(bytes);
+            data.index = index;
+            data.tweak.y_offset_factor = y_offset_factor_for(&name);
+            fonts.font_data.insert(name.clone(), std::sync::Arc::new(data));
+            bold.push(name);
+        }
+    }
+    let regular = fonts.families[&egui::FontFamily::Proportional].clone();
+    bold.extend(regular);
+    fonts.families.insert(bold_family(), bold);
     ctx.set_fonts(fonts);
+}
+
+/// The font family for bold text, such as **bold** in release notes.
+pub fn bold_family() -> egui::FontFamily {
+    egui::FontFamily::Name("bold".into())
+}
+
+/// Bold UI fonts, as (name, file, face index).
+#[cfg(windows)]
+fn bold_fonts() -> Vec<(String, String, u32)> {
+    let directory = std::env::var_os("WINDIR")
+        .map_or_else(
+            || std::path::PathBuf::from(r"C:\Windows"),
+            std::path::PathBuf::from,
+        )
+        .join("Fonts");
+    [("yugothic_bold", "YuGothB.ttc", 1), ("segoe_bold", "segoeuib.ttf", 0)]
+        .into_iter()
+        .map(|(name, file, index)| {
+            (
+                name.into(),
+                directory.join(file).to_string_lossy().into_owned(),
+                index,
+            )
+        })
+        .collect()
+}
+
+#[cfg(target_os = "macos")]
+fn bold_fonts() -> Vec<(String, String, u32)> {
+    vec![(
+        "hiragino_bold".into(),
+        "/System/Library/Fonts/ヒラギノ角ゴシック W6.ttc".into(),
+        0,
+    )]
+}
+
+/// fontconfig's bold Japanese match.
+#[cfg(not(any(windows, target_os = "macos")))]
+fn bold_fonts() -> Vec<(String, String, u32)> {
+    let out = std::process::Command::new("fc-match")
+        .args(["-f", "%{file}\t%{index}", "sans-serif:lang=ja:weight=bold"])
+        .output();
+    let Some(out) = out.ok().filter(|out| out.status.success()) else {
+        return Vec::new();
+    };
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut f = text.split('\t');
+    match (f.next(), f.next().and_then(|i| i.trim().parse::<u32>().ok())) {
+        // The upper bits select a named instance of a variable font, which
+        // egui cannot apply: such a match would draw regular text anyway.
+        (Some(file), Some(index)) if index >> 16 == 0 && !file.is_empty() => {
+            vec![("ja_bold".into(), file.to_owned(), index)]
+        }
+        _ => Vec::new(),
+    }
 }
 
 /// Vertical glyph nudge for a primary font, as a fraction of the font size.
@@ -111,9 +182,9 @@ fn install_fonts(ctx: &egui::Context) {
 /// and Meiryo / Hiragino need +0.25.
 fn y_offset_factor_for(name: &str) -> f32 {
     match name {
-        "yugothic" => -0.05,
-        "meiryo" | "hiragino" => 0.25,
-        "ja" => -0.15,
+        "yugothic" | "yugothic_bold" => -0.05,
+        "meiryo" | "hiragino" | "hiragino_bold" => 0.25,
+        "ja" | "ja_bold" => -0.15,
         _ => 0.0,
     }
 }

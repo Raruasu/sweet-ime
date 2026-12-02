@@ -15,6 +15,7 @@ mod fcitx_theme;
 mod font_picker;
 mod keys_page;
 mod learning_page;
+mod markdown;
 mod neural_page;
 mod reports_page;
 mod romaji_page;
