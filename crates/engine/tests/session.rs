@@ -2345,6 +2345,23 @@ fn predictions_use_the_preceding_words_and_an_unfinished_tail() {
 }
 
 #[test]
+fn predictions_do_not_split_a_suru_verb_into_new_words() {
+    let Some(c) = converter() else { return };
+    // 作成 | した is a verb; した must not complete as 下地 or 死体.
+    for (reading, verb) in [
+        ("しりょうをさくせいした", "作成し"),
+        ("あしたれんらくします", "連絡し"),
+        ("かいしゃにきしゃした", "帰社し"),
+    ] {
+        let predictions = c.predict_sentence(reading, 5);
+        assert!(
+            predictions.iter().all(|p| p.contains(verb)),
+            "{reading}: {predictions:?}"
+        );
+    }
+}
+
+#[test]
 fn full_names_do_not_lead_predictions() {
     let Some(c) = converter() else { return };
     let predictions = c.predict("ほしいな", 5);

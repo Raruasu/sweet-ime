@@ -415,15 +415,24 @@ impl Converter {
             );
         }
         // If no completion fits the bunsetsu, a noun in it may already
-        // be complete (お返事 | あり). Leave verb inflections intact.
+        // be complete (お返事 | あり). Leave verb inflections intact: a noun
+        // followed by する (作成 | した, 連絡 | します) is a verb, and the rest
+        // is its inflection rather than the start of another word.
         let mut tail = last.reading.as_str();
-        for word in &last.words {
+        for (i, word) in last.words.iter().enumerate() {
             if !out.is_empty() {
                 break;
             }
             tail = &tail[word.reading.len()..];
             surface.push_str(&word.surface);
             if tail.chars().count() < min_tail {
+                break;
+            }
+            if last
+                .words
+                .get(i + 1)
+                .is_some_and(|next| is_suru_form(&next.surface))
+            {
                 break;
             }
             if self.dict.pos_class(word.rid) == PosClass::Noun {
@@ -449,4 +458,13 @@ impl Converter {
             }
         }
     }
+}
+
+/// Whether `surface` is a form of する written in kana, which turns the noun
+/// before it into a verb.
+fn is_suru_form(surface: &str) -> bool {
+    matches!(
+        surface,
+        "し" | "さ" | "す" | "せ" | "する" | "すれ" | "しろ" | "せよ"
+    )
 }
