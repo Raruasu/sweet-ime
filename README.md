@@ -35,8 +35,8 @@
 | Platform | Download | Highlights |
 |---|---|---|
 | **Windows** | `SweetIME-Setup.exe` | 64-bit & 32-bit TSF text service, Direct2D candidate window (follows Windows light/dark & accent color, transparent user themes, optional rainbow border), live "あ"/"A" badge, taskbar menu (input mode, private mode, settings), one hot-swap to a new core per running app (restart the app to apply further updates) |
-| **Linux (fcitx5)** | `SweetIME-Linux-{x86_64,aarch64}.tar.gz` / Nix Flake | fcitx5 addon for Wayland (`input-method-v2` native caret popup: niri, Sway, Hyprland, …) & X11, transparent classicui themes with blur, customizable font size / padding / vertical-horizontal layout |
-| **macOS** | `SweetIME-macOS.zip` | Universal (Apple Silicon & Intel) InputMethodKit IME for macOS 15+, compact candidate window, shared Settings app, in-app updates |
+| **Linux (fcitx5)** | `SweetIME-Linux-{x86_64,aarch64}.tar.gz` / Nix Flake | fcitx5 addon for Wayland (`input-method-v2` native caret popup: niri, Sway, Hyprland, …) & X11, transparent classicui themes with blur, customizable font size / padding / vertical-horizontal layout, tray menu (input mode, private mode, settings) |
+| **macOS** | `SweetIME-macOS.zip` | Universal (Apple Silicon & Intel) InputMethodKit IME for macOS 15+, compact candidate window, input menu (input mode, private mode, settings), shared Settings app, in-app updates |
 | **Android** | `SweetIME-Android.apk` | QWERTY & 12-key kana/alphanumeric flick keyboards, Material 3 / Expressive wallpaper colors, custom TTF/OTF fonts, on-device AI conversion (Android 10+) |
 
 ## System Requirements

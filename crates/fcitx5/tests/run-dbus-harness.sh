@@ -58,7 +58,9 @@ if [ -n "${SWEET_TEST_DBUS_CONFIG:-}" ]; then
     set -- "--config-file=$SWEET_TEST_DBUS_CONFIG"
 fi
 dbus-run-session "$@" -- sh -c '
-    fcitx5 --disable=wayland,waylandim,xim,kimpanel,notificationitem,classicui >"$1/fcitx5.log" 2>&1 &
+    # kimpanel stays idle until the harness takes over org.kde.impanel to
+    # read the status area menu at the end.
+    fcitx5 --disable=wayland,waylandim,xim,notificationitem,classicui >"$1/fcitx5.log" 2>&1 &
     pid=$!
     python3 "$2/dbus_harness.py"
     status=$?

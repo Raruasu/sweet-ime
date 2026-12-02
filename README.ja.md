@@ -35,8 +35,8 @@
 | 環境 | 配布ファイル | 特徴 |
 |---|---|---|
 | **Windows** | `SweetIME-Setup.exe` | 64bit / 32bit 対応 TSF、Windows のライト/ダーク・アクセントカラー追従 Direct2D 候補ウィンドウ、透過ユーザーテーマ、ゲーミング枠線、「あ」/「A」バッジ、タスクバーのメニュー（入力モード・プライベートモード・設定）、アプリ再起動不要のホットアップデート |
-| **Linux (fcitx5)** | `SweetIME-Linux-{x86_64,aarch64}.tar.gz` / Nix Flake | Wayland（`input-method-v2` ネイティブポップアップ: niri / Sway / Hyprland 等）・X11 対応 fcitx5 アドオン、透過＋ブラー対応 classicui テーマ、文字サイズ・余白・縦横切替対応 |
-| **macOS** | `SweetIME-macOS.zip` | Universal（Apple Silicon / Intel）InputMethodKit IME（macOS 15 以降）、コンパクト候補ウィンドウ、共通設定アプリ、アプリ内アップデート |
+| **Linux (fcitx5)** | `SweetIME-Linux-{x86_64,aarch64}.tar.gz` / Nix Flake | Wayland（`input-method-v2` ネイティブポップアップ: niri / Sway / Hyprland 等）・X11 対応 fcitx5 アドオン、透過＋ブラー対応 classicui テーマ、文字サイズ・余白・縦横切替対応、トレイのメニュー（入力モード・プライベートモード・設定） |
+| **macOS** | `SweetIME-macOS.zip` | Universal（Apple Silicon / Intel）InputMethodKit IME（macOS 15 以降）、コンパクト候補ウィンドウ、入力メニュー（入力モード・プライベートモード・設定）、共通設定アプリ、アプリ内アップデート |
 | **Android** | `SweetIME-Android.apk` | QWERTY & 12キーかな・英数フリックキーボード、Material 3 / Expressive 壁紙カラー、カスタム TTF/OTF フォント、端末内 AI 変換（Android 10 以上） |
 
 ## 動作要件

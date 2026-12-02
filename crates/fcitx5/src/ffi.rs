@@ -153,6 +153,30 @@ pub unsafe extern "C" fn sweet_mode_indicator(p: *mut SweetContext) -> bool {
     c.session.options.mode_indicator
 }
 
+/// Whether private mode is on, for the status area menu.
+///
+/// # Safety
+/// `p` is a live context.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sweet_private_mode(p: *mut SweetContext) -> bool {
+    let c = unsafe { ctx(p) };
+    guard(false, || {
+        c.reload_settings_if_changed();
+        c.session.options.private_mode
+    })
+}
+
+/// Turns private mode on or off and saves the setting. Returns whether it
+/// was saved; private mode applies to this context either way.
+///
+/// # Safety
+/// `p` is a live context.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sweet_set_private_mode(p: *mut SweetContext, on: bool) -> bool {
+    let c = unsafe { ctx(p) };
+    guard(false, || c.set_private_mode(on))
+}
+
 /// # Safety
 /// `p` is a live context.
 #[unsafe(no_mangle)]

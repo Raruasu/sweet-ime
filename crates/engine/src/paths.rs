@@ -407,6 +407,14 @@ pub fn save_options(o: &crate::Options) -> std::io::Result<()> {
     settings_saved()
 }
 
+/// Turns private mode on or off in the settings file, keeping the other
+/// settings as they are on disk.
+pub fn save_private_mode(on: bool) -> std::io::Result<()> {
+    let mut options = load_options();
+    options.private_mode = on;
+    save_options(&options)
+}
+
 /// Per-application modes (see [`crate::app_modes`]).
 pub fn apps_file() -> Option<PathBuf> {
     config_dir().map(|d| d.join("apps.txt"))

@@ -13,6 +13,7 @@
 #include <fcitx-utils/log.h>
 #include <fcitx-utils/misc.h>
 #include <fcitx-utils/utf8.h>
+#include <fcitx/action.h>
 #include <fcitx/addonfactory.h>
 #include <fcitx/addoninstance.h>
 #include <fcitx/addonmanager.h>
@@ -25,11 +26,14 @@
 #include <fcitx/inputmethodmanager.h>
 #include <fcitx/inputpanel.h>
 #include <fcitx/instance.h>
+#include <fcitx/statusarea.h>
 #include <fcitx/text.h>
 #include <fcitx/userinterface.h>
+#include <fcitx/userinterfacemanager.h>
 
 #include <cstdlib>
 #include <dlfcn.h>
+#include <functional>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -58,6 +62,34 @@ FCITX_CONFIGURATION(
     fcitx::ExternalOption settings{this, "Settings", "Sweet IME の設定", SWEET_SETTINGS_PATH};);
 
 class SweetEngine;
+
+/// An entry in the status area, which the tray icon's right-click menu
+/// lists. The entries match the Windows taskbar menu without its separators,
+/// which kimpanel would show as blank entries.
+class SweetMenuAction : public fcitx::Action {
+public:
+    using Activate = std::function<void(fcitx::InputContext *)>;
+    using Checked = std::function<bool(fcitx::InputContext *)>;
+
+    SweetMenuAction(std::string text, Activate activate, Checked checked = {})
+        : text_(std::move(text)), activate_(std::move(activate)), checked_(std::move(checked)) {
+        setCheckable(static_cast<bool>(checked_));
+    }
+
+    std::string shortText(fcitx::InputContext *) const override { return text_; }
+    std::string icon(fcitx::InputContext *) const override { return {}; }
+    bool isChecked(fcitx::InputContext *ic) const override { return ic && checked_ && checked_(ic); }
+    void activate(fcitx::InputContext *ic) override {
+        if (ic) {
+            activate_(ic);
+        }
+    }
+
+private:
+    std::string text_;
+    Activate activate_;
+    Checked checked_;
+};
 
 /// Identifies an input context for the live-conversion callback, which
 /// runs on a worker thread and may outlive the context.
@@ -125,6 +157,12 @@ public:
                     suppressModeTip(event.inputContext());
                 }
             });
+        auto &ui = instance_->userInterfaceManager();
+        ui.registerAction("sweetime-roman", &romanAction_);
+        ui.registerAction("sweetime-direct", &directAction_);
+        ui.registerAction("sweetime-private", &privateAction_);
+        ui.registerAction("sweetime-settings", &settingsAction_);
+        ui.registerAction("sweetime-about", &aboutAction_);
         dispatcher_.attach(&instance_->eventLoop());
         checkForUpdate();
     }
@@ -184,12 +222,7 @@ public:
         }
         updateUI(ic, ctx);
         if (r & SWEET_RESULT_MODE_CHANGED) {
-            ic->updateUserInterface(fcitx::UserInterfaceComponent::StatusArea);
-            // The "show input mode" setting controls this popup badge, like
-            // the caret badge on Windows. The panel label stays as it is.
-            if (sweet_mode_indicator(ctx)) {
-                instance_->showInputMethodInformation(ic);
-            }
+            modeChanged(ic, ctx);
         }
     }
 
@@ -199,6 +232,11 @@ public:
         input->resetKeys();
         if (auto *ctx = input->ctx()) {
             sweet_set_private(ctx, privateField(ic));
+        }
+        auto &status = ic->statusArea();
+        status.clearGroup(fcitx::StatusGroup::InputMethod);
+        for (auto *action : menuActions()) {
+            status.addAction(fcitx::StatusGroup::InputMethod, action);
         }
         ic->updateUserInterface(fcitx::UserInterfaceComponent::StatusArea);
     }
@@ -256,6 +294,59 @@ public:
 
 private:
     SweetState *state(fcitx::InputContext *ic) { return ic->propertyFor(&factory_); }
+
+    std::vector<fcitx::Action *> menuActions() {
+        return {&romanAction_, &directAction_, &privateAction_, &settingsAction_, &aboutAction_};
+    }
+
+    bool isOpen(fcitx::InputContext *ic) {
+        auto *ctx = state(ic)->ctx();
+        return ctx && sweet_is_open(ctx);
+    }
+
+    bool isPrivateMode(fcitx::InputContext *ic) {
+        auto *ctx = state(ic)->ctx();
+        return ctx && sweet_private_mode(ctx);
+    }
+
+    /// The status area menu chose ローマ字 (open) or 直接入力.
+    void setMode(fcitx::InputContext *ic, bool open) {
+        auto *ctx = state(ic)->ctx();
+        if (!ctx || sweet_is_open(ctx) == open) {
+            return;
+        }
+        // Turning the IME off commits the composition, as the toggle key does.
+        sweet_set_open(ctx, open);
+        updateUI(ic, ctx);
+        modeChanged(ic, ctx);
+    }
+
+    void modeChanged(fcitx::InputContext *ic, SweetContext *ctx) {
+        ic->updateUserInterface(fcitx::UserInterfaceComponent::StatusArea);
+        updateMenu(ic);
+        // The "show input mode" setting controls this popup badge, like
+        // the caret badge on Windows. The panel label stays as it is.
+        if (sweet_mode_indicator(ctx)) {
+            instance_->showInputMethodInformation(ic);
+        }
+    }
+
+    void togglePrivateMode(fcitx::InputContext *ic) {
+        auto *ctx = state(ic)->ctx();
+        if (!ctx) {
+            return;
+        }
+        if (!sweet_set_private_mode(ctx, !sweet_private_mode(ctx))) {
+            SWEET_WARN() << "Could not save the private mode setting; it applies to this window only";
+        }
+        updateMenu(ic);
+    }
+
+    void updateMenu(fcitx::InputContext *ic) {
+        for (auto *action : menuActions()) {
+            action->update(ic);
+        }
+    }
 
     void suppressModeTip(fcitx::InputContext *ic) {
         const auto *entry = instance_->inputMethodEntry(ic);
@@ -386,6 +477,21 @@ private:
     SweetConfig config_;
     std::unique_ptr<fcitx::HandlerTableEntry<fcitx::EventHandler>> switchWatcher_;
     std::unique_ptr<fcitx::HandlerTableEntry<fcitx::EventHandler>> panelWatcher_;
+    SweetMenuAction romanAction_{
+        "ローマ字", [this](fcitx::InputContext *ic) { setMode(ic, true); },
+        [this](fcitx::InputContext *ic) { return isOpen(ic); }};
+    SweetMenuAction directAction_{
+        "直接入力", [this](fcitx::InputContext *ic) { setMode(ic, false); },
+        [this](fcitx::InputContext *ic) { return !isOpen(ic); }};
+    SweetMenuAction privateAction_{
+        "プライベートモード", [this](fcitx::InputContext *ic) { togglePrivateMode(ic); },
+        [this](fcitx::InputContext *ic) { return isPrivateMode(ic); }};
+    SweetMenuAction settingsAction_{"設定", [](fcitx::InputContext *) {
+                                        fcitx::startProcess({SWEET_SETTINGS_PATH});
+                                    }};
+    SweetMenuAction aboutAction_{"Sweet IME について", [](fcitx::InputContext *) {
+                                     fcitx::startProcess({SWEET_SETTINGS_PATH, "--page", "about"});
+                                 }};
 };
 
 SweetState::SweetState(SweetEngine *engine, fcitx::InputContext &ic)

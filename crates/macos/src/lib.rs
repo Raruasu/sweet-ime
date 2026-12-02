@@ -70,6 +70,25 @@ fn load_cached_settings(converter: &Converter) -> (Options, Keymap) {
     (options, keymap)
 }
 
+/// Saves the private mode setting and applies it to every context in this
+/// process. Returns whether it was saved; when it was not, private mode still
+/// applies until the input method restarts or the settings change.
+fn save_private_mode(converter: &Converter, on: bool) -> bool {
+    let saved = paths::save_private_mode(on).is_ok();
+    let cache = SETTINGS_CACHE.get_or_init(|| Mutex::new(None));
+    // Read every setting again, as the next check would.
+    *cache.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    load_cached_settings(converter);
+    if !saved {
+        let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = guard.as_mut() {
+            entry.options.private_mode = on;
+            converter.apply_options(&entry.options);
+        }
+    }
+    saved
+}
+
 type NotifyFn = extern "C" fn(*mut c_void);
 
 #[derive(Clone, Copy)]
@@ -103,6 +122,21 @@ impl Context {
         let (options, keymap) = load_cached_settings(self.converter);
         self.session.options = options;
         self.keymap = keymap;
+    }
+
+    /// The input menu chose ローマ字 (enabled) or 直接入力. Turning the IME
+    /// off commits the composition, as the toggle key does.
+    fn set_enabled(&mut self, enabled: bool) {
+        if !enabled && self.enabled {
+            self.finish(true);
+        }
+        self.enabled = enabled;
+    }
+
+    fn set_private_mode(&mut self, on: bool) -> bool {
+        let saved = save_private_mode(self.converter, on);
+        self.reload();
+        saved
     }
 
     fn handle(&mut self, vk: u16, character: u32, modifiers: u8) -> bool {
@@ -383,6 +417,28 @@ pub extern "C" fn sweet_macos_modifier(
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn sweet_macos_enabled(context: &Context) -> bool {
+    context.enabled
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sweet_macos_set_enabled(context: &mut Context, enabled: bool) {
+    guard((), || context.set_enabled(enabled));
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sweet_macos_private_mode(context: &mut Context) -> bool {
+    guard(false, || {
+        load_cached_settings(context.converter).0.private_mode
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sweet_macos_set_private_mode(context: &mut Context, on: bool) -> bool {
+    guard(false, || context.set_private_mode(on))
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn sweet_macos_select(context: &mut Context, row: usize) -> bool {
     guard(false, || context.select(row))
 }
@@ -516,5 +572,19 @@ mod tests {
             serde_json::from_slice(context.snapshot().to_bytes()).unwrap();
         assert_eq!(state["commit"], "仮名");
         assert_eq!(state["preedit"], "");
+
+        // Choosing 直接入力 from the input menu commits the composition.
+        for ch in "kana".chars() {
+            assert!(context.handle(ch.to_ascii_uppercase() as u16, ch as u32, 0));
+        }
+        context.set_enabled(false);
+        assert!(!sweet_macos_enabled(&context));
+        let state: serde_json::Value =
+            serde_json::from_slice(context.snapshot().to_bytes()).unwrap();
+        assert_eq!(state["commit"], "かな");
+        assert_eq!(state["preedit"], "");
+        assert!(!context.handle('A' as u16, 'a' as u32, 0));
+        context.set_enabled(true);
+        assert!(context.handle('A' as u16, 'a' as u32, 0));
     }
 }

@@ -391,6 +391,21 @@ impl SweetContext {
         self.session.private = private;
     }
 
+    /// Turns the private mode setting on or off from the status area menu.
+    /// Returns whether the setting was saved; when it was not, private mode
+    /// still applies to this input context.
+    fn set_private_mode(&mut self, on: bool) -> bool {
+        let saved = paths::save_private_mode(on).is_ok();
+        self.reload_settings();
+        if !saved {
+            self.session.options.private_mode = on;
+            if let Some(c) = converter() {
+                c.apply_options(&self.session.options);
+            }
+        }
+        saved
+    }
+
     /// Queues the conversion just committed, if its composition qualified and
     /// the consent has not changed since it started.
     fn report_feedback(&mut self, commit: &str) {
@@ -475,6 +490,23 @@ impl LiveShared {
 mod tests {
     use super::*;
 
+    /// Points the shared converter and the settings at a temporary directory.
+    /// The converter opens the user's files and may rewrite them, so it must
+    /// stay off the real settings directory whichever test creates it first.
+    fn use_test_dirs() -> Option<&'static str> {
+        let dict = concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/system.dict");
+        let home =
+            std::env::temp_dir().join(format!("sweet-ime-fcitx5-test-{}", std::process::id()));
+        unsafe {
+            std::env::set_var("SWEET_IME_DICT", dict);
+            std::env::set_var("XDG_CONFIG_HOME", &home);
+            std::env::set_var("XDG_DATA_HOME", &home);
+            std::env::set_var("APPDATA", &home);
+            std::env::set_var("LOCALAPPDATA", &home);
+        }
+        std::path::Path::new(dict).exists().then_some(dict)
+    }
+
     #[test]
     fn mode_indicator_can_be_hidden() {
         unsafe {
@@ -485,6 +517,18 @@ mod tests {
             assert!(!sweet_mode_indicator(p));
             sweet_context_free(p);
         }
+    }
+
+    #[test]
+    fn private_mode_is_saved_from_the_menu() {
+        use_test_dirs();
+        let mut c = SweetContext::bare();
+        assert!(c.set_private_mode(true));
+        assert!(c.session.options.private_mode);
+        assert!(paths::load_options().private_mode);
+        assert!(c.set_private_mode(false));
+        assert!(!c.session.options.private_mode);
+        assert!(!paths::load_options().private_mode);
     }
 
     #[test]
@@ -528,19 +572,8 @@ mod tests {
 
     #[test]
     fn types_and_commits_with_the_dictionary() {
-        let dict = concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/system.dict");
-        if !std::path::Path::new(dict).exists() {
+        if use_test_dirs().is_none() {
             return;
-        }
-        // The shared converter opens the user's files: keep it off the real
-        // settings directory, which the converter may rewrite.
-        let home = std::env::temp_dir().join(format!("sweet-ime-fcitx5-test-{}", std::process::id()));
-        unsafe {
-            std::env::set_var("SWEET_IME_DICT", dict);
-            std::env::set_var("XDG_CONFIG_HOME", &home);
-            std::env::set_var("XDG_DATA_HOME", &home);
-            std::env::set_var("APPDATA", &home);
-            std::env::set_var("LOCALAPPDATA", &home);
         }
         let mut c = SweetContext::new();
         c.session.options.live_conversion = false;

@@ -13,6 +13,7 @@ import time
 
 import dbus
 import dbus.mainloop.glib
+import dbus.service
 from gi.repository import GLib
 
 PREEDIT = 1 << 1
@@ -224,6 +225,65 @@ for enabled in (True, False, True):
         check(f"switched to {method}", str(controller.CurrentInputMethod()), method)
         check(f"mode tip for {method} with indicator {'on' if enabled else 'off'}",
               bool(state["mode_tip"]), enabled)
+
+
+
+# The status area menu, which the tray icon's right-click menu lists. Act as
+# a kimpanel panel to read the entries and trigger them.
+class Panel(dbus.service.Object):
+    def __init__(self):
+        self.properties = []
+        super().__init__(bus, "/org/kde/impanel")
+
+    @dbus.service.signal("org.kde.impanel")
+    def PanelCreated(self):
+        pass
+
+    @dbus.service.signal("org.kde.impanel", signature="s")
+    def TriggerProperty(self, _key):
+        pass
+
+
+panel = Panel()
+
+
+def on_register_properties(properties):
+    panel.properties = [str(p) for p in properties]
+
+
+bus.add_signal_receiver(on_register_properties, signal_name="RegisterProperties",
+                        dbus_interface="org.kde.kimpanel.inputmethod")
+panel_name = dbus.service.BusName("org.kde.impanel", bus)
+pump(0.3)
+panel.PanelCreated()
+ic.FocusOut()
+ic.FocusIn()
+pump(0.3)
+# Each property is "key:label:icon:hint".
+menu = {p.split(":")[1]: p.split(":")[0] for p in panel.properties
+        if p.startswith("/Fcitx/sweetime-")}
+MENU_LABELS = ["ローマ字", "直接入力", "プライベートモード", "設定", "Sweet IME について"]
+check("status area menu entries", list(menu), MENU_LABELS)
+
+
+def trigger(label):
+    panel.TriggerProperty(menu[label])
+    # The signal reaches fcitx5 asynchronously; give it time to act.
+    pump(0.5)
+
+
+if list(menu) == MENU_LABELS:
+    trigger("直接入力")
+    check("menu turns the IME off", key("a"), False)
+    trigger("ローマ字")
+    check("menu turns the IME on", key("a"), True)
+    key("Escape")
+    trigger("プライベートモード")
+    check("menu saves private mode", "private_mode = on" in settings.read_text(encoding="utf-8"),
+          True)
+    trigger("プライベートモード")
+    check("menu turns private mode off",
+          "private_mode = off" in settings.read_text(encoding="utf-8"), True)
 
 print("ALL PASSED" if failures == 0 else f"{failures} FAILED")
 sys.exit(1 if failures else 0)
