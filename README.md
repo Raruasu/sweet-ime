@@ -26,7 +26,7 @@
 - **Live conversion + on-device AI.** Converts naturally as you type without pressing Space. Add an optional free AI model to pick better kanji from surrounding context—including homophones, tech terms, internet slang, and VRChat vocabulary—all running locally in the background without slowing you down.
 - **Private by default.** Everything runs on your device; nothing you type is sent to the cloud. Password fields and private windows never learn, and a one-click **Private Mode** turns off learning and history completely.
 - **Seamless English inside Japanese.** Start an English word with `Shift` and keep typing Japanese right after (`Googlehakensaku` → `Googleは検索`). Everyday English words (`korehabestdesu` → `これはベストです`), URLs, and email addresses work without switching modes, and romaji typos are corrected automatically.
-- **Custom themes & transparency (Windows / Linux).** Follows your OS light/dark theme and accent color, or lets you build and save custom transparent themes. Windows also includes an animated rainbow border ("Gaming Mode").
+- **Custom themes & transparency (Windows / Linux).** Follows your OS light/dark theme and accent color, or lets you build and save custom transparent themes—plus an animated rainbow border ("Gaming Mode").
 - **One IME across all your devices.** Same conversion engine and feel on Windows, Linux (fcitx5), macOS, and Android.
 
 ---
@@ -76,6 +76,15 @@ After installing, open **設定 → AI 変換** (or **AI 変換** on Android) to
 | **sweet-zenz v1.2 small** | ~380 MB | Higher accuracy for homophones, VRChat, tech, and internet terms |
 
 > To apply a newly downloaded model: restart the apps you type in on Windows, run `fcitx5 -r` on Linux, or log out and back in on macOS.
+
+### System Requirements
+
+| | Minimum (Dictionary only) | Recommended (AI + Live Conversion) |
+|---|---|---|
+| **OS** | Windows 10 (64-bit) / macOS 15+ / Linux (64-bit, fcitx5) / Android 10+ | Windows 11 / macOS 15+ (Apple Silicon) / Linux / Android 12+ |
+| **CPU** | 64-bit processor | Modern 4+ core 64-bit CPU |
+| **RAM** | ~100 MB free (~250 MB with `xsmall`) | 4 GB+ total (512 MB+ free for `sweet-zenz v1.2 small`) |
+| **Storage** | ~100 MB free (~200 MB with `xsmall`) | ~500 MB free (with `sweet-zenz v1.2 small`) |
 
 ---
 
