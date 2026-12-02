@@ -25,6 +25,8 @@ mod single_instance;
 mod theme_page;
 mod update;
 mod update_ui;
+#[cfg(target_os = "linux")]
+mod wayland_blur;
 mod wheel;
 #[cfg(windows)]
 mod window_backdrop;
@@ -206,6 +208,8 @@ struct App {
     activation: single_instance::Activation,
     #[cfg(windows)]
     backdrop: window_backdrop::WindowBackdrop,
+    #[cfg(target_os = "linux")]
+    wayland_blur: wayland_blur::WindowBlur,
     clear_color: [f32; 4],
     opts: Options,
     user_theme: sweet_engine::UserTheme,
@@ -299,6 +303,8 @@ impl App {
             activation: single_instance::Activation::register(cc)?,
             #[cfg(windows)]
             backdrop,
+            #[cfg(target_os = "linux")]
+            wayland_blur: wayland_blur::WindowBlur::default(),
             clear_color,
             opts,
             user_theme,
@@ -427,14 +433,15 @@ impl eframe::App for App {
             self.backdrop
                 .sync(desired, colors.dark, colors.bg, colors.border)
         };
-        // Linux has no cross-desktop blur API here: make the window
-        // transparent and let the compositor show (and optionally blur) the
-        // desktop behind it.
         #[cfg(target_os = "linux")]
-        let active_backdrop = if appearance::window_translucent(self.opts.theme, &self.user_theme) {
-            appearance::BackdropMode::PlainTransparent
-        } else {
-            appearance::BackdropMode::Opaque
+        let active_backdrop = {
+            let translucent = appearance::window_translucent(self.opts.theme, &self.user_theme);
+            self.wayland_blur.sync(_frame, translucent);
+            if translucent {
+                appearance::BackdropMode::PlainTransparent
+            } else {
+                appearance::BackdropMode::Opaque
+            }
         };
         #[cfg(not(any(windows, target_os = "linux")))]
         let active_backdrop = appearance::BackdropMode::Opaque;

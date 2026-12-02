@@ -479,6 +479,7 @@ mod tests {
     fn mode_indicator_can_be_hidden() {
         unsafe {
             let p = Box::into_raw(Box::new(SweetContext::bare()));
+            (*p).stamp_checked_at = Some(std::time::Instant::now());
             assert!(sweet_mode_indicator(p));
             (*p).session.options.mode_indicator = false;
             assert!(!sweet_mode_indicator(p));

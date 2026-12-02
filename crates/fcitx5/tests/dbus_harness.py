@@ -6,6 +6,8 @@ fcitx5 on its own D-Bus session with only Sweet IME enabled, so the desktop's
 input method is not touched.
 """
 
+import os
+from pathlib import Path
 import sys
 import time
 
@@ -51,7 +53,7 @@ path, _uuid = im.CreateInputContext([("program", "sweet-harness")])
 ic = dbus.Interface(bus.get_object("org.fcitx.Fcitx5", path), "org.fcitx.Fcitx.InputContext1")
 controller = dbus.Interface(bus.get_object("org.fcitx.Fcitx5", "/controller"), "org.fcitx.Fcitx.Controller1")
 
-state = {"commit": "", "preedit": "", "candidates": [], "cursor": -1, "aux": ""}
+state = {"commit": "", "preedit": "", "candidates": [], "cursor": -1, "aux": "", "mode_tip": ""}
 
 
 def on_commit(text):
@@ -62,10 +64,11 @@ def on_preedit(spans, _cursor):
     state["preedit"] = "".join(str(s) for s, _ in spans)
 
 
-def on_ui(preedit, _cursor, _aux_up, aux_down, candidates, index, *_rest):
+def on_ui(preedit, _cursor, aux_up, aux_down, candidates, index, *_rest):
     state["candidates"] = [str(text) for _, text in candidates]
     state["cursor"] = int(index)
     state["aux"] = "".join(str(s) for s, _ in aux_down)
+    state["mode_tip"] = "".join(str(s) for s, _ in aux_up)
 
 
 ic.connect_to_signal("CommitString", on_commit)
@@ -208,6 +211,19 @@ check("chord left the IME off", key("a"), False)
 key_event("Alt_R")
 key_event("Alt_R", ALT, released=True)
 check("right Alt tap switched the IME on", key("a"), True)
+
+key("Escape")
+settings = Path(os.environ["XDG_CONFIG_HOME"]) / "sweet-ime" / "config.txt"
+for enabled in (True, False, True):
+    settings.write_text(f"mode_indicator = {'on' if enabled else 'off'}\n", encoding="utf-8")
+    pump(0.6)  # The addon checks for settings changes at most twice per second.
+    for method in ("keyboard-us", "sweetime"):
+        state["mode_tip"] = ""
+        controller.SetCurrentIM(method)
+        pump()
+        check(f"switched to {method}", str(controller.CurrentInputMethod()), method)
+        check(f"mode tip for {method} with indicator {'on' if enabled else 'off'}",
+              bool(state["mode_tip"]), enabled)
 
 print("ALL PASSED" if failures == 0 else f"{failures} FAILED")
 sys.exit(1 if failures else 0)

@@ -148,7 +148,9 @@ pub unsafe extern "C" fn sweet_is_open(p: *mut SweetContext) -> bool {
 /// `p` is a live context.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sweet_mode_indicator(p: *mut SweetContext) -> bool {
-    unsafe { ctx(p) }.session.options.mode_indicator
+    let c = unsafe { ctx(p) };
+    c.reload_settings_if_changed();
+    c.session.options.mode_indicator
 }
 
 /// # Safety

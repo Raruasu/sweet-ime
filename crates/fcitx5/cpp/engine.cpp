@@ -17,16 +17,19 @@
 #include <fcitx/addoninstance.h>
 #include <fcitx/addonmanager.h>
 #include <fcitx/candidatelist.h>
+#include <fcitx/globalconfig.h>
 #include <fcitx/inputcontext.h>
 #include <fcitx/inputcontextmanager.h>
 #include <fcitx/inputcontextproperty.h>
 #include <fcitx/inputmethodengine.h>
+#include <fcitx/inputmethodmanager.h>
 #include <fcitx/inputpanel.h>
 #include <fcitx/instance.h>
 #include <fcitx/text.h>
 #include <fcitx/userinterface.h>
 
 #include <cstdlib>
+#include <dlfcn.h>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -44,6 +47,8 @@ namespace {
 FCITX_DEFINE_LOG_CATEGORY(sweet_log, "sweetime");
 #define SWEET_DEBUG() FCITX_LOGC(sweet_log, Debug)
 #define SWEET_WARN() FCITX_LOGC(sweet_log, Warn)
+
+constexpr std::string_view SWEET_INPUT_METHOD = "sweetime";
 
 // fcitx5-configtool runs a command given as an external option itself. It
 // hands an fcitx://config/addon/ URI to a Qt config plugin instead, and
@@ -76,6 +81,7 @@ public:
         firstLetter_ = true;
     }
     bool takeFirstLetter() { return std::exchange(firstLetter_, false); }
+    bool switchedToKeyboard = false;
 
 private:
     SweetContext *ctx_;
@@ -92,6 +98,33 @@ public:
             SWEET_WARN() << "system.dict not found; Sweet IME will pass keys through";
         }
         instance_->inputContextManager().registerProperty("sweetimeState", &factory_);
+        switchWatcher_ = instance_->watchEvent(
+            fcitx::EventType::InputContextSwitchInputMethod, fcitx::EventWatcherPhase::PostInputMethod,
+            [this](fcitx::Event &base) {
+                const auto &event = static_cast<const fcitx::InputContextSwitchInputMethodEvent &>(base);
+                auto *ic = event.inputContext();
+                const auto method = instance_->inputMethod(ic);
+                if (event.oldInputMethod() == SWEET_INPUT_METHOD || method == SWEET_INPUT_METHOD) {
+                    state(ic)->switchedToKeyboard = method.starts_with("keyboard-");
+                }
+            });
+        // Older fcitx5 versions queue the same notification for display
+        // after the update event but do not expose the flush event yet.
+#ifdef SWEET_HAVE_FLUSH_UI_EVENT
+        constexpr auto panelEventType = fcitx::EventType::InputContextFlushUI;
+        using PanelEvent = fcitx::InputContextFlushUIEvent;
+#else
+        constexpr auto panelEventType = fcitx::EventType::InputContextUpdateUI;
+        using PanelEvent = fcitx::InputContextUpdateUIEvent;
+#endif
+        panelWatcher_ = instance_->watchEvent(
+            panelEventType, fcitx::EventWatcherPhase::PreInputMethod,
+            [this](fcitx::Event &base) {
+                const auto &event = static_cast<const PanelEvent &>(base);
+                if (event.component() == fcitx::UserInterfaceComponent::InputPanel) {
+                    suppressModeTip(event.inputContext());
+                }
+            });
         dispatcher_.attach(&instance_->eventLoop());
         checkForUpdate();
     }
@@ -224,6 +257,53 @@ public:
 private:
     SweetState *state(fcitx::InputContext *ic) { return ic->propertyFor(&factory_); }
 
+    void suppressModeTip(fcitx::InputContext *ic) {
+        const auto *entry = instance_->inputMethodEntry(ic);
+        if (!entry) {
+            return;
+        }
+        const auto &method = entry->uniqueName();
+        if (method != SWEET_INPUT_METHOD &&
+            (!method.starts_with("keyboard-") || !std::exchange(state(ic)->switchedToKeyboard, false))) {
+            return;
+        }
+        auto *ctx = state(ic)->ctx();
+        if (!ctx || sweet_mode_indicator(ctx)) {
+            return;
+        }
+
+        const bool compact = instance_->globalConfig().compactInputMethodInformation();
+        const auto label = compact ? instance_->inputMethodLabel(ic) : std::string();
+        const auto &name = label.empty() ? entry->name() : label;
+        const auto isModeTip = [&](const fcitx::Text &text) {
+            if (text.empty()) {
+                return false;
+            }
+            const auto message = text.toString();
+            // Group-qualified tips append the same input method name.
+            return message == name ||
+                   (!compact && instance_->inputMethodManager().groupCount() > 1 &&
+                    message.ends_with(": " + name));
+        };
+
+        auto &panel = ic->inputPanel();
+        // fcitx5 5.1.22 moved its tip from aux up to a separate overlay.
+        // Resolve the newer API at runtime for builds with older headers.
+        using GetOverlay = const fcitx::Text &(*)(const fcitx::InputPanel *);
+        using SetOverlay = void (*)(fcitx::InputPanel *, fcitx::Text);
+        static const auto getOverlay = reinterpret_cast<GetOverlay>(
+            dlsym(RTLD_DEFAULT, "_ZNK5fcitx10InputPanel14overlayMessageEv"));
+        static const auto setOverlay = reinterpret_cast<SetOverlay>(
+            dlsym(RTLD_DEFAULT, "_ZN5fcitx10InputPanel17setOverlayMessageENS_4TextE"));
+        if (getOverlay && setOverlay) {
+            if (isModeTip(getOverlay(&panel))) {
+                setOverlay(&panel, fcitx::Text());
+            }
+        } else if (isModeTip(panel.auxUp())) {
+            panel.setAuxUp(fcitx::Text());
+        }
+    }
+
     static bool allowCloud(fcitx::InputContext *ic) {
         const auto flags = ic->capabilityFlags();
         return !flags.test(fcitx::CapabilityFlag::Password) &&
@@ -304,6 +384,8 @@ private:
     fcitx::FactoryFor<SweetState> factory_;
     fcitx::EventDispatcher dispatcher_;
     SweetConfig config_;
+    std::unique_ptr<fcitx::HandlerTableEntry<fcitx::EventHandler>> switchWatcher_;
+    std::unique_ptr<fcitx::HandlerTableEntry<fcitx::EventHandler>> panelWatcher_;
 };
 
 SweetState::SweetState(SweetEngine *engine, fcitx::InputContext &ic)
