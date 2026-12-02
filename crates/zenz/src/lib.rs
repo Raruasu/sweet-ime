@@ -186,13 +186,37 @@ impl Zenz {
         draft_ids: &[u32],
     ) -> String {
         let cancel = sweet_engine::cancel::current();
-        let out = kernels::pool().install(|| {
-            model::in_pool_with(cancel, || self.generate_tokens(ids, max_tokens, draft_ids))
+        let (out, _) = kernels::pool().install(|| {
+            model::in_pool_with(cancel, || {
+                self.generate_tokens_scored(ids, max_tokens, draft_ids, false)
+            })
         });
         self.tokenizer.decode(&out)
     }
 
-    fn generate_tokens(&self, ids: &[u32], max_tokens: usize, draft_ids: &[u32]) -> Vec<u32> {
+    fn decode_with_draft_tokens_scored(
+        &self,
+        ids: &[u32],
+        max_tokens: usize,
+        draft_ids: &[u32],
+    ) -> (Vec<u32>, Option<f32>, String) {
+        let cancel = sweet_engine::cancel::current();
+        let (out, score) = kernels::pool().install(|| {
+            model::in_pool_with(cancel, || {
+                self.generate_tokens_scored(ids, max_tokens, draft_ids, true)
+            })
+        });
+        let text = self.tokenizer.decode(&out);
+        (out, score, text)
+    }
+
+    fn generate_tokens_scored(
+        &self,
+        ids: &[u32],
+        max_tokens: usize,
+        draft_ids: &[u32],
+        track_score: bool,
+    ) -> (Vec<u32>, Option<f32>) {
         let eos = self.tokenizer.eos;
         let cached = self
             .prefix_cache
@@ -217,23 +241,41 @@ impl Zenz {
             None => (self.model.new_cache(), 0),
         };
         let v = self.model.cfg.vocab_size;
-        let greedy = |logits: &[f32]| model::argmax(logits) as u32;
-        let mut next = self.model.forward_with(&ids[reuse..], &mut cache, false, greedy);
+        let greedy = |logits: &[f32]| -> (u32, f32) {
+            let tok = model::argmax(logits);
+            let lp = if track_score {
+                model::log_prob(logits, tok)
+            } else {
+                0.0
+            };
+            (tok as u32, lp)
+        };
+        let (mut next, mut next_lp) =
+            self.model.forward_with(&ids[reuse..], &mut cache, false, greedy);
         let prompt_cache_len = ids.len().saturating_sub(1);
         let mut out = Vec::new();
+        let mut total_score = 0.0f32;
+        let mut hit_eos = false;
         // Position in `draft_ids` that the output is expected to continue with.
         let mut at = 0;
         let cancelled = sweet_engine::cancel::is_cancelled;
         while out.len() < max_tokens {
-            if next == eos || cancelled() {
+            if next == eos {
+                total_score += next_lp;
+                hit_eos = true;
+                break;
+            }
+            if cancelled() {
                 break;
             }
             if max_tokens - out.len() == 1 {
                 out.push(next);
+                total_score += next_lp;
                 break;
             }
             if draft_ids.get(at) != Some(&next) {
                 out.push(next);
+                total_score += next_lp;
                 // Resynchronize after a replaced word: the draft usually
                 // continues after the next occurrence of this token.
                 if let Some(i) = draft_ids[at.min(draft_ids.len())..]
@@ -242,39 +284,56 @@ impl Zenz {
                 {
                     at += i + 1;
                 }
-                next = self.model.forward_with(&[next], &mut cache, false, greedy);
+                let (t, lp) = self.model.forward_with(&[next], &mut cache, false, greedy);
+                next = t;
+                next_lp = lp;
                 continue;
             }
             let spec = &draft_ids[at..draft_ids.len().min(at + max_tokens - out.len())];
             let base = cache.len;
-            let (kept, continuation) =
+            let (kept, spec_score, spec_eos, continuation, cont_lp) =
                 self.model.forward_with(spec, &mut cache, true, |rows| {
                     // The first token was already selected by the previous pass.
+                    let mut sc = next_lp;
                     for (i, &token) in spec.iter().enumerate().skip(1) {
-                        let predicted = greedy(&rows[(i - 1) * v..i * v]);
+                        let (predicted, lp) = greedy(&rows[(i - 1) * v..i * v]);
                         if predicted != token {
-                            return (i, predicted);
+                            return (i, sc, false, predicted, lp);
+                        }
+                        sc += lp;
+                        if token == eos {
+                            return (i + 1, sc, true, eos, 0.0);
                         }
                     }
                     let n = spec.len();
-                    let continuation = if spec[n - 1] == eos || out.len() + n == max_tokens {
-                        eos
+                    if spec[n - 1] == eos {
+                        (n, sc, true, eos, 0.0)
+                    } else if out.len() + n == max_tokens {
+                        (n, sc, false, eos, 0.0)
                     } else {
-                        greedy(&rows[(n - 1) * v..n * v])
-                    };
-                    (n, continuation)
+                        let (predicted, lp) = greedy(&rows[(n - 1) * v..n * v]);
+                        (n, sc, false, predicted, lp)
+                    }
                 });
-            let done = spec[..kept].contains(&eos);
+            total_score += spec_score;
+            let done = spec_eos || spec[..kept].contains(&eos);
+            if spec_eos {
+                hit_eos = true;
+            }
             out.extend(spec[..kept].iter().copied().filter(|&t| t != eos));
             cache.truncate(base + kept);
             next = continuation;
+            next_lp = cont_lp;
             at += kept;
             if done {
                 break;
             }
         }
-        // A cancelled pass leaves the cache incomplete.
-        if prompt_cache_len > 0 && cache.len >= prompt_cache_len && !cancelled() {
+        // A cancelled pass leaves the cache incomplete; under memory pressure,
+        // release the KV cache instead of keeping it resident.
+        if sweet_engine::system_load::state().high_memory {
+            *self.prefix_cache.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        } else if prompt_cache_len > 0 && cache.len >= prompt_cache_len && !cancelled() {
             cache.truncate(prompt_cache_len);
             cache.trim_to(64 * self.model.cfg.n_embd);
             *self.prefix_cache.lock().unwrap_or_else(|e| e.into_inner()) = Some(PrefixCache {
@@ -282,7 +341,8 @@ impl Zenz {
                 kv: cache,
             });
         }
-        out
+        let score = (track_score && hit_eos && !cancelled()).then_some(total_score);
+        (out, score)
     }
 
     /// Log-probability of each candidate (plus the end-of-sequence token)
@@ -424,7 +484,9 @@ impl Zenz {
                     .collect()
             },
         );
-        if cache.len > 0 && !sweet_engine::cancel::is_cancelled() {
+        if sweet_engine::system_load::state().high_memory {
+            *self.prefix_cache.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        } else if cache.len > 0 && !sweet_engine::cancel::is_cancelled() {
             let cached_len = cache.len.min(ids.len());
             cache.trim_to(64 * self.model.cfg.n_embd);
             *self.prefix_cache.lock().unwrap_or_else(|e| e.into_inner()) = Some(PrefixCache {
@@ -674,9 +736,9 @@ impl sweet_engine::Reranker for ZenzReranker {
             return None;
         }
         let draft_ids = self.zenz.tokenizer.encode(&normalize(&best_surface));
-        let decoded = self
+        let (raw_ids, raw_score, decoded) = self
             .zenz
-            .decode_with_draft_tokens(&prompt_ids, max_tokens, &draft_ids);
+            .decode_with_draft_tokens_scored(&prompt_ids, max_tokens, &draft_ids);
         let generated = unify_digit_width(decoded.trim());
         if sweet_engine::cancel::is_cancelled() {
             return None;
@@ -700,13 +762,30 @@ impl sweet_engine::Reranker for ZenzReranker {
             }
         }
         let generated_ids = self.zenz.tokenizer.encode(&normalize(&generated));
-        let scores = self.zenz.score_tokens(prompt_ids, &[draft_ids, generated_ids], true);
-        if sweet_engine::cancel::is_cancelled() {
-            return None;
-        }
-        let [best_score, generated_score] = scores.as_slice() else {
-            return None;
+        let (best_score, generated_score) = if generated_ids == raw_ids
+            && let Some(gen_score) = raw_score
+        {
+            let scores = self.zenz.score_tokens(prompt_ids, &[draft_ids], true);
+            if sweet_engine::cancel::is_cancelled() {
+                return None;
+            }
+            let [best_score] = scores.as_slice() else {
+                return None;
+            };
+            (*best_score, gen_score)
+        } else {
+            let scores = self
+                .zenz
+                .score_tokens(prompt_ids, &[draft_ids, generated_ids], true);
+            if sweet_engine::cancel::is_cancelled() {
+                return None;
+            }
+            let [best_score, generated_score] = scores.as_slice() else {
+                return None;
+            };
+            (*best_score, *generated_score)
         };
+        let (best_score, generated_score) = (&best_score, &generated_score);
         // Skip the lattice search if neither margin could accept this score.
         // Long readings have several ambiguous spans and rarely a dictionary
         // candidate that spells the intended sentence, so a model generation is

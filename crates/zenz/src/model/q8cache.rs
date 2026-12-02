@@ -17,9 +17,9 @@ use std::time::UNIX_EPOCH;
 use crate::kernels::Q8Matrix;
 
 /// Bump the last byte when the quantization or the layout changes.
-const MAGIC: &[u8; 8] = b"SWZQ8\0\0\x03";
+const MAGIC: &[u8; 8] = b"SWZQ8\0\0\x04";
 const HEADER: usize = 24;
-const ENTRY: usize = 32;
+const ENTRY: usize = 40;
 const SAMPLES: usize = 64;
 const SAMPLE_LEN: usize = 4096;
 
@@ -125,7 +125,7 @@ fn load(path: &Path, key: u64, shapes: &[(usize, usize)]) -> Option<Vec<Q8Matrix
             if field(0)? != k || field(1)? != n {
                 return None;
             }
-            Q8Matrix::mapped(&map, k, n, field(2)?, field(3)?)
+            Q8Matrix::mapped(&map, k, n, field(2)?, field(3)?, field(4)?)
         })
         .collect()
 }
@@ -165,8 +165,9 @@ fn write(file: File, key: u64, mats: &[Q8Matrix]) -> io::Result<()> {
     for m in mats {
         let q = end;
         let scales = align(q + m.q_len());
-        end = align(scales + m.scales_len() * 4);
-        offsets.push((q, scales));
+        let w_sum = align(scales + m.scales_len() * 4);
+        end = align(w_sum + m.w_sum_len() * 2);
+        offsets.push((q, scales, w_sum));
     }
     let mut w = Counted {
         w: BufWriter::new(file),
@@ -175,18 +176,22 @@ fn write(file: File, key: u64, mats: &[Q8Matrix]) -> io::Result<()> {
     w.put(MAGIC)?;
     w.put(&key.to_le_bytes())?;
     w.put(&(mats.len() as u64).to_le_bytes())?;
-    for (m, &(q, scales)) in mats.iter().zip(&offsets) {
-        for v in [m.k(), m.n(), q, scales] {
+    for (m, &(q, scales, w_sum)) in mats.iter().zip(&offsets) {
+        for v in [m.k(), m.n(), q, scales, w_sum] {
             w.put(&(v as u64).to_le_bytes())?;
         }
     }
-    for (m, &(q, scales)) in mats.iter().zip(&offsets) {
+    for (m, &(q, scales, w_sum)) in mats.iter().zip(&offsets) {
         w.pad_to(q)?;
         let qs = m.q();
         // SAFETY: i8 has the size and alignment of u8.
         w.put(unsafe { std::slice::from_raw_parts(qs.as_ptr() as *const u8, qs.len()) })?;
         w.pad_to(scales)?;
         for s in m.scales() {
+            w.put(&s.to_le_bytes())?;
+        }
+        w.pad_to(w_sum)?;
+        for s in m.w_sum() {
             w.put(&s.to_le_bytes())?;
         }
     }
