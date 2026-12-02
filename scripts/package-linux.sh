@@ -192,25 +192,48 @@ fi
 # An earlier archive install could leave directories owned by a non-root
 # user, who could then replace entries in them. When installing as root,
 # make Sweet IME's own directories root-owned, and in the default prefix also
-# take back shared directories that are not root's. A custom prefix may be a
-# user's home, so its shared directories are left as they are.
+# give shared directories back to root without group or other write access.
+# A custom prefix may be a user's home, so its shared directories are left as
+# they are.
+#
+# A directory is changed only when its parent is root-owned and writable by
+# root alone, so no one else can swap the path between the check and the
+# change. find lists parents first, so each parent is secured before its
+# children are checked.
 own_dir() {
     case "$1" in
         sweet-ime|sweet-ime/*|fcitx5/themes/sweet-ime-*) return 0 ;;
         *) return 1 ;;
     esac
 }
+root_only() {
+    local owner mode
+    read -r owner mode < <(/usr/bin/stat -c '%u %a' -- "$1") || return 1
+    [ "$owner" -eq 0 ] && [ $((8#$mode & 8#022)) -eq 0 ]
+}
 secure_dir() {
     local rel="$1" dst="$2"
     [ "$(/usr/bin/id -u)" -eq 0 ] || return 0
+    if ! own_dir "$rel" && [ "$CUSTOM_PREFIX" -ne 0 ]; then
+        return 0
+    fi
+    if ! root_only "$(/usr/bin/dirname -- "$dst")"; then
+        echo "Skipping $dst: its parent directory is writable by another user." >&2
+        return 0
+    fi
+    [ -d "$dst" ] && [ ! -L "$dst" ] || return 0
     if own_dir "$rel"; then
-        /usr/bin/chown root:root "$dst"
-        /usr/bin/chmod 755 "$dst"
-    elif [ "$CUSTOM_PREFIX" -eq 0 ] && [ "$(/usr/bin/stat -c %u "$dst")" -ne 0 ]; then
-        /usr/bin/chown root:root "$dst"
-        /usr/bin/chmod go-w "$dst"
+        /usr/bin/chown -h root:root -- "$dst"
+        /usr/bin/chmod 755 -- "$dst"
+    else
+        if [ "$(/usr/bin/stat -c %u -- "$dst")" -ne 0 ]; then
+            /usr/bin/chown -h root:root -- "$dst"
+        fi
+        /usr/bin/chmod go-w -- "$dst"
     fi
 }
+# The share directory itself is the parent of everything below.
+secure_dir "" "${PREFIX}/share"
 share_src="$SCRIPT_DIR/files/share"
 /usr/bin/find "$share_src" -mindepth 1 \( -type d -o -type f \) -printf '%P\0' |
     while IFS= read -r -d '' rel; do
@@ -218,9 +241,10 @@ share_src="$SCRIPT_DIR/files/share"
         dst="${PREFIX}/share/$rel"
         if [ -d "$src" ]; then
             # A symlink in place of one of our directories is replaced, not
-            # followed as root.
-            if own_dir "$rel" && [ -L "$dst" ]; then
-                /usr/bin/rm -f "$dst"
+            # followed as root, when no one else can write to its parent.
+            if own_dir "$rel" && [ -L "$dst" ] \
+                && root_only "$(/usr/bin/dirname -- "$dst")"; then
+                /usr/bin/rm -f -- "$dst"
             fi
             if [ -d "$dst" ] && [ ! -L "$dst" ]; then
                 secure_dir "$rel" "$dst"

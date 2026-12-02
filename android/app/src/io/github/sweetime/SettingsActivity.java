@@ -108,11 +108,13 @@ public final class SettingsActivity extends Activity {
         SettingsActivity active;
 
         /**
-         * Restores an install that a previous process started. Only a session
-         * the installer still holds is restored, together with the busy state,
-         * so a retry cannot replace the record while it is outstanding. A
-         * record without a live session (staging interrupted, or an install
-         * that already finished) is cleared.
+         * Restores an install that a previous process started. The token and
+         * id are restored whenever they were saved, so a result that arrives
+         * after the installer has dropped the session is still accepted. The
+         * busy state is restored only for a committed session the installer
+         * still holds, so a retry cannot replace it while it is outstanding.
+         * A session that was never committed belongs to a process that died
+         * while staging; nothing will report its result, so it is abandoned.
          */
         void loadPendingSession(Context ctx) {
             // This process is staging or already tracks an install.
@@ -120,10 +122,7 @@ public final class SettingsActivity extends Activity {
             android.content.SharedPreferences p = Prefs.keyboard(ctx);
             int savedSession = p.getInt(PREF_SESSION, -1);
             String savedToken = p.getString(PREF_TOKEN, null);
-            if (savedToken == null || savedToken.isEmpty()) {
-                if (savedSession != -1) clearInstallSession(ctx);
-                return;
-            }
+            if (savedToken == null || savedToken.isEmpty()) return;
             android.content.pm.PackageInstaller.SessionInfo info = null;
             if (savedSession != -1) {
                 try {
@@ -132,24 +131,23 @@ public final class SettingsActivity extends Activity {
                     info = null;
                 }
             }
-            // A session that was never committed belongs to a process that
-            // died while staging; nothing will report its result.
-            if (info != null && android.os.Build.VERSION.SDK_INT >= 31 && !info.isCommitted()) {
-                try {
-                    ctx.getPackageManager().getPackageInstaller().abandonSession(savedSession);
-                } catch (RuntimeException e) {
-                    // Already gone.
+            if (savedSession == -1 || (info != null && !info.isCommitted())) {
+                if (info != null) {
+                    try {
+                        ctx.getPackageManager().getPackageInstaller().abandonSession(savedSession);
+                    } catch (RuntimeException e) {
+                        // Already gone.
+                    }
                 }
-                info = null;
-            }
-            if (info == null) {
                 clearInstallSession(ctx);
                 return;
             }
             installingSession = savedSession;
             installToken = savedToken;
-            updating = true;
-            progress = "インストールの確認を待っています…";
+            if (info != null) {
+                updating = true;
+                progress = "インストールの確認を待っています…";
+            }
         }
 
         String beginInstallSession(Context ctx) {

@@ -2182,6 +2182,38 @@ fn text_typed_in_private_mode_stays_private_after_it_is_turned_off() {
 }
 
 #[test]
+fn private_text_stays_private_through_undo_and_implicit_commits() {
+    let Some(c) = converter() else { return };
+    // Undoing a private commit restores a private reading.
+    let mut s = plain();
+    s.options.private_mode = true;
+    type_str(&mut s, &c, "kyou");
+    assert!(s.handle(&c, Key::Space));
+    assert!(s.handle(&c, Key::Enter));
+    assert_eq!(s.take_commit(), "今日");
+    assert!(s.handle(&c, Key::UndoCommit));
+    s.options.private_mode = false;
+    assert!(s.handle(&c, Key::Space));
+    assert!(s.handle(&c, Key::Enter));
+    assert_eq!(s.take_commit(), "今日");
+    assert!(s.reportable_commit().is_none());
+
+    // A key typed during a private conversion commits it and starts a new,
+    // private composition.
+    let mut s = plain();
+    s.options.private_mode = true;
+    type_str(&mut s, &c, "kyou");
+    assert!(s.handle(&c, Key::Space));
+    type_str(&mut s, &c, "kyou");
+    assert_eq!(s.take_commit(), "今日");
+    s.options.private_mode = false;
+    assert!(s.handle(&c, Key::Space));
+    assert!(s.handle(&c, Key::Enter));
+    assert_eq!(s.take_commit(), "今日");
+    assert!(s.reportable_commit().is_none());
+}
+
+#[test]
 fn direct_suggestion_pick_is_not_feedback() {
     let Some(c) = converter() else { return };
     let mut s = Session::new();

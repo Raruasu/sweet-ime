@@ -409,6 +409,8 @@ struct LastCommit {
     raw: String,
     literal: bool,
     reportable: bool,
+    /// The composition was typed under restriction (see `Composing::private`).
+    private: bool,
     feedback_eligible: bool,
     original_candidate: Option<String>,
 }
@@ -449,10 +451,10 @@ impl Session {
         self.private || self.options.private_mode || self.comp.private
     }
 
-    /// Marks the composition as restricted while keys are typed under
-    /// restriction.
+    /// Marks the active composition as restricted while keys are typed
+    /// under restriction.
     fn note_restriction(&mut self) {
-        if self.private || self.options.private_mode {
+        if (self.private || self.options.private_mode) && self.is_active() {
             self.comp.private = true;
         }
     }
@@ -787,6 +789,8 @@ impl Session {
         if key == Key::UndoCommit {
             let Some(last) = last.filter(|_| self.options.undo_commit && !self.is_active()) else { return false };
             self.comp = Composing::default();
+            // The restored reading keeps the restriction it was typed under.
+            self.comp.private = last.private;
             if !last.literal && romaji::to_hiragana(&last.raw) == last.kana {
                 for c in last.raw.chars() {
                     self.comp.composer.push(c);
@@ -820,6 +824,8 @@ impl Session {
         let before = self.commit_state();
         let consumed = self.handle_key(conv, key);
         self.remember_commit(before);
+        // The key may have committed the old composition and started a new one.
+        self.note_restriction();
         consumed
     }
 
@@ -878,6 +884,7 @@ impl Session {
                 raw,
                 literal,
                 reportable: !restricted,
+                private: restricted,
                 feedback_eligible,
                 original_candidate,
             });
@@ -1046,7 +1053,10 @@ impl Session {
         let word = &text[..end];
         self.commit
             .push_str(english::canonical_spelling(word).unwrap_or(word));
+        // The rest stays in the composition, with its restriction.
+        let private = self.comp.private;
         self.comp = Composing::default();
+        self.comp.private = private && end < text.len();
         for ch in text[end..].chars() {
             self.comp.composer.push(ch);
             self.comp.raw.push(ch);

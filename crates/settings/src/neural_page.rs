@@ -268,19 +268,19 @@ const LEGACY_SWEET_LABEL: &str = "sweet-small";
 /// file tells them apart.
 const SWEET_V12_SHA256: &str = "ad62fa265d0b08911e6bedc20c484ab6ae0f9ae6e1d887a0fd4d5b388be83a90";
 
-fn is_sweet_v12(path: &Path) -> bool {
+/// Whether `path` holds sweet-zenz v1.2, or `None` if it could not be read.
+fn is_sweet_v12(path: &Path) -> Option<bool> {
     use sha2::{Digest, Sha256};
-    let Ok(mut f) = std::fs::File::open(path) else {
-        return false;
-    };
     use std::io::Read;
+    let mut f = std::fs::File::open(path).ok()?;
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; 1 << 20];
     loop {
         match f.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => hasher.update(&buf[..n]),
-            Err(_) => return false,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return None,
         }
     }
     let hex: String = hasher
@@ -288,7 +288,7 @@ fn is_sweet_v12(path: &Path) -> bool {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();
-    hex == SWEET_V12_SHA256
+    Some(hex == SWEET_V12_SHA256)
 }
 
 /// Gives a sweet-zenz model stored under the shared legacy name its
@@ -298,17 +298,21 @@ fn migrate_legacy_sweet_once(data_dir: &Path) {
     DONE.call_once(|| migrate_legacy_sweet(data_dir, is_sweet_v12));
 }
 
-fn migrate_legacy_sweet(data_dir: &Path, is_v12: impl Fn(&Path) -> bool) {
+/// A file that cannot be read keeps its legacy name or label, so it is
+/// classified on a later run rather than taken for v1.
+fn migrate_legacy_sweet(data_dir: &Path, is_v12: impl Fn(&Path) -> Option<bool>) {
     let version = |path: &Path| {
-        if is_v12(path) {
+        Some(if is_v12(path)? {
             ModelKind::SweetSmall
         } else {
             ModelKind::SweetSmallV1
-        }
+        })
     };
     let stored = data_dir.join(LEGACY_SWEET_FILE);
-    if stored.exists() {
-        let target = data_dir.join(version(&stored).stored_filename());
+    if stored.exists()
+        && let Some(kind) = version(&stored)
+    {
+        let target = data_dir.join(kind.stored_filename());
         if !target.exists() {
             let _ = std::fs::rename(&stored, &target);
         }
@@ -322,8 +326,9 @@ fn migrate_legacy_sweet(data_dir: &Path, is_v12: impl Fn(&Path) -> bool) {
         let active = data_dir.join("zenz.swz");
         if let Some(fp) = file_fingerprint(&active)
             && rest.split_whitespace().eq([fp.0.to_string(), fp.1.clone()])
+            && let Some(kind) = version(&active)
         {
-            let marker = format_marker(ActiveModel::Builtin(version(&active)), &fp);
+            let marker = format_marker(ActiveModel::Builtin(kind), &fp);
             let _ = write_marker_raw(data_dir, Some(&marker));
         }
     }
@@ -1480,7 +1485,7 @@ mod tests {
             Some(&format!("{LEGACY_SWEET_LABEL} {} {}", fp.0, fp.1)),
         )
         .unwrap();
-        let is_v12 = |path: &Path| std::fs::read(path).unwrap()[0] == 12;
+        let is_v12 = |path: &Path| Some(std::fs::read(path).unwrap()[0] == 12);
         migrate_legacy_sweet(&dir, is_v12);
         assert!(!dir.join(LEGACY_SWEET_FILE).exists());
         let inv = inspect_models(&dir);
@@ -1502,8 +1507,15 @@ mod tests {
             ModelSlot::Active(380_000_000)
         );
 
+        // A model that cannot be read keeps its legacy name.
+        let dir3 = temp_dir("legacy-sweet-unreadable");
+        write(&dir3.join(LEGACY_SWEET_FILE), 1);
+        migrate_legacy_sweet(&dir3, |_| None);
+        assert!(dir3.join(LEGACY_SWEET_FILE).exists());
+
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&dir2);
+        let _ = std::fs::remove_dir_all(&dir3);
     }
 
     #[test]
@@ -1511,8 +1523,8 @@ mod tests {
         let dir = temp_dir("v12-hash");
         let path = dir.join("model.swz");
         std::fs::write(&path, b"not the model").unwrap();
-        assert!(!is_sweet_v12(&path));
-        assert!(!is_sweet_v12(&dir.join("missing.swz")));
+        assert_eq!(is_sweet_v12(&path), Some(false));
+        assert_eq!(is_sweet_v12(&dir.join("missing.swz")), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

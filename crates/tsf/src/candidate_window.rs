@@ -459,15 +459,16 @@ impl State {
             || (self.fade_enabled && self.shown_at.elapsed().as_secs_f32() * 1000.0 < FADE_MS)
     }
 
-    /// Whether the visible window still has an intermediate size, which
-    /// happens when the resize ends between sampling and applying it.
+    /// Whether the visible window is not yet placed at its target size: the
+    /// resize ended between sampling and applying it, or Windows did not
+    /// apply the last placement.
     fn pending_size(&self) -> bool {
         let target_w = (self.size_to.0 * self.scale).round().max(1.0) as i32;
         let target_h = (self.size_to.1 * self.scale).round().max(1.0) as i32;
         self.visible
             && self
-                .last_rect
-                .is_some_and(|(_, _, w, h)| w != target_w || h != target_h)
+                .placed_rect
+                .is_none_or(|(_, _, w, h)| w != target_w || h != target_h)
     }
 }
 
@@ -1961,7 +1962,8 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
                     let w_px = (cur_w * st.scale).round().max(1.0) as i32;
                     let h_px = (cur_h * st.scale).round().max(1.0) as i32;
                     let rect = placement.rect(w_px, h_px);
-                    if st.last_rect != Some(rect) {
+                    // Also place again when the last placement failed.
+                    if st.last_rect != Some(rect) || st.placed_rect != Some(rect) {
                         st.last_rect = Some(rect);
                         Some(rect)
                     } else {
