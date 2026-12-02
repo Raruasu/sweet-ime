@@ -150,7 +150,11 @@ impl Converter {
                 let Some(feature) = crate::user_dict::pos_feature(&w.pos) else {
                     return;
                 };
-                let id = self.dict.pos_id(feature).unwrap_or(self.dict.unknown_id());
+                let id = self
+                    .user_pos_ids
+                    .iter()
+                    .find_map(|&(f, id)| (f == feature).then_some(id))
+                    .unwrap_or_else(|| self.dict.pos_id(feature).unwrap_or(self.dict.unknown_id()));
                 let base = self
                     .dict
                     .lookup_entries(&text[pos..pos + l])
@@ -587,10 +591,17 @@ impl Converter {
         let bundled = crate::english::romaji_reading_index();
         for (start, _) in text.char_indices() {
             let rest = &text[start..];
+            let mut has_ascii = false;
             for (i, c) in rest.char_indices() {
                 let len = i + c.len_utf8();
                 if len > bundled.max_len {
                     break;
+                }
+                if c.is_ascii_alphabetic() {
+                    has_ascii = true;
+                }
+                if !has_ascii {
+                    continue;
                 }
                 for &(reading, spelling) in bundled.lookup_all(&rest[..len]) {
                     let end = start + len;
@@ -627,10 +638,17 @@ impl Converter {
         let index = crate::english::word_index();
         for (start, _) in text.char_indices() {
             let rest = &text[start..];
+            let mut has_ascii = false;
             for (i, c) in rest.char_indices() {
                 let end = i + c.len_utf8();
                 if end > index.max_len {
                     break;
+                }
+                if c.is_ascii_alphabetic() {
+                    has_ascii = true;
+                }
+                if !has_ascii {
+                    continue;
                 }
                 if let Some(word) = index.get(&rest[..end]) {
                     // The loanword first when there is one (ベスト, then best).
@@ -890,12 +908,13 @@ impl Converter {
             // typed at the same place: たま -> 多摩 must not turn たまにする
             // into 多摩にする. Longer nouns (上二ケ, 京野) are mostly rare names.
             let mut longest = 0;
-            self.dict.common_prefix(&text[pos..], |l, d| {
-                // Dictionaries without POS features keep the old behavior.
-                if self.dict.is_known_non_noun(d.lid) {
-                    longest = longest.max(l);
-                }
-            });
+            self.dict
+                .common_prefix_costs_after(&text[pos..], 0, |l, lid, _, _| {
+                    // Dictionaries without POS features keep the old behavior.
+                    if self.dict.is_known_non_noun(lid) {
+                        longest = longest.max(l);
+                    }
+                });
             for &(l, e) in hits.iter() {
                 let bonus = if l < longest {
                     0.0

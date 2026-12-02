@@ -123,6 +123,8 @@ pub struct Converter {
     release_phrase_pos: Option<(u16, u16)>,
     /// Cached POS ids for `(family_name, given_name)` to filter full-name predictions.
     full_name_pos: Option<(u16, u16)>,
+    /// Cached POS ids for user dictionary POS features (avoids linear `pos_id` scans).
+    user_pos_ids: Vec<(&'static str, u16)>,
     /// Runtime switches (see [`Converter::configure`]).
     rerank_on: AtomicBool,
     learning_on: AtomicBool,
@@ -154,6 +156,14 @@ impl Converter {
         let full_name_pos = dict
             .pos_id("名詞,固有名詞,人名,姓,*,*,*")
             .zip(dict.pos_id("名詞,固有名詞,人名,名,*,*,*"));
+        let unknown = dict.unknown_id();
+        let mut user_pos_ids: Vec<(&'static str, u16)> = Vec::new();
+        for &(_, feature) in crate::user_dict::POS {
+            if !feature.is_empty() && !user_pos_ids.iter().any(|&(f, _)| f == feature) {
+                let id = dict.pos_id(feature).unwrap_or(unknown);
+                user_pos_ids.push((feature, id));
+            }
+        }
         Self {
             dict,
             reranker: None,
@@ -163,6 +173,7 @@ impl Converter {
             noun_pos,
             release_phrase_pos,
             full_name_pos,
+            user_pos_ids,
             rerank_on: AtomicBool::new(true),
             learning_on: AtomicBool::new(true),
             private_mode_on: AtomicBool::new(false),
@@ -231,6 +242,7 @@ impl Converter {
         self.private_mode_on.store(options.private_mode, Relaxed);
         self.configure(options.neural, options.learning && !options.private_mode);
         self.set_english_words(options.english_words, options.english_katakana);
+        crate::system_load::set_enabled(options.auto_low_load);
     }
 
     /// Whether learned words and the user dictionary are ignored. Set by
@@ -294,8 +306,8 @@ impl Converter {
         let conn_row = previous.and_then(|rid| self.dict.connection_row_le(rid));
         let mut top: Vec<(i32, usize, &str)> = Vec::with_capacity(need + 1);
         let mut order = 0usize;
-        self.dict.for_each_completion(prefix, 3000, |reading, e| {
-            let extra_penalty = 700 * reading[prefix.len()..].chars().count() as i32;
+        self.dict.for_each_completion_lazy(prefix, 3000, |extra_chars, e| {
+            let extra_penalty = 700 * extra_chars as i32;
             if extra_penalty == 0 {
                 return false;
             }
@@ -310,21 +322,26 @@ impl Converter {
             };
             let score = base_score + connection;
             if top.len() == need && score >= top[need - 1].0 {
-                return true;
+                // Entries per reading are sorted by cost ascending; with no
+                // connection cost, no later homophone can beat `top[need - 1]`.
+                return previous.is_some();
             }
-            if out.iter().any(|existing| existing == e.surface) {
+            let Some(surface) = e.surface() else {
+                return true;
+            };
+            if out.iter().any(|existing| existing == surface) {
                 return true;
             }
             let cur_order = order;
             order += 1;
-            if let Some(existing) = top.iter_mut().find(|x| x.2 == e.surface) {
+            if let Some(existing) = top.iter_mut().find(|x| x.2 == surface) {
                 if (score, cur_order) < (existing.0, existing.1) {
                     existing.0 = score;
                     existing.1 = cur_order;
                     top.sort_unstable_by_key(|&(s, o, _)| (s, o));
                 }
             } else {
-                top.push((score, cur_order, e.surface));
+                top.push((score, cur_order, surface));
                 top.sort_unstable_by_key(|&(s, o, _)| (s, o));
                 top.truncate(need);
             }

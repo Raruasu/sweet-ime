@@ -536,6 +536,16 @@ impl Session {
         Preedit { text, caret, spans }
     }
 
+    /// Kind of candidate list currently open, without cloning the candidates.
+    pub fn candidate_list_kind(&self) -> Option<ListKind> {
+        match self.conv.as_ref() {
+            None if self.comp.suggestions.is_empty() => None,
+            None => Some(ListKind::Suggestion),
+            Some(cv) if !cv.window => None,
+            Some(_) => Some(ListKind::Conversion),
+        }
+    }
+
     pub fn candidates(&self) -> Option<CandidateList> {
         let Some(cv) = self.conv.as_ref() else {
             if self.comp.suggestions.is_empty() {
@@ -752,6 +762,21 @@ impl Session {
             self.undo = Some(last.text);
             self.refresh(conv);
             return true;
+        }
+        if self.conv.is_none()
+            && matches!(
+                key,
+                Key::Backspace
+                    | Key::Delete
+                    | Key::Left
+                    | Key::Right
+                    | Key::Home
+                    | Key::End
+                    | Key::Escape
+                    | Key::KanaVariant
+            )
+        {
+            return self.handle_key(conv, key);
         }
         let before = self.commit_state();
         let consumed = self.handle_key(conv, key);

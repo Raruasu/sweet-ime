@@ -95,6 +95,9 @@ pub struct Options {
     /// A word started with Shift ends by itself once Japanese follows it
     /// ("Googlehakensaku" -> Google, then はけんさく).
     pub shift_one_word: bool,
+    /// Automatically reduce CPU/memory usage (neural live refinement, threads,
+    /// typo budget, and animations) when the system is under heavy load.
+    pub auto_low_load: bool,
 }
 
 impl Default for Options {
@@ -125,6 +128,7 @@ impl Default for Options {
             english_words: true,
             english_katakana: true,
             shift_one_word: true,
+            auto_low_load: true,
         }
     }
 }
@@ -176,6 +180,7 @@ impl Options {
                 "english_words" => o.english_words = on,
                 "english_katakana" => o.english_katakana = on,
                 "shift_one_word" => o.shift_one_word = on,
+                "auto_low_load" => o.auto_low_load = on,
                 _ => {}
             }
         }
@@ -211,6 +216,7 @@ impl Options {
              english_words = {}
              english_katakana = {}
              shift_one_word = {}
+             auto_low_load = {}
 ",
             b(self.live_conversion),
             self.live_debounce_ms.min(MAX_LIVE_DEBOUNCE_MS),
@@ -236,6 +242,7 @@ impl Options {
             b(self.english_words),
             b(self.english_katakana),
             b(self.shift_one_word),
+            b(self.auto_low_load),
         )
     }
 }
@@ -282,6 +289,7 @@ mod tests {
             english_words: true,
             english_katakana: false,
             shift_one_word: false,
+            auto_low_load: false,
         };
         assert_eq!(Options::parse(&o.to_text()), o);
         assert_eq!(Options::parse("live_debounce_ms = 0").live_debounce_ms, 0);

@@ -806,6 +806,15 @@ impl App {
             setting_divider(ui);
             setting_row(
                 ui,
+                "高負荷時に自動で低負荷モードにする",
+                "PC の CPU やメモリの負荷が高いとき、AI ライブ変換・並列スレッド数・誤字補正時間・アニメーションを自動で抑えます。",
+                |ui| {
+                    changed |= toggle(ui, &mut self.opts.auto_low_load).changed();
+                },
+            );
+            setting_divider(ui);
+            setting_row(
+                ui,
                 "Simeji クラウド変換",
                 "スペース変換時にひと文節のかなを Simeji へ送信し、顔文字を候補に追加します。",
                 |ui| {

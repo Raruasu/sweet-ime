@@ -173,6 +173,8 @@ enum CostReuse<'a> {
 #[derive(Default)]
 struct CostPrefix {
     text: String,
+    /// Byte length of the leading all-kana prefix of `text`.
+    kana_prefix_len: usize,
     /// Extras as pushed (start, end, lid, rid, cost), sorted.
     extras: Vec<(usize, usize, u16, u16, i32)>,
     /// `preds[offsets[pos]..offsets[pos + 1]]`: (rid, best) of the nodes
@@ -188,6 +190,10 @@ impl CostPrefix {
     fn reset(&mut self, text: &str, extras: &[Extra]) {
         self.text.clear();
         self.text.push_str(text);
+        self.kana_prefix_len = text
+            .char_indices()
+            .find(|&(_, c)| !is_kana(c))
+            .map_or(text.len(), |(i, _)| i);
         self.extras.clear();
         self.extras.extend(
             extras
@@ -224,8 +230,10 @@ impl CostPrefix {
             shared += a.len_utf8();
         }
         // A run of other characters is one node up to the next kana, so it
-        // may reach past the shared part.
-        if shared == 0 || !self.text.chars().chain(text.chars()).all(is_kana) {
+        // may reach past the shared part. Restrict reuse to the leading
+        // all-kana prefix so neither string can have a non-kana run crossing
+        // `shared`.
+        if shared == 0 || shared > self.kana_prefix_len {
             return 0;
         }
         scratch.clear();
@@ -1044,6 +1052,24 @@ impl Converter {
                 }
             };
             if preds.is_empty() || lat.begin_head[pos] == NONE {
+                continue;
+            }
+            if let &[(rid, cost)] = preds {
+                if let Some(row) = self.dict.connection_row_le(rid) {
+                    let mut id = lat.begin_head[pos];
+                    while id != NONE {
+                        let node = &mut lat.nodes[id as usize];
+                        node.best = cost + i32::from(row[node.lid as usize]) + node.wcost;
+                        id = lat.begin_next[id as usize];
+                    }
+                } else {
+                    let mut id = lat.begin_head[pos];
+                    while id != NONE {
+                        let node = &mut lat.nodes[id as usize];
+                        node.best = cost + self.dict.connection(rid, node.lid) + node.wcost;
+                        id = lat.begin_next[id as usize];
+                    }
+                }
                 continue;
             }
             successors.clear();

@@ -43,6 +43,9 @@ impl Session {
     /// The reading and left context of the live conversion shown now, for
     /// refining it in the background (e.g. with a neural reranker).
     pub fn live_request(&self) -> Option<(String, String)> {
+        if self.options.auto_low_load && crate::system_load::state().is_low_load() {
+            return None;
+        }
         let live = self
             .comp
             .live
@@ -91,10 +94,13 @@ impl Session {
     pub(super) fn refresh(&mut self, conv: &Converter) {
         let c = &mut self.comp;
         let previous_typo = c.live_typo.take();
-        c.live = None;
+        let prev_live = c.live.take();
+        let prev_english = c.live_english;
+        let prev_pending = c.live_pending;
+        let prev_typo_suggestion = c.typo_suggestion.is_some();
+        let prev_suggestions = std::mem::take(&mut c.suggestions);
         c.live_english = false;
         c.live_pending = false;
-        c.suggestions.clear();
         // Tab opens the current suggestions as a conversion list. Keep the
         // corrected reading until that list is confirmed or dismissed.
         if self.conv.is_none() {
@@ -228,6 +234,7 @@ impl Session {
             }
             return;
         }
+        let mut reused_live_and_suggestions = false;
         if live {
             // Lattice only: this runs on every keystroke.
             let (live_settled, live_kana) = match &c.live_typo {
@@ -236,7 +243,8 @@ impl Session {
             };
             // Pending keys that end an English word ("linux" keeps
             // its x pending) convert with it.
-            let with_pending = (live_kana != live_settled)
+            let with_pending = (live_kana != live_settled
+                && english::has_spelling_suffix(&live_kana, listed))
                 .then(|| conv.convert(&live_kana, &[], 1).into_iter().next())
                 .flatten()
                 .filter(|r| {
@@ -249,23 +257,47 @@ impl Session {
                         })
                 });
             c.live_pending = with_pending.is_some();
-            let used_preconverted = c.live_typo.is_none() && !c.live_pending;
-            live_best = with_pending.or_else(|| {
-                if used_preconverted && let Some(conv_settled) = preconverted_settled.take() {
-                    Some(conv_settled)
-                } else {
-                    conv.convert(live_settled, &[], 1).into_iter().next()
+            // When a pending consonant did not change `live_settled` (and no
+            // new typo/pending spelling intervened), reuse the previous settled
+            // live conversion and suggestions directly.
+            let can_reuse = with_pending.is_none()
+                && !c.composer.pending().is_empty()
+                && !prev_english
+                && !prev_pending
+                && !prev_typo_suggestion
+                && c.live_typo.is_none()
+                && correction.is_none()
+                && prev_live
+                    .as_ref()
+                    .is_some_and(|prev| prev.reading == live_settled);
+            if can_reuse {
+                c.live = prev_live;
+                if suggest && !prev_suggestions.is_empty() {
+                    c.suggestions = prev_suggestions;
+                    reused_live_and_suggestions = true;
                 }
-            });
-            let reading = if c.live_pending {
-                live_kana
             } else {
-                live_settled.to_owned()
-            };
-            c.live = live_best.as_ref().map(|r| LiveConversion {
-                surface: stable_live(c.refined.as_ref(), &reading, r),
-                reading,
-            });
+                let used_preconverted = c.live_typo.is_none() && !c.live_pending;
+                live_best = with_pending.or_else(|| {
+                    if used_preconverted && let Some(conv_settled) = preconverted_settled.take() {
+                        Some(conv_settled)
+                    } else {
+                        conv.convert(live_settled, &[], 1).into_iter().next()
+                    }
+                });
+                let reading = if c.live_pending {
+                    live_kana
+                } else {
+                    live_settled.to_owned()
+                };
+                c.live = live_best.as_ref().map(|r| LiveConversion {
+                    surface: stable_live(c.refined.as_ref(), &reading, r),
+                    reading,
+                });
+            }
+        }
+        if reused_live_and_suggestions {
+            return;
         }
         if suggest && self.options.calculator {
             if let Some(value) = special::calculator_candidates(&settled).into_iter().next() {
@@ -286,6 +318,7 @@ impl Session {
                     if surface != shown && c.suggestions.len() < SUGGESTION_LIMIT {
                         c.suggestions.push(surface);
                     }
+                    live_best = Some(best);
                 }
             }
             c.suggestions.extend(

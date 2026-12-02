@@ -5,11 +5,12 @@ use serde_json::{Value, json};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const MAX_RECORDS: usize = 32;
 const BATCH_WINDOW: Duration = Duration::from_secs(60);
+const CONSENT_TTL: Duration = Duration::from_secs(1);
 
 /// Only a compiled-in HTTPS Worker destination can turn on collection.
 pub fn endpoint() -> Option<&'static str> {
@@ -53,8 +54,40 @@ fn valid_invite(invite: &str) -> bool {
 #[derive(Clone, PartialEq, Eq)]
 pub struct Consent(String);
 
+struct ConsentCache {
+    checked_at: Instant,
+    value: Option<Consent>,
+}
+
+fn consent_cache() -> &'static Mutex<Option<ConsentCache>> {
+    static CACHE: OnceLock<Mutex<Option<ConsentCache>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
+}
+
+fn invalidate_consent_cache() {
+    if let Ok(mut guard) = consent_cache().lock() {
+        *guard = None;
+    }
+}
+
 pub fn consent() -> Option<Consent> {
-    consent_at(&consent_path()?)
+    endpoint()?;
+    let now = Instant::now();
+    if let Ok(guard) = consent_cache().lock()
+        && let Some(entry) = guard.as_ref()
+        && now.duration_since(entry.checked_at) < CONSENT_TTL
+    {
+        return entry.value.clone();
+    }
+    let path = consent_path()?;
+    let value = consent_at(&path);
+    if let Ok(mut guard) = consent_cache().lock() {
+        *guard = Some(ConsentCache {
+            checked_at: now,
+            value: value.clone(),
+        });
+    }
+    value
 }
 
 /// The consent stored in `path`, for frontends whose settings screen does not
@@ -101,7 +134,9 @@ pub fn enable_at(path: &Path, invite: &str) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    crate::user_file::write(path, &format!("{invite}\n{url}\n{}", stamp.as_nanos()))
+    let res = crate::user_file::write(path, &format!("{invite}\n{url}\n{}", stamp.as_nanos()));
+    invalidate_consent_cache();
+    res
 }
 
 pub fn disable() -> io::Result<()> {
@@ -112,10 +147,12 @@ pub fn disable() -> io::Result<()> {
 }
 
 pub fn disable_at(path: &Path) -> io::Result<()> {
-    match std::fs::remove_file(path) {
+    let res = match std::fs::remove_file(path) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
         _ => Ok(()),
-    }
+    };
+    invalidate_consent_cache();
+    res
 }
 
 /// What the debug menu shows about this process's uploads. Holds no

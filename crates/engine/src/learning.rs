@@ -4,7 +4,7 @@
 //!
 //! Line format: `reading \t surface \t lid \t rid \t count \t last_used_unix`
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -24,7 +24,7 @@ pub struct Learned {
 
 #[derive(Default)]
 pub struct UserHistory {
-    entries: HashMap<String, Vec<Learned>>,
+    entries: BTreeMap<String, Vec<Learned>>,
     max_reading_len: usize,
     path: Option<PathBuf>,
     mtime: Option<SystemTime>,
@@ -403,8 +403,11 @@ impl UserHistory {
     pub fn predictive(&self, prefix: &str) -> Vec<(&str, &Learned)> {
         let mut v: Vec<(&str, &Learned)> = self
             .entries
-            .iter()
-            .filter(|(r, _)| r.len() > prefix.len() && r.starts_with(prefix))
+            .range::<str, _>((
+                std::ops::Bound::Excluded(prefix),
+                std::ops::Bound::Unbounded,
+            ))
+            .take_while(|(r, _)| r.starts_with(prefix))
             .flat_map(|(r, es)| es.iter().map(move |e| (r.as_str(), e)))
             .collect();
         v.sort_by(|a, b| b.1.last.cmp(&a.1.last));

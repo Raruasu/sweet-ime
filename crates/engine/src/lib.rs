@@ -18,6 +18,7 @@ mod word_keys;
 pub mod session;
 pub mod simeji;
 pub mod special;
+pub mod system_load;
 pub mod text_file;
 pub mod theme;
 pub mod typo;
