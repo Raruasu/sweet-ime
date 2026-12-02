@@ -201,13 +201,16 @@ impl TextService_Impl {
     }
 
     /// Re-reads options and key bindings if the settings app changed them.
-    fn reload_settings_if_changed(&self) {
+    /// Pass `force = true` on thread focus so changes made in the settings app
+    /// take effect immediately upon returning to an app.
+    fn reload_settings_if_changed(&self, force: bool) {
         let now = std::time::Instant::now();
         {
             let Ok(mut st) = self.st.try_borrow_mut() else { return };
-            if st
-                .settings_checked_at
-                .is_some_and(|t| now.saturating_duration_since(t) < std::time::Duration::from_millis(500))
+            if !force
+                && st
+                    .settings_checked_at
+                    .is_some_and(|t| now.saturating_duration_since(t) < std::time::Duration::from_millis(500))
             {
                 return;
             }
@@ -348,7 +351,7 @@ impl TextService_Impl {
     /// The taskbar mode button was clicked or its menu chose a command.
     fn on_button_event(&self, event: ButtonEvent) {
         let _ = crate::guard(|| {
-            self.reload_settings_if_changed();
+            self.reload_settings_if_changed(false);
             match event {
                 ButtonEvent::LeftClick => self.handle_toggle(None, Toggle::Toggle),
                 ButtonEvent::RightClick(pt) => self.show_taskbar_menu(pt),
@@ -691,7 +694,7 @@ impl TextService_Impl {
     }
 
     fn handle_toggle(&self, ctx: Option<&ITfContext>, t: Toggle) {
-        self.reload_settings_if_changed();
+        self.reload_settings_if_changed(false);
         let open = self.is_open();
         let new = match t {
             Toggle::Toggle => !open,
@@ -972,7 +975,7 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
             st.tested_key = None;
         }
         let _ = crate::guard(|| {
-            self.reload_settings_if_changed();
+            self.reload_settings_if_changed(false);
             Ok(())
         });
         Ok(())
@@ -1127,7 +1130,7 @@ impl ITfThreadFocusSink_Impl for TextService_Impl {
             if let Ok(mut st) = self.st.try_borrow_mut() {
                 st.thread_focused = true;
             }
-            self.reload_settings_if_changed();
+            self.reload_settings_if_changed(true);
             Ok(())
         });
         Ok(())
