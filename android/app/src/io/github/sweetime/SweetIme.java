@@ -71,6 +71,8 @@ public final class SweetIme extends InputMethodService implements KeyboardView.L
     private long cloudRequestId;
     private UndoTarget undoTarget;
     private TextView panelTitle;
+    private View settingsGearButton;
+    private boolean optionsReloadedInStartInput;
     private String[] candidateItems = new String[0];
     private Typeface displayFont = Typeface.DEFAULT;
     private boolean candidatesExpanded;
@@ -454,7 +456,8 @@ public final class SweetIme extends InputMethodService implements KeyboardView.L
         hwCandidateScroll = scroll;
         hwCandidateRow = row;
         if (candidateItems.length > 0) {
-            populateCandidateRow(hwCandidateRow, hwCandidateScroll, candidateItems, selectedCandidate, false);
+            populateCandidateRow(hwCandidateRow, hwCandidateScroll, candidateItems, selectedCandidate,
+                    false, true, -1);
         }
         return root;
     }
@@ -551,6 +554,7 @@ public final class SweetIme extends InputMethodService implements KeyboardView.L
         if (ctx != 0) {
             Native.reloadOptions(ctx);
             Native.reset(ctx);
+            optionsReloadedInStartInput = true;
         }
         composing = false;
         composingLength = 0;
@@ -600,13 +604,21 @@ public final class SweetIme extends InputMethodService implements KeyboardView.L
             boolean fontChanged = configureKeyboard();
             clipboardPanel.setInputActive(true, privateField);
             if (fontChanged && candidateItems.length > 0) {
-                showCandidates(candidateItems, selectedCandidate, false);
+                if (candidatesExpanded) renderExpandedCandidates();
+                populateCandidateRow(candidateRow, candidateScroll, candidateItems, selectedCandidate,
+                        true, true, -1);
             } else if (candidatesExpanded) {
                 renderExpandedCandidates();
             }
             if (clipboardOpen) clipboardPanel.open(theme);
         }
-        if (ctx != 0) Native.reloadOptions(ctx);
+        if (ctx != 0) {
+            if (optionsReloadedInStartInput) {
+                optionsReloadedInStartInput = false;
+            } else {
+                Native.reloadOptions(ctx);
+            }
+        }
         if (keyboard != null) {
             keyboard.setEnglish(english);
             // A Shift tapped in the previous editor must not carry over.
@@ -1331,6 +1343,14 @@ public final class SweetIme extends InputMethodService implements KeyboardView.L
         clipboardButton.invalidate();
     }
 
+    private final View.OnClickListener candidateClickListener = v -> {
+        Object tag = v.getTag();
+        if (tag instanceof Integer) {
+            cancelCloud();
+            if (ctx != 0) apply(Native.select(ctx, (Integer) tag));
+        }
+    };
+
     private void renderExpandedCandidates() {
         expandedCandidates.removeAllViews();
         for (int i = 0; i < candidateItems.length; i++) {
@@ -1338,16 +1358,30 @@ public final class SweetIme extends InputMethodService implements KeyboardView.L
         }
     }
 
+    private void styleStripCandidate(TextView view, int index, boolean isSelected, Theme t) {
+        view.setTag(index);
+        view.setText(candidateItems[index]);
+        view.setTextColor(t.text);
+        if (isSelected) {
+            view.setBackgroundColor(t.focus);
+        } else {
+            view.setBackground(null);
+        }
+        view.setTypeface(displayFont, isSelected ? Typeface.BOLD : Typeface.NORMAL);
+    }
+
     private TextView candidateView(int index, boolean expanded) {
         Theme t = currentTheme();
         TextView view = new TextView(this);
-        view.setText(candidateItems[index]);
         view.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
-        view.setTextColor(t.text);
         view.setGravity(Gravity.CENTER);
         view.setMinWidth(dp(44));
         view.setPadding(dp(12), 0, dp(12), 0);
+        view.setOnClickListener(candidateClickListener);
         if (expanded) {
+            view.setTag(index);
+            view.setText(candidateItems[index]);
+            view.setTextColor(t.text);
             view.setMinHeight(dp(44));
             view.setMaxLines(2);
             view.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -1355,44 +1389,85 @@ public final class SweetIme extends InputMethodService implements KeyboardView.L
             background.setCornerRadius(dp(8));
             background.setColor(index == selectedCandidate ? t.focus : t.key);
             view.setBackground(background);
-        } else if (index == selectedCandidate) {
-            view.setBackgroundColor(t.focus);
+            view.setTypeface(displayFont, index == selectedCandidate ? Typeface.BOLD : Typeface.NORMAL);
+        } else {
+            styleStripCandidate(view, index, index == selectedCandidate, t);
         }
-        view.setTypeface(displayFont, index == selectedCandidate ? Typeface.BOLD : Typeface.NORMAL);
-        view.setOnClickListener(v -> {
-            cancelCloud();
-            if (ctx != 0) apply(Native.select(ctx, index));
-        });
         return view;
     }
 
     private void populateCandidateRow(LinearLayout row, HorizontalScrollView scroll,
-                                      String[] items, int selected, boolean showSettingsWhenEmpty) {
+                                      String[] items, int selected, boolean showSettingsWhenEmpty,
+                                      boolean newItems, int prevSelected) {
         if (row == null || scroll == null) return;
         Theme t = currentTheme();
-        row.removeAllViews();
         if (items.length == 0) {
             if (showSettingsWhenEmpty) {
-                View gear = iconButton(() -> Icons.SETTINGS, "設定", () -> {
-                    android.content.Intent i = new android.content.Intent(this, SettingsActivity.class);
-                    i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
-                    startActivity(i);
-                });
-                row.addView(gear, new LinearLayout.LayoutParams(
-                        dp(52), ViewGroup.LayoutParams.MATCH_PARENT));
+                if (settingsGearButton == null) {
+                    settingsGearButton = iconButton(() -> Icons.SETTINGS, "設定", () -> {
+                        android.content.Intent i = new android.content.Intent(this, SettingsActivity.class);
+                        i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+                        startActivity(i);
+                    });
+                }
+                if (row.getChildCount() != 1 || row.getChildAt(0) != settingsGearButton) {
+                    row.removeAllViews();
+                    if (settingsGearButton.getParent() instanceof ViewGroup) {
+                        ((ViewGroup) settingsGearButton.getParent()).removeView(settingsGearButton);
+                    }
+                    row.addView(settingsGearButton, new LinearLayout.LayoutParams(
+                            dp(52), ViewGroup.LayoutParams.MATCH_PARENT));
+                }
+            } else if (row.getChildCount() > 0) {
+                row.removeAllViews();
             }
             scroll.scrollTo(0, 0);
             return;
         }
-        for (int i = 0; i < items.length; i++) {
-            row.addView(candidateView(i, false), new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT));
-            if (i + 1 < items.length) {
-                View sep = new View(this);
-                sep.setBackgroundColor(t.specialKey);
-                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(1), dp(20));
-                lp.gravity = Gravity.CENTER_VERTICAL;
-                row.addView(sep, lp);
+        int wantedChildren = items.length * 2 - 1;
+        if (!newItems && row.getChildCount() == wantedChildren) {
+            if (prevSelected >= 0 && prevSelected < items.length && prevSelected != selected) {
+                View prevView = row.getChildAt(prevSelected * 2);
+                if (prevView instanceof TextView) {
+                    prevView.setBackground(null);
+                    ((TextView) prevView).setTypeface(displayFont, Typeface.NORMAL);
+                }
+            }
+            if (selected >= 0 && selected < items.length && selected != prevSelected) {
+                View selView = row.getChildAt(selected * 2);
+                if (selView instanceof TextView) {
+                    selView.setBackgroundColor(t.focus);
+                    ((TextView) selView).setTypeface(displayFont, Typeface.BOLD);
+                }
+            }
+        } else {
+            if (row.getChildCount() == 1 && row.getChildAt(0) == settingsGearButton) {
+                row.removeViewAt(0);
+            }
+            int currentCount = row.getChildCount();
+            if (currentCount > wantedChildren) {
+                row.removeViews(wantedChildren, currentCount - wantedChildren);
+            }
+            for (int i = 0; i < items.length; i++) {
+                int viewIdx = i * 2;
+                if (viewIdx < row.getChildCount() && row.getChildAt(viewIdx) instanceof TextView) {
+                    styleStripCandidate((TextView) row.getChildAt(viewIdx), i, i == selected, t);
+                } else {
+                    row.addView(candidateView(i, false), new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                }
+                if (i + 1 < items.length) {
+                    int sepIdx = viewIdx + 1;
+                    if (sepIdx < row.getChildCount()) {
+                        row.getChildAt(sepIdx).setBackgroundColor(t.specialKey);
+                    } else {
+                        View sep = new View(this);
+                        sep.setBackgroundColor(t.specialKey);
+                        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(1), dp(20));
+                        lp.gravity = Gravity.CENTER_VERTICAL;
+                        row.addView(sep, lp);
+                    }
+                }
             }
         }
         if (selected >= 0) {
@@ -1417,6 +1492,7 @@ public final class SweetIme extends InputMethodService implements KeyboardView.L
 
     private void showCandidates(String[] items, int selected, boolean suggestions) {
         boolean newItems = !java.util.Arrays.equals(candidateItems, items);
+        int prevSelected = selectedCandidate;
         candidateItems = items;
         selectedCandidate = selected;
         if (hidingInput) return;
@@ -1427,13 +1503,13 @@ public final class SweetIme extends InputMethodService implements KeyboardView.L
                 renderExpandedCandidates();
                 if (newItems) expandedScroll.scrollTo(0, 0);
             }
-            populateCandidateRow(candidateRow, candidateScroll, items, selected, true);
+            populateCandidateRow(candidateRow, candidateScroll, items, selected, true, newItems, prevSelected);
         }
         boolean showHw = !isInputViewShown() && items.length > 0;
         setCandidatesViewShown(showHw);
         if (hwCandidateRow != null) {
             populateCandidateRow(hwCandidateRow, hwCandidateScroll,
-                    showHw ? items : new String[0], showHw ? selected : -1, false);
+                    showHw ? items : new String[0], showHw ? selected : -1, false, newItems, prevSelected);
         }
     }
 }

@@ -110,7 +110,11 @@ pub fn converter() -> Option<Arc<Converter>> {
 /// (downloaded, removed, or AI conversion turned on or off), and applies
 /// the settings.
 pub fn refresh_converter() {
-    let Some(dict) = DICT_PATH.get() else { return };
+    let _ = refresh_converter_with_options();
+}
+
+fn refresh_converter_with_options() -> Option<sweet_engine::Options> {
+    let dict = DICT_PATH.get()?;
     paths::apply_romaji_table();
     let o = paths::load_options();
     let zenz = wanted_zenz(o.neural);
@@ -118,7 +122,7 @@ pub fn refresh_converter() {
     if let Some(s) = slot.as_ref() {
         if s.zenz == zenz {
             s.conv.apply_options(&o);
-            return;
+            return Some(o);
         }
     }
     // A model that fails to load leaves the dictionary-only converter.
@@ -130,6 +134,7 @@ pub fn refresh_converter() {
             zenz: zenz.filter(|_| loaded),
         });
     }
+    Some(o)
 }
 
 /// Converts `hf_dir` (config.json, model.safetensors, vocab.json,
@@ -350,10 +355,7 @@ impl Context {
         }
         // With the list open, digits pick candidates on the desktop; on the
         // number row they type digits.
-        let listed = self
-            .session
-            .candidates()
-            .is_some_and(|l| l.kind == ListKind::Conversion);
+        let listed = self.session.candidate_list_kind() == Some(ListKind::Conversion);
         if listed && matches!(key, Key::Char(c) if c.is_ascii_digit()) {
             // The commit text stays queued for the snapshot.
             self.session.commit_all();
@@ -450,8 +452,8 @@ impl Context {
 
     /// Reads the settings file again (the settings screen wrote it).
     pub fn reload_options(&mut self) {
-        refresh_converter();
-        self.session.options = paths::load_options();
+        self.session.options =
+            refresh_converter_with_options().unwrap_or_else(paths::load_options);
         self.set_private(self.private_field);
     }
 
@@ -515,9 +517,7 @@ impl Context {
 
     /// Whether a conversion is shown (Space picks the next candidate).
     pub fn converting(&self) -> bool {
-        self.session
-            .candidates()
-            .is_some_and(|l| l.kind == ListKind::Conversion)
+        self.session.candidate_list_kind() == Some(ListKind::Conversion)
     }
 
     pub fn set_left_context(&mut self, text: &str) {
@@ -545,30 +545,17 @@ impl Context {
         self.typed = self.typed_items();
         let p = self.session.preedit();
         let u16_at = |byte: usize| p.text[..byte.min(p.text.len())].encode_utf16().count();
-        let spans: Vec<String> = p
-            .spans
-            .iter()
-            .map(|&(a, b, attr)| {
-                let attr = match attr {
-                    SpanAttr::Input => 0,
-                    SpanAttr::Converted => 1,
-                    SpanAttr::Focused => 2,
-                };
-                format!("{},{},{attr}", u16_at(a), u16_at(b))
-            })
-            .collect();
         let (kind, selected, session_items) = match self.session.candidates() {
             Some(list) => match list.kind {
-                ListKind::Conversion => (0, Some(list.selected), list.items),
-                ListKind::Suggestion => (1, None, list.items),
+                ListKind::Conversion => (0u8, Some(list.selected), list.items),
+                ListKind::Suggestion => (1u8, None, list.items),
             },
-            None => (1, None, Vec::new()),
+            None => (1u8, None, Vec::new()),
         };
-        self.listed = (0..session_items.len())
-            .filter(|&i| {
-                !self.typed.contains(&session_items[i]) && !self.cloud.contains(&session_items[i])
-            })
-            .collect();
+        self.listed.clear();
+        self.listed.extend((0..session_items.len()).filter(|&i| {
+            !self.typed.contains(&session_items[i]) && !self.cloud.contains(&session_items[i])
+        }));
         self.cloud.retain(|item| !self.typed.contains(item));
         let items: Vec<&String> = self
             .typed
@@ -580,19 +567,45 @@ impl Context {
             .and_then(|index| session_items.get(index))
             .and_then(|item| items.iter().position(|shown| *shown == item))
             .map_or(-1, |index| index as i64);
-        let clean = |s: &str| s.replace([FIELD, ITEM], "");
-        let items: Vec<String> = items.iter().map(|s| clean(s)).collect();
-        [
-            clean(&commit),
-            clean(&p.text),
-            u16_at(p.caret).to_string(),
-            spans.join(";"),
-            kind.to_string(),
-            selected.to_string(),
-            items.join(&ITEM.to_string()),
-            u8::from(undoable).to_string(),
-        ]
-        .join(&FIELD.to_string())
+        let push_clean = |out: &mut String, s: &str| {
+            if !s.contains([FIELD, ITEM]) {
+                out.push_str(s);
+            } else {
+                for ch in s.chars() {
+                    if ch != FIELD && ch != ITEM {
+                        out.push(ch);
+                    }
+                }
+            }
+        };
+        use std::fmt::Write as _;
+        let mut out = String::with_capacity(commit.len() + p.text.len() + items.len() * 12 + 32);
+        push_clean(&mut out, &commit);
+        out.push(FIELD);
+        push_clean(&mut out, &p.text);
+        out.push(FIELD);
+        let _ = write!(out, "{}", u16_at(p.caret));
+        out.push(FIELD);
+        for (idx, &(a, b, attr)) in p.spans.iter().enumerate() {
+            if idx > 0 {
+                out.push(';');
+            }
+            let attr = match attr {
+                SpanAttr::Input => 0u8,
+                SpanAttr::Converted => 1u8,
+                SpanAttr::Focused => 2u8,
+            };
+            let _ = write!(out, "{},{},{attr}", u16_at(a), u16_at(b));
+        }
+        let _ = write!(out, "{FIELD}{kind}{FIELD}{selected}{FIELD}");
+        for (idx, item) in items.iter().enumerate() {
+            if idx > 0 {
+                out.push(ITEM);
+            }
+            push_clean(&mut out, item);
+        }
+        let _ = write!(out, "{FIELD}{}", u8::from(undoable));
+        out
     }
 }
 

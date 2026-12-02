@@ -46,6 +46,7 @@ pub struct ModeIndicator {
     hwnd: HWND,
     /// The window the badge was created for, if any.
     owner: Option<HWND>,
+    visible: std::cell::Cell<bool>,
 }
 
 fn register_class() {
@@ -108,7 +109,11 @@ impl ModeIndicator {
             }
             Err(e) => return Err(e),
         };
-        Ok(Self { hwnd, owner })
+        Ok(Self {
+            hwnd,
+            owner,
+            visible: std::cell::Cell::new(false),
+        })
     }
 
     /// The window the badge was created for.
@@ -148,12 +153,16 @@ impl ModeIndicator {
             }
             crate::debug_log!("mode badge: shown at ({x}, {y}) {width}x{size}");
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            self.visible.set(true);
             let _ = KillTimer(Some(hwnd), TIMER_FADE);
             SetTimer(Some(hwnd), TIMER_HOLD, HOLD_MS, None);
         }
     }
 
     pub fn hide(&self) {
+        if !self.visible.replace(false) {
+            return;
+        }
         unsafe {
             let _ = KillTimer(Some(self.hwnd), TIMER_HOLD);
             let _ = KillTimer(Some(self.hwnd), TIMER_FADE);

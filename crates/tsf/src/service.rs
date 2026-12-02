@@ -68,6 +68,10 @@ struct State {
     modifier_context: Option<ITfContext>,
     /// Settings file times when last loaded.
     settings_stamp: crate::SettingsStamp,
+    /// When the settings files were last checked.
+    settings_checked_at: Option<std::time::Instant>,
+    /// Cached open/close state while `openclose_sink` is advised.
+    open_cached: Option<bool>,
     /// The per-application settings turn the IME off in this application.
     app_off: bool,
     /// Open/close compartment event sink: (compartment source, cookie).
@@ -76,6 +80,9 @@ struct State {
     preserved: Vec<(GUID, TF_PRESERVEDKEY, Toggle)>,
     /// Looks taken for the composition's position since it was last found.
     relayout_tries: u32,
+    /// Key translated during `OnTestKeyDown`, reused by the immediately
+    /// following `OnKeyDown` to avoid calling `GetKeyboardState` + `ToUnicode` twice.
+    tested_key: Option<(u32, isize, Input)>,
 }
 
 /// GUID of the `i`-th preserved key.
@@ -141,7 +148,7 @@ impl TextService_Impl {
         }
     }
 
-    fn is_open(&self) -> bool {
+    fn query_open(&self) -> bool {
         let st = self.st.borrow();
         let Some(tm) = &st.thread_mgr else { return false };
         unsafe {
@@ -151,6 +158,22 @@ impl TextService_Impl {
                 .map(|v| i32::try_from(&v).unwrap_or(0) != 0)
                 .unwrap_or(false)
         }
+    }
+
+    fn is_open(&self) -> bool {
+        if let Ok(st) = self.st.try_borrow()
+            && st.openclose_sink.is_some()
+            && let Some(open) = st.open_cached
+        {
+            return open;
+        }
+        let open = self.query_open();
+        if let Ok(mut st) = self.st.try_borrow_mut()
+            && st.openclose_sink.is_some()
+        {
+            st.open_cached = Some(open);
+        }
+        open
     }
 
     fn set_open(&self, open: bool) {
@@ -167,6 +190,11 @@ impl TextService_Impl {
                 let _ = c.SetValue(tid, &VARIANT::from(open as i32));
             }
         }
+        if let Ok(mut st) = self.st.try_borrow_mut()
+            && st.openclose_sink.is_some()
+        {
+            st.open_cached = Some(open);
+        }
         if let Some(b) = button {
             b.set_open(open);
         }
@@ -174,6 +202,17 @@ impl TextService_Impl {
 
     /// Re-reads options and key bindings if the settings app changed them.
     fn reload_settings_if_changed(&self) {
+        let now = std::time::Instant::now();
+        {
+            let Ok(mut st) = self.st.try_borrow_mut() else { return };
+            if st
+                .settings_checked_at
+                .is_some_and(|t| now.saturating_duration_since(t) < std::time::Duration::from_millis(500))
+            {
+                return;
+            }
+            st.settings_checked_at = Some(now);
+        }
         let stamp = crate::settings_stamp();
         let Ok(mut st) = self.st.try_borrow_mut() else { return };
         if st.settings_stamp != stamp {
@@ -430,16 +469,6 @@ impl TextService_Impl {
             return None;
         }
         keys::translate(&st.keymap, vk, lparam, st.session.is_active())
-    }
-
-    /// Whether the key-down event would be consumed.
-    fn wants_key(&self, vk: u32, lparam: isize) -> bool {
-        let key = match self.translate(vk, lparam) {
-            None => return false,
-            Some(Input::Toggle(_)) => return true,
-            Some(Input::Key(k)) => k,
-        };
-        self.allows_key(key)
     }
 
     fn note_key_press(&self, ctx: Option<&ITfContext>, vk: u32, lparam: isize) -> bool {
@@ -849,6 +878,7 @@ impl ITfTextInputProcessorEx_Impl for TextService_Impl {
                 st.candidate_font = sweet_engine::paths::load_candidate_font();
                 st.keymap = sweet_engine::paths::load_keymap();
                 st.settings_stamp = crate::settings_stamp();
+                st.settings_checked_at = Some(std::time::Instant::now());
                 st.app_off = app_mode == AppMode::Off;
                 let imm = st.thread_mgr.as_ref().is_some_and(immersive);
                 crate::debug_log!("activate: immersive={imm}");
@@ -919,8 +949,11 @@ impl ITfCompartmentEventSink_Impl for TextService_Impl {
             return Ok(());
         }
         let _ = crate::guard(|| {
-            let open = self.is_open();
-            let button = self.st.try_borrow().ok().and_then(|st| st.mode_button.clone());
+            let open = self.query_open();
+            let button = self.st.try_borrow_mut().ok().and_then(|mut st| {
+                st.open_cached = Some(open);
+                st.mode_button.clone()
+            });
             if let Some(b) = button {
                 b.set_open(open);
             }
@@ -936,6 +969,7 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
         if let Ok(mut st) = self.st.try_borrow_mut() {
             st.modifier_tap = ModifierTap::default();
             st.modifier_context = None;
+            st.tested_key = None;
         }
         let _ = crate::guard(|| {
             self.reload_settings_if_changed();
@@ -946,8 +980,28 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
 
     fn OnTestKeyDown(&self, pic: Ref<ITfContext>, wparam: WPARAM, lparam: LPARAM) -> Result<BOOL> {
         crate::guard(|| {
-            let modifier = self.note_key_press(pic.as_ref(), wparam.0 as u32, lparam.0);
-            let wants = !modifier && self.wants_key(wparam.0 as u32, lparam.0);
+            let vk = wparam.0 as u32;
+            let lp = lparam.0;
+            let modifier = self.note_key_press(pic.as_ref(), vk, lp);
+            let mut cached = None;
+            let wants = if modifier {
+                false
+            } else {
+                match self.translate(vk, lp) {
+                    Some(input @ Input::Toggle(_)) => {
+                        cached = Some((vk, lp, input));
+                        true
+                    }
+                    Some(input @ Input::Key(k)) if self.allows_key(k) => {
+                        cached = Some((vk, lp, input));
+                        true
+                    }
+                    _ => false,
+                }
+            };
+            if let Ok(mut st) = self.st.try_borrow_mut() {
+                st.tested_key = cached;
+            }
             crate::key_log!("test key 0x{:02X} -> {wants}", wparam.0);
             Ok(BOOL(wants as i32))
         })
@@ -973,11 +1027,19 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
     fn OnKeyDown(&self, pic: Ref<ITfContext>, wparam: WPARAM, lparam: LPARAM) -> Result<BOOL> {
         crate::guard(|| {
             let vk = wparam.0 as u32;
+            let lp = lparam.0;
             crate::key_log!("key down 0x{vk:02X}");
-            if self.note_key_press(pic.as_ref(), vk, lparam.0) {
+            let cached = self
+                .st
+                .try_borrow_mut()
+                .ok()
+                .and_then(|mut st| st.tested_key.take())
+                .filter(|&(cvk, clp, _)| cvk == vk && clp == lp)
+                .map(|(_, _, input)| input);
+            if self.note_key_press(pic.as_ref(), vk, lp) {
                 return Ok(BOOL(0));
             }
-            match self.translate(vk, lparam.0) {
+            match cached.or_else(|| self.translate(vk, lp)) {
                 Some(input) => self.handle_input(pic, input),
                 None => Ok(BOOL(0)),
             }

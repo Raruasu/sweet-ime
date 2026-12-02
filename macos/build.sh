@@ -52,7 +52,7 @@ for arch in arm64 x86_64; do
     target="$rust_arch-apple-darwin"
     cargo build --locked --release --target "$target" -p sweet-macos -p sweet-settings -p sweet-zenz
     binaries="$CARGO_TARGET_DIR/$target/release"
-    xcrun clang -arch "$arch" -fobjc-arc -Wall -Wextra -Wno-unused-parameter \
+    xcrun clang -O2 -arch "$arch" -fobjc-arc -Wall -Wextra -Wno-unused-parameter \
         macos/main.m macos/candidate_panel.m "$binaries/libsweet_macos.a" -o "$work/SweetIME-$arch" \
         -framework AppKit -framework Carbon -framework CoreFoundation -framework InputMethodKit \
         -framework QuartzCore -framework Security \

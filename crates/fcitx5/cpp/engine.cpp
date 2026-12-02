@@ -29,6 +29,7 @@
 #include <cstdlib>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -127,10 +128,10 @@ public:
         }
         const uint32_t sym = static_cast<uint32_t>(key.sym());
         const uint32_t unicode = fcitx::Key::keySymToUnicode(key.sym());
-        if (!event.isRelease() && !sweet_is_active(ctx)) {
-            setLeftContext(ic, ctx);
-        }
-        if (!event.isRelease()) {
+        if (!event.isRelease() && !key.isModifier() && sweet_is_open(ctx)) {
+            if (!sweet_is_active(ctx)) {
+                setLeftContext(ic, ctx);
+            }
             sweet_set_feedback_field(ctx, feedbackField(ic));
             sweet_set_private(ctx, privateField(ic));
         }
@@ -325,14 +326,15 @@ private:
 };
 
 void SweetEngine::updateUI(fcitx::InputContext *ic, SweetContext *ctx) {
-    const std::string commit = sweet_commit_text(ctx);
-    if (!commit.empty()) {
+    const char *commit = sweet_commit_text(ctx);
+    if (commit && commit[0] != '\0') {
         ic->commitString(commit);
     }
     auto &panel = ic->inputPanel();
     panel.reset();
 
-    const std::string pre = sweet_preedit_text(ctx);
+    const char *prePtr = sweet_preedit_text(ctx);
+    const std::string_view pre = prePtr ? std::string_view(prePtr) : std::string_view{};
     fcitx::Text text;
     const uint32_t spans = sweet_preedit_span_count(ctx);
     for (uint32_t i = 0; i < spans; ++i) {
@@ -345,7 +347,7 @@ void SweetEngine::updateUI(fcitx::InputContext *ic, SweetContext *ctx) {
         if (attr == SWEET_SPAN_FOCUSED) {
             fmt |= fcitx::TextFormatFlag::HighLight;
         }
-        text.append(pre.substr(start, end - start), fmt);
+        text.append(std::string(pre.substr(start, end - start)), fmt);
     }
     text.setCursor(static_cast<int>(sweet_preedit_caret(ctx)));
     if (ic->capabilityFlags().test(fcitx::CapabilityFlag::Preedit)) {
@@ -356,16 +358,26 @@ void SweetEngine::updateUI(fcitx::InputContext *ic, SweetContext *ctx) {
 
     const uint32_t n = sweet_candidate_count(ctx);
     if (n > 0) {
+        static constexpr const char *kNumberLabels[] = {
+            "1. ", "2. ", "3. ", "4. ", "5. ", "6. ", "7. ", "8. ", "9. ",
+        };
         const bool suggestion = sweet_candidate_kind(ctx) == 1;
         const uint32_t first = sweet_candidate_page_start(ctx);
         auto list = std::make_unique<fcitx::CommonCandidateList>();
         list->setLayoutHint(fcitx::CandidateLayoutHint::Vertical);
         list->setPageSize(static_cast<int>(n));
         std::vector<std::string> labels;
+        labels.reserve(n);
         for (uint32_t i = 0; i < n; ++i) {
             list->append<SweetCandidateWord>(this, sweet_candidate(ctx, i), first + i);
             // Digits type text while predictions are shown, so no labels.
-            labels.push_back(suggestion ? "" : std::to_string(i + 1) + ". ");
+            if (suggestion) {
+                labels.emplace_back();
+            } else if (i < std::size(kNumberLabels)) {
+                labels.emplace_back(kNumberLabels[i]);
+            } else {
+                labels.push_back(std::to_string(i + 1) + ". ");
+            }
         }
         list->setLabels(labels);
         const int cursor = sweet_candidate_cursor(ctx);

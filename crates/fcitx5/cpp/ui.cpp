@@ -232,6 +232,15 @@ double easeOutCubic(double t) {
 class SweetPanelRenderer {
 public:
     SweetPanelRenderer() { reloadConfig(); }
+    ~SweetPanelRenderer() {
+        if (measureLayout_) g_object_unref(measureLayout_);
+        if (measureCr_) cairo_destroy(measureCr_);
+        if (measureSurf_) cairo_surface_destroy(measureSurf_);
+        if (smallDesc_) pango_font_description_free(smallDesc_);
+        if (fontDesc_) pango_font_description_free(fontDesc_);
+    }
+    SweetPanelRenderer(const SweetPanelRenderer &) = delete;
+    SweetPanelRenderer &operator=(const SweetPanelRenderer &) = delete;
 
     void reloadConfig() {
         sweet_ui_load_theme(&theme_);
@@ -512,17 +521,9 @@ public:
         roundedRectPath(cr, cardX, cardY, cardW, cardH, CORNER_RADIUS);
         cairo_clip(cr);
 
-        PangoFontDescription *fontDesc = pango_font_description_from_string(prefs_.font.c_str());
-        PangoFontDescription *smallDesc = pango_font_description_copy(fontDesc);
-        if (pango_font_description_get_size(smallDesc) > 0) {
-            const int sz = pango_font_description_get_size(smallDesc);
-            const int smallSz = std::max(8 * PANGO_SCALE, static_cast<int>(sz * 0.78));
-            if (pango_font_description_get_size_is_absolute(smallDesc)) {
-                pango_font_description_set_absolute_size(smallDesc, smallSz);
-            } else {
-                pango_font_description_set_size(smallDesc, smallSz);
-            }
-        }
+        ensureFonts();
+        PangoFontDescription *fontDesc = fontDesc_;
+        PangoFontDescription *smallDesc = smallDesc_;
 
         PangoLayout *layout = pango_cairo_create_layout(cr);
         const double padV = static_cast<double>(theme_.panel_padding);
@@ -652,8 +653,6 @@ public:
         }
 
         g_object_unref(layout);
-        pango_font_description_free(smallDesc);
-        pango_font_description_free(fontDesc);
         cairo_restore(cr); // pop card clip
         cairo_restore(cr);
     }
@@ -697,35 +696,54 @@ private:
                !snap_.aux_up.empty();
     }
 
-    void measure() {
-        itemRects_.clear();
-        cairo_surface_t *tmp = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1, 1);
-        cairo_t *cr = cairo_create(tmp);
-        PangoLayout *layout = pango_cairo_create_layout(cr);
-        PangoFontDescription *fontDesc = pango_font_description_from_string(prefs_.font.c_str());
-        PangoFontDescription *smallDesc = pango_font_description_copy(fontDesc);
-        if (pango_font_description_get_size(smallDesc) > 0) {
-            const int sz = pango_font_description_get_size(smallDesc);
+    void ensureFonts() {
+        if (fontDesc_ && cachedFont_ == prefs_.font) {
+            return;
+        }
+        if (smallDesc_) pango_font_description_free(smallDesc_);
+        if (fontDesc_) pango_font_description_free(fontDesc_);
+        cachedFont_ = prefs_.font;
+        fontDesc_ = pango_font_description_from_string(prefs_.font.c_str());
+        smallDesc_ = pango_font_description_copy(fontDesc_);
+        if (pango_font_description_get_size(smallDesc_) > 0) {
+            const int sz = pango_font_description_get_size(smallDesc_);
             const int smallSz = std::max(8 * PANGO_SCALE, static_cast<int>(sz * 0.78));
-            if (pango_font_description_get_size_is_absolute(smallDesc)) {
-                pango_font_description_set_absolute_size(smallDesc, smallSz);
+            if (pango_font_description_get_size_is_absolute(smallDesc_)) {
+                pango_font_description_set_absolute_size(smallDesc_, smallSz);
             } else {
-                pango_font_description_set_size(smallDesc, smallSz);
+                pango_font_description_set_size(smallDesc_, smallSz);
             }
         }
+    }
+
+    void ensureMeasureContext() {
+        if (!measureSurf_) {
+            measureSurf_ = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1, 1);
+            measureCr_ = cairo_create(measureSurf_);
+            measureLayout_ = pango_cairo_create_layout(measureCr_);
+        }
+    }
+
+    void measure() {
+        itemRects_.clear();
+        ensureFonts();
+        ensureMeasureContext();
+        PangoLayout *layout = measureLayout_;
+        PangoFontDescription *fontDesc = fontDesc_;
+        PangoFontDescription *smallDesc = smallDesc_;
 
         const double padV = static_cast<double>(theme_.panel_padding);
         const double padH = padV + 4.0;
         const double contentPad = std::max(4.0, padV - 1.0);
 
         double headW = 0.0, headH = 0.0;
+        int auxUpW = 0, auxUpH = 0;
         if (!snap_.aux_up.empty()) {
             pango_layout_set_font_description(layout, fontDesc);
             pango_layout_set_text(layout, snap_.aux_up.c_str(), -1);
-            int w = 0, h = 0;
-            pango_layout_get_pixel_size(layout, &w, &h);
-            headW = std::max(headW, w + 2.0 * padH);
-            headH += h + 6.0;
+            pango_layout_get_pixel_size(layout, &auxUpW, &auxUpH);
+            headW = std::max(headW, auxUpW + 2.0 * padH);
+            headH += auxUpH + 6.0;
         }
         if (!snap_.preedit.empty()) {
             pango_layout_set_font_description(layout, fontDesc);
@@ -780,12 +798,8 @@ private:
         double cardW = 0.0;
         double cardH = 0.0;
         if (indicatorOnly()) {
-            pango_layout_set_font_description(layout, fontDesc);
-            pango_layout_set_text(layout, snap_.aux_up.c_str(), -1);
-            int w = 0, h = 0;
-            pango_layout_get_pixel_size(layout, &w, &h);
-            cardH = h + 2.0 * INDICATOR_PAD_V;
-            cardW = std::max(cardH, w + 2.0 * INDICATOR_PAD_H);
+            cardH = auxUpH + 2.0 * INDICATOR_PAD_V;
+            cardW = std::max(cardH, auxUpW + 2.0 * INDICATOR_PAD_H);
         } else if (prefs_.vertical) {
             const double innerW = std::max({MIN_PANEL_W, headW, footW, maxItemW});
             double y = SHADOW_PAD + contentPad + headH;
@@ -810,16 +824,16 @@ private:
 
         width_ = static_cast<int>(std::ceil(cardW + 2.0 * SHADOW_PAD));
         height_ = static_cast<int>(std::ceil(cardH + 2.0 * SHADOW_PAD));
-
-        g_object_unref(layout);
-        pango_font_description_free(smallDesc);
-        pango_font_description_free(fontDesc);
-        cairo_destroy(cr);
-        cairo_surface_destroy(tmp);
     }
 
     SweetUiTheme theme_{};
     ClassicUIPrefs prefs_;
+    std::string cachedFont_;
+    PangoFontDescription *fontDesc_ = nullptr;
+    PangoFontDescription *smallDesc_ = nullptr;
+    cairo_surface_t *measureSurf_ = nullptr;
+    cairo_t *measureCr_ = nullptr;
+    PangoLayout *measureLayout_ = nullptr;
     PanelSnapshot snap_;
     std::vector<RectF> itemRects_;
     int width_ = 0;
@@ -907,30 +921,42 @@ public:
         x = std::clamp(x, 0, std::max(0, static_cast<int>(screen_->width_in_pixels) - w));
         y = std::clamp(y, 0, std::max(0, static_cast<int>(screen_->height_in_pixels) - h));
 
-        const uint32_t cfg[] = {
-            static_cast<uint32_t>(x),
-            static_cast<uint32_t>(y),
-            static_cast<uint32_t>(w),
-            static_cast<uint32_t>(h),
-            XCB_STACK_MODE_ABOVE,
-        };
-        xcb_configure_window(
-            conn_, win_,
-            XCB_CONFIG_WINDOW_X | XCB_CONFIG_WINDOW_Y | XCB_CONFIG_WINDOW_WIDTH |
-                XCB_CONFIG_WINDOW_HEIGHT | XCB_CONFIG_WINDOW_STACK_MODE,
-            cfg);
+        if (!mapped_ || x != lastX_ || y != lastY_ || w != lastW_ || h != lastH_) {
+            const uint32_t cfg[] = {
+                static_cast<uint32_t>(x),
+                static_cast<uint32_t>(y),
+                static_cast<uint32_t>(w),
+                static_cast<uint32_t>(h),
+                XCB_STACK_MODE_ABOVE,
+            };
+            xcb_configure_window(
+                conn_, win_,
+                XCB_CONFIG_WINDOW_X | XCB_CONFIG_WINDOW_Y | XCB_CONFIG_WINDOW_WIDTH |
+                    XCB_CONFIG_WINDOW_HEIGHT | XCB_CONFIG_WINDOW_STACK_MODE,
+                cfg);
+            lastX_ = x;
+            lastY_ = y;
+            lastW_ = w;
+            lastH_ = h;
+        }
 
         if (!mapped_) {
             xcb_map_window(conn_, win_);
             mapped_ = true;
         }
 
-        cairo_surface_t *surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
-        cairo_t *cr = cairo_create(surf);
-        renderer.paint(cr);
-        cairo_surface_flush(surf);
-        const unsigned char *data = cairo_image_surface_get_data(surf);
-        const int stride = cairo_image_surface_get_stride(surf);
+        if (!surf_ || surfW_ != w || surfH_ != h) {
+            if (cr_) cairo_destroy(cr_);
+            if (surf_) cairo_surface_destroy(surf_);
+            surf_ = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
+            cr_ = cairo_create(surf_);
+            surfW_ = w;
+            surfH_ = h;
+        }
+        renderer.paint(cr_);
+        cairo_surface_flush(surf_);
+        const unsigned char *data = cairo_image_surface_get_data(surf_);
+        const int stride = cairo_image_surface_get_stride(surf_);
 
         // Chunk uploads into <= 64 KiB strips so we never exceed libxcb's
         // 262 KiB non-BIG-REQUESTS request limit on the shared connection.
@@ -943,8 +969,6 @@ public:
                           static_cast<uint32_t>(stride * stripH), data + row * stride);
         }
         xcb_flush(conn_);
-        cairo_destroy(cr);
-        cairo_surface_destroy(surf);
         return true;
     }
 
@@ -976,6 +1000,16 @@ private:
     }
 
     void destroy() {
+        if (cr_) {
+            cairo_destroy(cr_);
+            cr_ = nullptr;
+        }
+        if (surf_) {
+            cairo_surface_destroy(surf_);
+            surf_ = nullptr;
+        }
+        surfW_ = 0;
+        surfH_ = 0;
         if (!conn_) return;
         if (gc_ != XCB_NONE) xcb_free_gc(conn_, gc_);
         if (win_ != XCB_NONE) xcb_destroy_window(conn_, win_);
@@ -995,6 +1029,14 @@ private:
     xcb_window_t win_ = XCB_NONE;
     xcb_gcontext_t gc_ = XCB_NONE;
     bool mapped_ = false;
+    int lastX_ = 0;
+    int lastY_ = 0;
+    int lastW_ = 0;
+    int lastH_ = 0;
+    cairo_surface_t *surf_ = nullptr;
+    cairo_t *cr_ = nullptr;
+    int surfW_ = 0;
+    int surfH_ = 0;
 };
 #endif
 
@@ -1062,6 +1104,9 @@ public:
 
     ~WaylandPopup() {
         hide();
+        for (auto &slot : slots_) {
+            slot.destroy();
+        }
         if (pointer_) wl_pointer_destroy(pointer_);
         if (seat_) wl_seat_destroy(seat_);
         for (auto &out : outputs_) {
@@ -1093,6 +1138,9 @@ public:
             ext_background_effect_surface_v1_destroy(bgEffectSurface_);
             bgEffectSurface_ = nullptr;
         }
+        lastBlurActive_ = false;
+        lastBlurW_ = 0;
+        lastBlurH_ = 0;
         if (imPopupSurface_) {
             zwp_input_popup_surface_v2_destroy(imPopupSurface_);
             imPopupSurface_ = nullptr;
@@ -1111,7 +1159,9 @@ public:
             surface_ = nullptr;
         }
         for (auto &slot : slots_) {
-            slot.destroy();
+            if (slot.busy) {
+                slot.destroy();
+            }
         }
         hostingOutput_ = nullptr;
         configured_ = false;
@@ -1210,8 +1260,9 @@ public:
                 if (!bgEffectSurface_) {
                     bgEffectSurface_ = ext_background_effect_manager_v1_get_background_effect(
                         bgEffectManager_, surface_);
+                    lastBlurActive_ = false;
                 }
-                if (bgEffectSurface_) {
+                if (bgEffectSurface_ && (!lastBlurActive_ || lastBlurW_ != w || lastBlurH_ != h)) {
                     wl_region *region = wl_compositor_create_region(compositor_);
                     const int rx = static_cast<int>(SHADOW_PAD);
                     const int ry = static_cast<int>(SHADOW_PAD);
@@ -1220,9 +1271,13 @@ public:
                     wl_region_add(region, rx, ry, rw, rh);
                     ext_background_effect_surface_v1_set_blur_region(bgEffectSurface_, region);
                     wl_region_destroy(region);
+                    lastBlurActive_ = true;
+                    lastBlurW_ = w;
+                    lastBlurH_ = h;
                 }
-            } else if (bgEffectSurface_) {
+            } else if (bgEffectSurface_ && lastBlurActive_) {
                 ext_background_effect_surface_v1_set_blur_region(bgEffectSurface_, nullptr);
+                lastBlurActive_ = false;
             }
         }
 
@@ -1251,6 +1306,7 @@ public:
 private:
     struct ShmSlot {
         WaylandPopup *owner = nullptr;
+        wl_shm_pool *pool = nullptr;
         wl_buffer *buffer = nullptr;
         void *data = nullptr;
         size_t size = 0;
@@ -1262,6 +1318,10 @@ private:
             if (buffer) {
                 wl_buffer_destroy(buffer);
                 buffer = nullptr;
+            }
+            if (pool) {
+                wl_shm_pool_destroy(pool);
+                pool = nullptr;
             }
             if (data) {
                 munmap(data, size);
@@ -1275,8 +1335,21 @@ private:
 
         bool ensure(wl_shm *shm, int nw, int nh) {
             if (buffer && w == nw && h == nh) return true;
-            destroy();
             const size_t nsize = static_cast<size_t>(nw) * static_cast<size_t>(nh) * 4;
+            if (pool && nsize <= size) {
+                if (buffer) {
+                    wl_buffer_destroy(buffer);
+                    buffer = nullptr;
+                }
+                buffer = wl_shm_pool_create_buffer(pool, 0, nw, nh, nw * 4, WL_SHM_FORMAT_ARGB8888);
+                if (!buffer) return false;
+                wl_buffer_add_listener(buffer, &kBufferListener, this);
+                w = nw;
+                h = nh;
+                busy = false;
+                return true;
+            }
+            destroy();
             const int fd = memfd_create("sweetui-shm", MFD_CLOEXEC);
             if (fd < 0) return false;
             if (ftruncate(fd, static_cast<off_t>(nsize)) < 0) {
@@ -1288,11 +1361,16 @@ private:
                 close(fd);
                 return false;
             }
-            wl_shm_pool *pool = wl_shm_create_pool(shm, fd, static_cast<int32_t>(nsize));
-            buffer = wl_shm_pool_create_buffer(pool, 0, nw, nh, nw * 4, WL_SHM_FORMAT_ARGB8888);
-            wl_shm_pool_destroy(pool);
+            pool = wl_shm_create_pool(shm, fd, static_cast<int32_t>(nsize));
             close(fd);
+            if (!pool) {
+                munmap(mem, nsize);
+                return false;
+            }
+            buffer = wl_shm_pool_create_buffer(pool, 0, nw, nh, nw * 4, WL_SHM_FORMAT_ARGB8888);
             if (!buffer) {
+                wl_shm_pool_destroy(pool);
+                pool = nullptr;
                 munmap(mem, nsize);
                 return false;
             }
@@ -1670,6 +1748,9 @@ private:
     ext_background_effect_manager_v1 *bgEffectManager_ = nullptr;
     ext_background_effect_surface_v1 *bgEffectSurface_ = nullptr;
     bool blurSupported_ = false;
+    bool lastBlurActive_ = false;
+    int lastBlurW_ = 0;
+    int lastBlurH_ = 0;
     wl_surface *surface_ = nullptr;
     zwlr_layer_surface_v1 *layerSurface_ = nullptr;
     zwp_input_popup_surface_v2 *imPopupSurface_ = nullptr;
@@ -2027,8 +2108,11 @@ private:
                 if (auto *ic = activeIC_.get(); ic && ic->frontendName() == "wayland") {
                     inputMethodV1 = true;
                 } else if (ic && ic->frontendName() == "wayland_v2") {
-                    if (auto *waylandim = instance_->addonManager().addon("waylandim", true)) {
-                        auto *im = waylandim->call<fcitx::IWaylandIMModule::getInputMethodV2>(ic);
+                    if (!waylandim_) {
+                        waylandim_ = instance_->addonManager().addon("waylandim", true);
+                    }
+                    if (waylandim_) {
+                        auto *im = waylandim_->call<fcitx::IWaylandIMModule::getInputMethodV2>(ic);
                         rawIm = extractRawInputMethodV2(im);
                     }
                 }
@@ -2190,6 +2274,7 @@ private:
     bool sniEnabled_ = false;
 
 #ifdef SWEET_HAVE_WAYLAND
+    fcitx::AddonInstance *waylandim_ = nullptr;
     std::unique_ptr<fcitx::HandlerTableEntry<fcitx::WaylandConnectionCreated>> wlCreated_;
     std::unique_ptr<fcitx::HandlerTableEntry<fcitx::WaylandConnectionClosed>> wlClosed_;
     std::unordered_map<std::string, std::unique_ptr<WaylandPopup>> wlPopups_;

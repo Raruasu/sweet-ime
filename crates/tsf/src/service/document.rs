@@ -129,16 +129,20 @@ fn delete_before_caret(ctx: &ITfContext, ec: u32, text: &str) -> Result<bool> {
     }
 }
 
-/// Whether the field at the selection is a password or a private browser
-/// window (input scopes IS_PASSWORD, IS_PRIVATE).
-pub(super) fn private_field(ctx: &ITfContext, ec: u32) -> Result<bool> {
-    input_scopes(ctx, ec, |scopes| scopes.iter().any(|s| {
+fn private_scopes(scopes: &[InputScope]) -> bool {
+    scopes.iter().any(|s| {
         matches!(
             *s,
             IS_PASSWORD | IS_PRIVATE | IS_NUMERIC_PASSWORD | IS_NUMERIC_PIN
                 | IS_ALPHANUMERIC_PIN | IS_ALPHANUMERIC_PIN_SET
         )
-    }))
+    })
+}
+
+/// Whether the field at the selection is a password or a private browser
+/// window (input scopes IS_PASSWORD, IS_PRIVATE).
+pub(super) fn private_field(ctx: &ITfContext, ec: u32) -> Result<bool> {
+    input_scopes(ctx, ec, private_scopes)
 }
 
 pub(super) fn feedback_field(ctx: &ITfContext, ec: u32) -> bool {
@@ -150,7 +154,7 @@ fn feedback_scopes(scopes: &[InputScope]) -> bool {
         && scopes.iter().all(|s| matches!(*s, IS_DEFAULT | IS_HIRAGANA | IS_KATAKANA_FULLWIDTH))
 }
 
-fn input_scopes(ctx: &ITfContext, ec: u32, classify: impl FnOnce(&[InputScope]) -> bool) -> Result<bool> {
+fn input_scopes<T>(ctx: &ITfContext, ec: u32, classify: impl FnOnce(&[InputScope]) -> T) -> Result<T> {
     unsafe {
         let ins: ITfInsertAtSelection = ctx.cast()?;
         let range = ins.InsertTextAtSelection(ec, TF_IAS_QUERYONLY, &[])?;
@@ -194,15 +198,18 @@ fn update_document_inner(
     // A new composition: is this field private?
     if st.composition.is_none() {
         let opts = st.session.options;
-        let private = (opts.private_fields || opts.show_typed_input)
-            .then(|| private_field(ctx, ec).ok())
+        let consent = alpha_feedback::consent();
+        let need_private = opts.private_fields || opts.show_typed_input;
+        let need_feedback = consent.is_some();
+        let scopes = (need_private || need_feedback)
+            .then(|| input_scopes(ctx, ec, |s| (private_scopes(s), feedback_scopes(s))).ok())
             .flatten();
+        let private = need_private.then(|| scopes.map(|(p, _)| p)).flatten();
         st.session.private = opts.private_fields && private == Some(true);
         // A settings reload can enable the preview during an existing
         // composition. Only allow it if we checked at composition start.
         st.typed_input_allowed = opts.show_typed_input && private == Some(false);
-        let consent = alpha_feedback::consent();
-        let eligible = consent.is_some() && feedback_field(ctx, ec);
+        let eligible = need_feedback && scopes.is_some_and(|(_, f)| f);
         if consent.is_some() {
             alpha_feedback::note_field(if eligible {
                 "対象"
@@ -264,9 +271,12 @@ fn update_document_inner(
             }
             return Ok(());
         }
+        let new_composition = st.composition.is_none();
         let comp = ensure_composition(this, st, ec, ctx)?;
         let range = comp.GetRange()?;
-        if let Some(c) = read_left_context(ec, &range) {
+        if new_composition
+            && let Some(c) = read_left_context(ec, &range)
+        {
             st.session.set_left_context(&c);
         }
         let text: Vec<u16> = pre.text.encode_utf16().collect();
@@ -285,7 +295,7 @@ fn update_document_inner(
         let caret_range = sub_range(&range, ec, caret, caret)?;
         set_selection(ctx, ec, &caret_range)?;
 
-        refresh_candidates(this, st, ec, ctx, false)?;
+        refresh_candidates_with(this, st, ec, ctx, false, Some((&range, &pre, &caret_range)))?;
     }
     Ok(())
 }
@@ -299,6 +309,17 @@ pub(super) fn refresh_candidates(
     ec: u32,
     ctx: &ITfContext,
     retry: bool,
+) -> Result<()> {
+    refresh_candidates_with(this, st, ec, ctx, retry, None)
+}
+
+fn refresh_candidates_with(
+    this: &ComObject<TextService>,
+    st: &mut State,
+    ec: u32,
+    ctx: &ITfContext,
+    retry: bool,
+    known: Option<(&ITfRange, &sweet_engine::Preedit, &ITfRange)>,
 ) -> Result<()> {
     if !retry {
         st.relayout_tries = 0;
@@ -323,51 +344,64 @@ pub(super) fn refresh_candidates(
         }
         return Ok(());
     };
+    let low_load =
+        st.session.options.auto_low_load && sweet_engine::system_load::state().is_low_load();
     let show = |w: &crate::candidate_window::CandidateWindow, rc| {
         w.show(
             list.as_ref(),
             input,
             rc,
-            st.session.options.gaming_mode,
-            st.session.options.window_fade,
+            st.session.options.gaming_mode && !low_load,
+            st.session.options.window_fade && !low_load,
             &st.candidate_font,
         );
     };
-    let range = unsafe { comp.GetRange()? };
-    let pre = st.session.preedit();
-    let focused = pre
-        .spans
-        .iter()
-        .find(|span| span.2 == SpanAttr::Focused)
-        .copied();
-    // Follow the caret, as fcitx5 does with the client's cursor rectangle:
-    // the list moves along while typing and stays at the end of the text
-    // while moving between segments.
-    let caret = u16_at(&pre.text, pre.caret);
-    let at_caret = sub_range(&range, ec, caret, caret).ok();
-    // Hosts that give no rectangle for an empty range: the right edge of the
-    // character before the caret.
-    let before_caret = pre.text.get(..pre.caret).and_then(|head| {
-        let start = pre.caret - head.chars().next_back()?.len_utf8();
-        sub_range(&range, ec, u16_at(&pre.text, start), caret).ok()
-    });
-    let target = focused.and_then(|(start, end, _)| {
-        sub_range(&range, ec, u16_at(&pre.text, start), u16_at(&pre.text, end)).ok()
-    });
+    let owned_range;
+    let owned_pre;
+    let owned_caret;
+    let (range, pre, at_caret) = match known {
+        Some((range, pre, caret_range)) => (range, pre, Some(caret_range)),
+        None => {
+            owned_range = unsafe { comp.GetRange()? };
+            owned_pre = st.session.preedit();
+            let caret = u16_at(&owned_pre.text, owned_pre.caret);
+            owned_caret = sub_range(&owned_range, ec, caret, caret).ok();
+            (&owned_range, &owned_pre, owned_caret.as_ref())
+        }
+    };
     let anchor = unsafe {
         ctx.GetActiveView()
             .ok()
             .and_then(|view| {
                 let owner = view.GetWnd().ok().filter(|h| !h.is_invalid());
+                // Follow the caret, as fcitx5 does with the client's cursor rectangle:
+                // the list moves along while typing and stays at the end of the text
+                // while moving between segments.
                 let bounds = at_caret
-                    .as_ref()
                     .and_then(|r| range_bounds(&view, ec, r, owner))
                     .or_else(|| {
-                        let mut rc = range_bounds(&view, ec, before_caret.as_ref()?, owner)?;
+                        // Hosts that give no rectangle for an empty range: the right edge of
+                        // the character before the caret.
+                        let head = pre.text.get(..pre.caret)?;
+                        let start = pre.caret - head.chars().next_back()?.len_utf8();
+                        let caret = u16_at(&pre.text, pre.caret);
+                        let before = sub_range(range, ec, u16_at(&pre.text, start), caret).ok()?;
+                        let mut rc = range_bounds(&view, ec, &before, owner)?;
                         rc.left = rc.right;
                         Some(rc)
                     })
-                    .or_else(|| range_bounds(&view, ec, target.as_ref().unwrap_or(&range), owner));
+                    .or_else(|| {
+                        let focused = pre
+                            .spans
+                            .iter()
+                            .find(|span| span.2 == SpanAttr::Focused)
+                            .copied();
+                        let target = focused.and_then(|(start, end, _)| {
+                            sub_range(range, ec, u16_at(&pre.text, start), u16_at(&pre.text, end))
+                                .ok()
+                        });
+                        range_bounds(&view, ec, target.as_ref().unwrap_or(range), owner)
+                    });
                 bounds.map(|rc| (rc, owner))
             })
             .or_else(|| {
