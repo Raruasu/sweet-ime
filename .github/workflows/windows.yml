@@ -59,7 +59,8 @@ jobs:
           if [ "${{ github.event_name }}" != "pull_request" ]; then
             all_true
           fi
-          if ! git rev-parse --verify HEAD^1 >/dev/null 2>&1; then
+          changed_paths="$RUNNER_TEMP/changed-paths"
+          if ! git diff -z --name-only --no-renames HEAD^1 HEAD > "$changed_paths"; then
             all_true
           fi
 
@@ -72,7 +73,10 @@ jobs:
           while IFS= read -r -d '' f; do
             [ -z "$f" ] && continue
             case "$f" in
-              *.md|docs/*|eval/*|.gitignore|LICENSE*)
+              *.md|docs/*|eval/*|.gitignore|.github/ISSUE_TEMPLATE/*|.github/dependabot.yml|.github/workflows/release-eligibility.yml)
+                ;;
+              LICENSE*)
+                win=true; lnx=true; mac=true
                 ;;
               Cargo.toml|*/Cargo.toml|Cargo.lock|crates/engine/*|crates/zenz/*|crates/dictc/*|crates/ui/*|scripts/build-dictionary.ps1|scripts/fetch-sudachidict.ps1|.github/workflows/windows.yml)
                 win=true; tst=true; and=true; lnx=true; mac=true
@@ -117,7 +121,7 @@ jobs:
                 win=true; tst=true; and=true; lnx=true; mac=true
                 ;;
             esac
-          done < <(git diff -z --name-only --no-renames HEAD^1 HEAD)
+          done < "$changed_paths"
 
           {
             echo "windows=$win"
@@ -152,8 +156,8 @@ jobs:
           sparse-checkout: src/data/dictionary_oss
           persist-credentials: false
 
-      - name: Set up Rust
-        run: rustup toolchain install stable --profile minimal --target i686-pc-windows-msvc
+      - name: Add the 32-bit Rust target
+        run: rustup target add i686-pc-windows-msvc
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
@@ -169,12 +173,19 @@ jobs:
           key: dict-v1-${{ env.MOZC_REF }}-${{ hashFiles('scripts/build-dictionary.ps1', 'scripts/fetch-sudachidict.ps1', 'crates/dictc/**', 'crates/engine/src/dict.rs', 'crates/engine/src/romaji.rs', 'crates/engine/src/*.tsv') }}
           enableCrossOsArchive: true
 
-      - name: Build the system dictionary
-        if: steps.dict-cache.outputs.cache-hit != 'true'
-        run: ./scripts/build-dictionary.ps1 -Output data/system.dict
-
       - name: Build and verify the installer
-        run: ./scripts/build.ps1 -Dictionary data/system.dict
+        env:
+          DICT_CACHE_HIT: ${{ steps.dict-cache.outputs.cache-hit }}
+        run: |
+          if ($env:DICT_CACHE_HIT -eq 'true') {
+            ./scripts/build.ps1 -Dictionary data/system.dict
+          } else {
+            # The installer script builds sweet-dictc alongside the other
+            # x64 packages when it needs to generate a dictionary.
+            ./scripts/build.ps1
+            New-Item -ItemType Directory -Force data | Out-Null
+            Copy-Item dist/system.dict data/system.dict
+          }
 
       - name: Cache the zenz model
         id: zenz-cache
@@ -237,9 +248,6 @@ jobs:
           sparse-checkout: src/data/dictionary_oss
           persist-credentials: false
 
-      - name: Set up Rust
-        run: rustup toolchain install stable --profile minimal
-
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           # Only main saves: tag and PR runs restore its caches instead of
@@ -284,8 +292,8 @@ jobs:
           sparse-checkout: src/data/dictionary_oss
           persist-credentials: false
 
-      - name: Set up Rust
-        run: rustup toolchain install stable --profile minimal --target aarch64-linux-android --target x86_64-linux-android
+      - name: Add the Android Rust targets
+        run: rustup target add aarch64-linux-android x86_64-linux-android
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
@@ -297,14 +305,23 @@ jobs:
         if: steps.dict-cache.outputs.cache-hit != 'true'
         run: ./scripts/build-dictionary.ps1 -Output data/system.dict
 
+      - name: Install the pinned cargo-ndk binary
+        run: |
+          $version = 'v4.1.2'
+          $package = "cargo-ndk-x86_64-pc-windows-msvc-$version"
+          $archive = Join-Path $env:RUNNER_TEMP "$package.zip"
+          Invoke-WebRequest "https://github.com/bbqsrc/cargo-ndk/releases/download/$version/$package.zip" -OutFile $archive
+          $want = 'e2687c647748a8fb1c06981a4fc39376a5b5f640474db3f73de7ae247b7c55e0'
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $want) {
+            throw 'cargo-ndk archive SHA-256 mismatch'
+          }
+          Expand-Archive -LiteralPath $archive -DestinationPath $env:RUNNER_TEMP
+          Join-Path $env:RUNNER_TEMP $package | Add-Content -LiteralPath $env:GITHUB_PATH
+
       - name: Build the Android APK
         env:
           SWEET_IME_ALPHA_FEEDBACK_URL: ${{ vars.SWEET_IME_ALPHA_FEEDBACK_URL }}
         run: |
-          # Kept in the Rust cache (~/.cargo/bin): installed once.
-          if (-not (Get-Command cargo-ndk -ErrorAction SilentlyContinue)) {
-            cargo install cargo-ndk --locked --version 4.1.2
-          }
           $platform = Join-Path $env:ANDROID_HOME 'platforms\android-36\android.jar'
           $buildTools = Join-Path $env:ANDROID_HOME 'build-tools\36.0.0'
           if (-not ((Test-Path -LiteralPath $platform) -and (Test-Path -LiteralPath $buildTools))) {
@@ -331,15 +348,16 @@ jobs:
           $ks = Join-Path $env:RUNNER_TEMP 'release.jks'
           [IO.File]::WriteAllBytes($ks, [Convert]::FromBase64String($env:KEYSTORE_B64))
           $tools = Join-Path $env:ANDROID_HOME 'build-tools\36.0.0'
-          & (Join-Path $tools 'zipalign.exe') -f -p 4 out\SweetIME-Android-unsigned.apk out\SweetIME-Android-aligned.tmp.apk
-          & (Join-Path $tools 'apksigner.bat') sign --ks $ks --ks-pass env:SWEET_ANDROID_KEYSTORE_PASS --out out\SweetIME-Android.apk out\SweetIME-Android-aligned.tmp.apk
+          # build.ps1 already zipaligns the unsigned APK.
+          & (Join-Path $tools 'apksigner.bat') sign --ks $ks --ks-pass env:SWEET_ANDROID_KEYSTORE_PASS --out out\SweetIME-Android.apk out\SweetIME-Android-unsigned.apk
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & (Join-Path $tools 'apksigner.bat') verify --print-certs out\SweetIME-Android.apk
 
       - name: Store the APK
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: SweetIME-Android
-          path: out/SweetIME-Android*.apk
+          path: out/SweetIME-Android.apk
           if-no-files-found: error
 
   android-smoke:
@@ -384,18 +402,24 @@ jobs:
             runner: ubuntu-24.04
           - arch: aarch64
             runner: ubuntu-24.04-arm
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ needs.changes.outputs.linux == 'true' && matrix.runner || 'ubuntu-24.04' }}
     timeout-minutes: 30
     steps:
+      - name: Report unaffected Linux build
+        if: needs.changes.outputs.linux != 'true'
+        run: echo "No changes affect the Linux build."
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        if: needs.changes.outputs.linux == 'true'
         with:
           persist-credentials: false
 
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+        if: needs.changes.outputs.linux == 'true'
 
       - name: Enable the public Cachix cache
         id: cachix
-        if: vars.CACHIX_CACHE_NAME != ''
+        if: needs.changes.outputs.linux == 'true' && vars.CACHIX_CACHE_NAME != ''
         continue-on-error: true
         uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
         with:
@@ -403,10 +427,12 @@ jobs:
           skipPush: 'true'
 
       - name: Build the Linux package
-        run: nix build -L
+        if: needs.changes.outputs.linux == 'true'
+        run: nix build --no-update-lock-file -L
 
       - name: Run the fcitx5 D-Bus harness
-        run: nix develop --command sh crates/fcitx5/tests/run-dbus-harness.sh result
+        if: needs.changes.outputs.linux == 'true'
+        run: nix develop --no-update-lock-file .#fcitx5-test --command sh crates/fcitx5/tests/run-dbus-harness.sh result
 
       - name: Publish the tested Linux package to Cachix
         if: github.event_name == 'push' && steps.cachix.outcome == 'success'
@@ -450,13 +476,26 @@ jobs:
       - name: Install Linux build dependencies
         timeout-minutes: 15
         run: |
-          # Fail over quickly when an Ubuntu mirror is down instead of waiting
-          # on the default timeouts.
-          printf '%s\n' 'Acquire::Retries "5";' 'Acquire::http::Timeout "20";' \
-            'Acquire::https::Timeout "20";' | sudo tee /etc/apt/apt.conf.d/80-retries > /dev/null
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            cmake pkg-config unzip curl libfcitx5core-dev fcitx5-modules-dev \
+          # Prefer Ubuntu's archive on x86_64. Keep the runner's mirrors
+          # available for failover and leave arm64 on its ports archive.
+          mirrors=/etc/apt/apt-mirrors.txt
+          if [[ "$(dpkg --print-architecture)" == amd64 && -s "$mirrors" ]]; then
+            fallbacks=$(awk '$1 !~ /^https?:\/\/archive\.ubuntu\.com\/ubuntu\/?$/ {
+              sub(/[[:space:]]priority:1$/, "\tpriority:2")
+              print
+            }' "$mirrors")
+            printf '%s\tpriority:1\n%s\n' https://archive.ubuntu.com/ubuntu/ "$fallbacks" |
+              sudo tee "$mirrors" > /dev/null
+          fi
+
+          apt_options=(-o Acquire::Retries=3 -o Acquire::http::Timeout=15
+                       -o Acquire::https::Timeout=15 -o Acquire::Languages=none)
+          tools=()
+          # The Ubuntu runner images already ship CMake on PATH.
+          command -v cmake >/dev/null || tools+=(cmake)
+          sudo apt-get "${apt_options[@]}" update
+          sudo apt-get "${apt_options[@]}" install -y --no-install-recommends \
+            "${tools[@]}" pkg-config unzip curl libfcitx5core-dev fcitx5-modules-dev \
             libcairo2-dev libpango1.0-dev libwayland-bin libxcb-ewmh-dev \
             libfontconfig1-dev libwayland-dev libxkbcommon-dev \
             libgl1-mesa-dev libegl1-mesa-dev libx11-dev \
@@ -486,6 +525,7 @@ jobs:
         with:
           name: SweetIME-Linux-${{ matrix.arch }}
           path: out/SweetIME-Linux-${{ matrix.arch }}.tar.gz
+          compression-level: 0
           if-no-files-found: error
 
   macos:
@@ -507,6 +547,21 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+
+      - name: Install the pinned cargo-audit binary
+        run: |
+          version=v0.23.0
+          package="cargo-audit-x86_64-unknown-linux-gnu-$version"
+          archive="$RUNNER_TEMP/$package.tgz"
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://github.com/rustsec/rustsec/releases/download/cargo-audit/$version/$package.tgz" \
+            --output "$archive"
+          printf '%s  %s\n' \
+            b77993532b253fcbf550996d7716465ec3d734d4e74e7f87bfb65a19add0fb59 "$archive" |
+            sha256sum --check
+          tar -xzf "$archive" -C "$RUNNER_TEMP" "$package/cargo-audit"
+          echo "$RUNNER_TEMP/$package" >> "$GITHUB_PATH"
+
       - uses: rustsec/audit-check@69366f33c96575abad1ee0dba8212993eecbe998 # v2.0.0
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
@@ -574,29 +629,11 @@ jobs:
           echo "::error::$RELEASE_TAG must point to a commit on main (or on develop for a pre-release tag)."
           exit 1
 
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+      - name: Download release packages in parallel
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: SweetIME-Windows
-          path: out
-
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: SweetIME-Android
-          path: out
-
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: SweetIME-macOS
-          path: out
-
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: SweetIME-Linux-x86_64
-          path: out
-
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: SweetIME-Linux-aarch64
+          pattern: 'SweetIME-{Windows,Android,macOS,Linux-x86_64,Linux-aarch64}'
+          merge-multiple: true
           path: out
 
       - name: Write checksums

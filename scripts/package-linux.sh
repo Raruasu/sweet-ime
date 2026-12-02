@@ -19,22 +19,48 @@ mkdir -p "$PKG_ROOT" "$(dirname "$OUT")"
 
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
 
+# Compile the addon and tools in one Cargo build so their shared Rust
+# dependencies are compiled once with a single set of features.
+cargo_packages="sweet-settings;sweet-zenz"
+if [ ! -f data/system.dict ]; then
+    cargo_packages="$cargo_packages;sweet-dictc"
+fi
+# Use bare "sweet-settings" so execvp resolves it via PATH regardless of --prefix.
+cmake -S crates/fcitx5 -B "$BUILD_DIR" \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX="$PREFIX" \
+    -DCMAKE_INSTALL_LIBDIR=lib \
+    -DSWEET_DATADIR="${PREFIX}/share/sweet-ime" \
+    -DSWEET_SETTINGS:STRING="sweet-settings" \
+    -DSWEET_EXTRA_CARGO_PACKAGES="$cargo_packages"
+if ! grep -qx 'SWEET_SETTINGS:STRING=sweet-settings' "$BUILD_DIR/CMakeCache.txt"; then
+    echo "SWEET_SETTINGS must stay a bare name for PATH lookup" >&2
+    grep '^SWEET_SETTINGS' "$BUILD_DIR/CMakeCache.txt" >&2
+    exit 1
+fi
+cmake --build "$BUILD_DIR" -j"$(nproc)"
+DESTDIR="$PKG_ROOT" cmake --install "$BUILD_DIR"
+
 # Build system.dict if not already present (e.g. restored from CI cache).
 if [ ! -f data/system.dict ]; then
     echo "Building data/system.dict..."
-    cargo build --release --locked --bin sweet-dictc
     SUDACHI_VER="20261015"
     SUDACHI_DIR="$STAGE_DIR/sudachidict"
     mkdir -p "$SUDACHI_DIR"
-    for name in small_lex core_lex notcore_lex; do
+    lexicons=(small_lex core_lex notcore_lex)
+    downloads=()
+    for name in "${lexicons[@]}"; do
+        downloads+=(--output "$STAGE_DIR/$name.zip" --url
+            "https://sudachi.s3.ap-northeast-1.amazonaws.com/sudachidict-raw/v1/$SUDACHI_VER/$name.zip")
+    done
+    curl -q -fsSL --parallel --parallel-max 3 --fail-early --retry 2 \
+        --proto '=https' --proto-redir '=https' "${downloads[@]}"
+    for name in "${lexicons[@]}"; do
         case "$name" in
             small_lex) want=981b78cdc532ce058b34c76cd9acd3c9a6c771cc0ce528d7de92424b21172125 ;;
             core_lex) want=e9ac06222f0ce401a0fef9b129e61e93d59e3ff395a1b037f498962ee5b8ad8b ;;
             notcore_lex) want=16072d75abe6a048947aacbcecfe1ab65a200965a9f1ddb7ceab366348fa21f2 ;;
         esac
-        curl -q -fsSL --proto '=https' --proto-redir '=https' \
-            "https://sudachi.s3.ap-northeast-1.amazonaws.com/sudachidict-raw/v1/${SUDACHI_VER}/${name}.zip" \
-            -o "$STAGE_DIR/${name}.zip"
         got=$(/usr/bin/sha256sum "$STAGE_DIR/${name}.zip" | /usr/bin/cut -d' ' -f1)
         if [ "$got" != "$want" ]; then
             echo "ERROR: ${name}.zip has SHA-256 $got, expected $want" >&2
@@ -50,29 +76,12 @@ if [ ! -f data/system.dict ]; then
     mv "$STAGE_DIR/system.dict.tmp" data/system.dict
 fi
 
-# Build the fcitx5 addon via CMake.
-# Use bare "sweet-settings" so execvp resolves it via PATH regardless of --prefix.
-cmake -S crates/fcitx5 -B "$BUILD_DIR" \
-    -DCMAKE_BUILD_TYPE=Release \
-    -DCMAKE_INSTALL_PREFIX="$PREFIX" \
-    -DCMAKE_INSTALL_LIBDIR=lib \
-    -DSWEET_DATADIR="${PREFIX}/share/sweet-ime" \
-    -DSWEET_SETTINGS:STRING="sweet-settings"
-if ! grep -qx 'SWEET_SETTINGS:STRING=sweet-settings' "$BUILD_DIR/CMakeCache.txt"; then
-    echo "SWEET_SETTINGS must stay a bare name for PATH lookup" >&2
-    grep '^SWEET_SETTINGS' "$BUILD_DIR/CMakeCache.txt" >&2
-    exit 1
-fi
-cmake --build "$BUILD_DIR" -j"$(nproc)"
-DESTDIR="$PKG_ROOT" cmake --install "$BUILD_DIR"
-
 # Flatten DESTDIR/$PREFIX into $PKG_ROOT/files so install.sh can target any prefix.
 mkdir -p "$PKG_ROOT/files"
 cp -a "$PKG_ROOT/${PREFIX#/}/." "$PKG_ROOT/files/"
 rm -rf "$PKG_ROOT/usr"
 
-# Build settings app and zenz packer.
-cargo build --release --locked --bin sweet-settings --bin sweet-zenz-pack
+# Stage settings app and zenz packer.
 install -Dm755 "$CARGO_TARGET_DIR/release/sweet-settings" "$PKG_ROOT/files/bin/sweet-settings"
 install -Dm755 "$CARGO_TARGET_DIR/release/sweet-zenz-pack" "$PKG_ROOT/files/bin/sweet-zenz-pack"
 

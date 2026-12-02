@@ -87,19 +87,19 @@ stdenv.mkDerivation (finalAttrs: {
   cmakeFlags = [
     (lib.cmakeFeature "SWEET_DATADIR" "${placeholder "out"}/share/sweet-ime")
     (lib.cmakeFeature "SWEET_SETTINGS" "${placeholder "out"}/bin/sweet-settings")
+    (lib.cmakeFeature "SWEET_EXTRA_CARGO_PACKAGES" "sweet-dictc;sweet-settings;sweet-zenz")
   ];
 
   # One cargo target directory for the addon (built by CMake) and the tools.
   preConfigure = ''
     export CARGO_TARGET_DIR="$NIX_BUILD_TOP/cargo-target"
+    export CARGO_NET_OFFLINE=true
     export SWEET_IME_CURL="${curl}/bin/curl"
     # The settings app leaves updates to Nix.
     export SWEET_IME_PACKAGE=nix
   '';
 
   postBuild = ''
-    (cd .. && cargo build --release --locked --offline \
-      --bin sweet-dictc --bin sweet-settings --bin sweet-zenz-pack)
     sudachi_dir="$NIX_BUILD_TOP/sudachidict"
     mkdir -p "$sudachi_dir"
     for zip in ${lib.escapeShellArgs (map builtins.toString sudachiLexicons)}; do

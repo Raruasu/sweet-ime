@@ -73,7 +73,7 @@ try {
     if ($dictSource) {
         Copy-Item -LiteralPath $dictSource "$dist\system.dict"
     } else {
-        & "$PSScriptRoot\build-dictionary.ps1" -MozcData $MozcData -Output "$dist\system.dict"
+        & "$PSScriptRoot\build-dictionary.ps1" -MozcData $MozcData -Output "$dist\system.dict" -Compiler target\release\sweet-dictc.exe
     }
     Copy-Item LICENSE "$dist\licenses\sweet-ime.txt"
     Copy-Item (Join-Path $MozcData 'README.txt') "$dist\licenses\dictionary-oss.txt"
