@@ -56,6 +56,7 @@ public final class SweetIme extends InputMethodService implements KeyboardView.L
     private View hwCandidateDivider;
     private HorizontalScrollView hwCandidateScroll;
     private LinearLayout hwCandidateRow;
+    private boolean hardwareCandidates;
     private final java.util.HashSet<Integer> consumedKeys = new java.util.HashSet<>();
     private ScrollView expandedScroll;
     private CandidateFlow expandedCandidates;
@@ -78,7 +79,6 @@ public final class SweetIme extends InputMethodService implements KeyboardView.L
     private boolean candidatesExpanded;
     /** The input view is finishing; candidate UI updates wait for the next start. */
     private boolean hidingInput;
-    private boolean destroyed;
     private boolean clipboardOpen;
     private EmojiPanel emojiPanel;
     private boolean emojiOpen;
@@ -237,7 +237,6 @@ public final class SweetIme extends InputMethodService implements KeyboardView.L
 
     @Override
     public void onDestroy() {
-        destroyed = true;
         main.removeCallbacksAndMessages(null);
         cancelLive();
         cancelCloud();
@@ -418,12 +417,18 @@ public final class SweetIme extends InputMethodService implements KeyboardView.L
             v.setPadding(0, 0, 0, bottom);
             return insets;
         });
-        showCandidates(new String[0], -1, false);
-        return root;
+        FrameLayout host = new FrameLayout(this);
+        host.setClipChildren(false);
+        host.addView(root, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        host.addView(createHardwareCandidates(), new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        setInputLayout();
+        if (!hardwareCandidates) showCandidates(candidateItems, selectedCandidate, false);
+        return host;
     }
 
-    @Override
-    public View onCreateCandidatesView() {
+    private View createHardwareCandidates() {
         Theme t = currentTheme();
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -460,6 +465,18 @@ public final class SweetIme extends InputMethodService implements KeyboardView.L
                     false, true, -1);
         }
         return root;
+    }
+
+    private void setInputLayout() {
+        if (inputRoot != null) inputRoot.setVisibility(hardwareCandidates ? View.GONE : View.VISIBLE);
+        if (hwCandidateRoot != null) {
+            hwCandidateRoot.setVisibility(hardwareCandidates ? View.VISIBLE : View.GONE);
+        }
+    }
+
+    @Override
+    public boolean onEvaluateInputViewShown() {
+        return super.onEvaluateInputViewShown() || hardwareCandidates;
     }
 
     private void refreshTheme() {
@@ -596,7 +613,12 @@ public final class SweetIme extends InputMethodService implements KeyboardView.L
     public void onStartInputView(EditorInfo attr, boolean restarting) {
         super.onStartInputView(attr, restarting);
         hidingInput = false;
-        setCandidatesViewShown(false);
+        setInputLayout();
+        if (hardwareCandidates) {
+            populateCandidateRow(hwCandidateRow, hwCandidateScroll, candidateItems, selectedCandidate,
+                    false, true, -1);
+            return;
+        }
         cloudEnabled = Prefs.flag(this, Prefs.SIMEJI_CLOUD, false);
         // Keep the attached view and its navigation-bar insets when changing themes.
         if (keyboard != null) {
@@ -630,6 +652,12 @@ public final class SweetIme extends InputMethodService implements KeyboardView.L
 
     @Override
     public void onFinishInputView(boolean finishingInput) {
+        if (hardwareCandidates) {
+            hardwareCandidates = false;
+            // The candidate row can close independently of the editor and
+            // its composition. onFinishInput handles a change of editor.
+            return;
+        }
         hidingInput = true;
         cancelLive();
         cancelCloud();
@@ -641,10 +669,10 @@ public final class SweetIme extends InputMethodService implements KeyboardView.L
         updatePanelVisibility();
         // Hiding the keyboard keeps the text being typed, as it is shown.
         if (composing && ctx != 0) apply(Native.commitAll(ctx));
-        // Calling setCandidatesViewShown(false) here calls hideWindow, which
-        // calls onFinishInputView again and overflows the stack on Android 17.
-        hideCandidatesLater();
         super.onFinishInputView(finishingInput);
+        // Closing the soft keyboard leaves the editor available to hardware
+        // keys. Those keys can open the candidates-only view.
+        hidingInput = finishingInput;
     }
 
     @Override
@@ -655,7 +683,6 @@ public final class SweetIme extends InputMethodService implements KeyboardView.L
         cancelCloud();
         clearUndo();
         if (composing && ctx != 0) apply(Native.commitAll(ctx));
-        hideCandidatesLater();
         if (ready) Native.feedbackFlush();
         super.onFinishInput();
     }
@@ -1483,13 +1510,6 @@ public final class SweetIme extends InputMethodService implements KeyboardView.L
         }
     }
 
-    /** Hides the candidates after the IME window has finished hiding. */
-    private void hideCandidatesLater() {
-        main.post(() -> {
-            if (!destroyed && !isInputViewShown()) setCandidatesViewShown(false);
-        });
-    }
-
     private void showCandidates(String[] items, int selected, boolean suggestions) {
         boolean newItems = !java.util.Arrays.equals(candidateItems, items);
         int prevSelected = selectedCandidate;
@@ -1505,11 +1525,17 @@ public final class SweetIme extends InputMethodService implements KeyboardView.L
             }
             populateCandidateRow(candidateRow, candidateScroll, items, selected, true, newItems, prevSelected);
         }
-        boolean showHw = !isInputViewShown() && items.length > 0;
-        setCandidatesViewShown(showHw);
-        if (hwCandidateRow != null) {
-            populateCandidateRow(hwCandidateRow, hwCandidateScroll,
-                    showHw ? items : new String[0], showHw ? selected : -1, false, newItems, prevSelected);
+        if (hardwareCandidates) {
+            if (hwCandidateRow != null) {
+                populateCandidateRow(hwCandidateRow, hwCandidateScroll, items, selected,
+                        false, newItems, prevSelected);
+            }
+            if (items.length == 0) requestHideSelf(0);
+        } else if (!isShowInputRequested() && items.length > 0) {
+            // Use the input window for this row so Android's IME insets
+            // controller shows its surface even with no soft keys.
+            hardwareCandidates = true;
+            requestShowSelf(0);
         }
     }
 }
