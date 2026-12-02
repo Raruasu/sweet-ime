@@ -697,7 +697,7 @@ impl sweet_engine::Reranker for ZenzReranker {
             // When preceding left context continues the same sentence, the
             // lattice is blind to it while zenz sees it directly, so let zenz
             // carry more weight.
-            None if mid_sentence => (2.7, self.mix.min(0.28)),
+            None if mid_sentence => (2.7, self.mix.min(0.20)),
             None => (2.7, self.mix),
         };
         let rank = |i: usize| {
@@ -832,7 +832,7 @@ impl sweet_engine::Reranker for ZenzReranker {
                 let mix = if left_context.is_empty() {
                     self.mix
                 } else {
-                    self.mix.min(0.28)
+                    self.mix.min(0.20)
                 };
                 (mix * (cost - best.cost) as f32 / 500.0).max(self.generate_spelled_margin)
             }

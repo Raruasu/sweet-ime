@@ -343,7 +343,7 @@ fn dump_lattice(conv: &Converter, path: Option<&str>) -> Result<()> {
             && !context
                 .trim_end()
                 .ends_with(['。', '！', '？', '.', '!', '?']);
-        let effective_mix = if mid_sentence { 0.28_f32 } else { 0.70_f32 };
+        let effective_mix = if mid_sentence { 0.20_f32 } else { 0.70_f32 };
         let override_margin = if mid_sentence { 0.0_f32 } else { 0.35_f32 };
         let cands = conv.convert(&reading, &[], n);
         let best_cost = cands.iter().map(|c| c.cost).min().unwrap_or(0);
