@@ -946,6 +946,23 @@ fn transliterate_keys() {
 }
 
 #[test]
+fn expanding_the_list_keeps_a_transliteration_selected() {
+    let Some(c) = converter() else { return };
+    let mut s = plain();
+    type_str(&mut s, &c, "egao");
+    assert!(s.handle(&c, Key::Space));
+    assert!(s.handle(&c, Key::ToKatakana));
+    assert_eq!(s.preedit().text, "エガオ");
+    // Space inserts 😊 and other specials after the first candidate, then
+    // moves on by one; Up returns to the katakana.
+    assert!(s.handle(&c, Key::Space));
+    assert!(s.handle(&c, Key::Up));
+    assert_eq!(s.preedit().text, "エガオ");
+    assert!(s.handle(&c, Key::Enter));
+    assert_eq!(s.take_commit(), "エガオ");
+}
+
+#[test]
 fn learns_selected_candidate() {
     let Some(c) = converter() else { return };
     let mut s = plain();
@@ -1141,6 +1158,18 @@ fn bare_domains_keep_their_typed_spelling() {
     assert!(!s.handle_symbol(&c, '/'));
     s.handle(&c, Key::Enter);
     assert_eq!(s.take_commit(), "ありがとう。");
+    // A sentence typed on past a period passes through "desu.me" and the like,
+    // which spell a domain only in romaji. It stays Japanese.
+    for (typed, kana) in [
+        ("desu.mezurashii", "です。めずらしい"),
+        ("sou.aisatsu", "そう。あいさつ"),
+        ("ii.netto", "いい。ねっと"),
+    ] {
+        type_str(&mut s, &c, typed);
+        assert_eq!(s.preedit().text, kana);
+        s.handle(&c, Key::Enter);
+        assert_eq!(s.take_commit(), kana);
+    }
 }
 
 #[test]
@@ -1655,10 +1684,11 @@ fn user_dictionary_words_convert_and_connect() {
     assert!(c.predict("すいあ", 5).contains(&"Sweet IME の設定".to_string()));
     assert_ne!(best("すいあい"), "Sweet IME の設定");
 
-    // Edits from another process (the settings app) are picked up.
+    // Edits from another process (the settings app) are picked up once
+    // conversion checks the file again, at most half a second later.
     let mut d = sweet_engine::UserDictionary::with_file(&path);
     d.remove(0).unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(20));
+    std::thread::sleep(std::time::Duration::from_millis(600));
     let _ = std::fs::OpenOptions::new().append(true).open(&path).and_then(|f| f.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(5)));
     assert_ne!(best("ぽむがきた"), "ぽむ太郎が来た");
     let _ = std::fs::remove_dir_all(&dir);
@@ -1948,6 +1978,34 @@ fn special_readings_offer_dates_emoji_and_arithmetic() {
 }
 
 #[test]
+fn commit_all_resolves_pending_romaji_like_enter() {
+    let Some(c) = converter() else { return };
+    let plain_options = Options {
+        live_conversion: false,
+        suggestions: false,
+        ..Options::default()
+    };
+    for options in [plain_options, Options::default()] {
+        let mut s = Session::new();
+        s.options = options;
+        type_str(&mut s, &c, "nihon");
+        assert!(s.handle(&c, Key::Enter));
+        let enter = s.take_commit();
+        assert!(!enter.ends_with('n'), "{enter}");
+
+        type_str(&mut s, &c, "nihon");
+        s.commit_all(Some(&c));
+        assert_eq!(s.take_commit(), enter);
+        assert!(!s.is_active());
+    }
+    // Without a converter, the reading still resolves.
+    let mut s = plain();
+    type_str(&mut s, &c, "nihon");
+    s.commit_all(None);
+    assert_eq!(s.take_commit(), "にほん");
+}
+
+#[test]
 fn undo_commit_restores_the_reading() {
     let Some(c) = converter() else { return };
     let mut s = plain();
@@ -2047,6 +2105,56 @@ fn feedback_records_a_selected_alternative_only_after_consent() {
     assert!(s.handle(&c, Key::Enter));
     let text = s.take_commit();
     s.capture_feedback = true;
+    assert!(s.conversion_feedback(&text).is_none());
+}
+
+#[test]
+fn private_mode_ignores_learned_words_and_the_user_dictionary() {
+    let Some(c) = converter() else { return };
+    c.learn("じgべえ", "zigbee");
+    assert!(c.predict("じg", 5).iter().any(|w| w == "zigbee"));
+
+    let dir = std::env::temp_dir().join(format!("sweet-ime-private-{}", std::process::id()));
+    let path = dir.join("user_dict.tsv");
+    let mut d = sweet_engine::UserDictionary::with_file(&path);
+    d.add("ぽむぽむ", "PomPom", "名詞", "").unwrap();
+    let c = c.with_user_dict(d);
+    assert!(c.predict("ぽむ", 5).iter().any(|w| w == "PomPom"));
+
+    let private = sweet_engine::Options { private_mode: true, ..Default::default() };
+    c.apply_options(&private);
+    assert!(!c.predict("じg", 5).iter().any(|w| w == "zigbee"));
+    assert!(!c.predict("ぽむ", 5).iter().any(|w| w == "PomPom"));
+    // Nothing new is learned in private mode either.
+    c.learn("ずずずず", "ZZZZ");
+    c.apply_options(&sweet_engine::Options::default());
+    assert!(!c.predict("ずず", 5).iter().any(|w| w == "ZZZZ"));
+    assert!(c.predict("じg", 5).iter().any(|w| w == "zigbee"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn private_mode_stops_reports_and_feedback() {
+    let Some(c) = converter() else { return };
+    let mut s = plain();
+    s.options.private_mode = true;
+    s.capture_feedback = true;
+    type_str(&mut s, &c, "kyou");
+    assert!(s.handle(&c, Key::Space));
+    assert!(s.handle(&c, Key::Enter));
+    assert_eq!(s.take_commit(), "今日");
+    assert!(s.reportable_commit().is_none());
+    assert!(!s.handle(&c, Key::ReportCommit));
+    assert!(s.take_report().is_none());
+
+    let mut s = plain();
+    s.options.private_mode = true;
+    s.capture_feedback = true;
+    type_str(&mut s, &c, "kousya");
+    assert!(s.handle(&c, Key::Space));
+    assert!(s.handle(&c, Key::Space));
+    assert!(s.handle(&c, Key::Enter));
+    let text = s.take_commit();
     assert!(s.conversion_feedback(&text).is_none());
 }
 
@@ -2237,6 +2345,23 @@ fn predictions_use_the_preceding_words_and_an_unfinished_tail() {
 }
 
 #[test]
+fn predictions_do_not_split_a_suru_verb_into_new_words() {
+    let Some(c) = converter() else { return };
+    // 作成 | した is a verb; した must not complete as 下地 or 死体.
+    for (reading, verb) in [
+        ("しりょうをさくせいした", "作成し"),
+        ("あしたれんらくします", "連絡し"),
+        ("かいしゃにきしゃした", "帰社し"),
+    ] {
+        let predictions = c.predict_sentence(reading, 5);
+        assert!(
+            predictions.iter().all(|p| p.contains(verb)),
+            "{reading}: {predictions:?}"
+        );
+    }
+}
+
+#[test]
 fn full_names_do_not_lead_predictions() {
     let Some(c) = converter() else { return };
     let predictions = c.predict("ほしいな", 5);
@@ -2355,4 +2480,40 @@ fn leading_particle_kana_does_not_split_words_like_haika() {
     assert_eq!(c.convert("はいか", &[], 1)[0].surface(), "配下");
     assert_eq!(c.convert("はいかの", &[], 1)[0].surface(), "配下の");
     assert_eq!(c.convert("はいかにある", &[], 1)[0].surface(), "配下にある");
+}
+
+#[test]
+fn learned_kanji_does_not_override_learned_kanji_feeling_in_noun_positions() {
+    let Some(c) = converter() else { return };
+    // Learning both standalone words must keep 感じ usable as a noun before particles,
+    // not only as the verb stem 連用形 that won standalone.
+    c.learn("かんじ", "感じ");
+    c.learn("かんじ", "漢字");
+    for (reading, expected) in [
+        ("かんじ", "感じ"),
+        ("かんじになる", "感じになる"),
+        ("かんじにした", "感じにした"),
+        ("かんじがする", "感じがする"),
+        ("そんなかんじ", "そんな感じ"),
+        ("ぺーじをひらくときにわんてんぽおくれるかんじになる", "ページを開くときにワンテンポ遅れる感じになる"),
+        ("かんじをかく", "漢字を書く"),
+        ("かんじのよみ", "漢字の読み"),
+    ] {
+        assert_eq!(c.convert(reading, &[], 1)[0].surface(), expected, "{reading}");
+    }
+}
+
+
+
+#[test]
+fn converting_typed_brackets_offers_lenticular_brackets() {
+    let Some(c) = converter() else { return };
+    for (input, bracket) in [("[]", "【】"), ("[", "【"), ("]", "】")] {
+        let mut s = Session::new();
+        type_str(&mut s, &c, input);
+        assert!(s.handle(&c, Key::Space));
+        assert!(s.handle(&c, Key::Space));
+        let items = s.candidates().map(|list| list.items).unwrap_or_default();
+        assert!(items.iter().any(|item| item == bracket), "{input}: {items:?}");
+    }
 }

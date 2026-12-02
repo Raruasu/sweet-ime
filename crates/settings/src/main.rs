@@ -15,6 +15,7 @@ mod fcitx_theme;
 mod font_picker;
 mod keys_page;
 mod learning_page;
+mod markdown;
 mod neural_page;
 mod reports_page;
 mod romaji_page;
@@ -24,13 +25,18 @@ mod single_instance;
 mod theme_page;
 mod update;
 mod update_ui;
+mod wheel;
+#[cfg(windows)]
+mod window_backdrop;
 
 use eframe::egui::{self, RichText};
 use neural_page::Download;
 use sweet_engine::learning::Learned;
 use sweet_engine::{Options, UserHistory, paths};
 use sweet_ui::eframe;
-use sweet_ui::{card, card_frame, card_group, section_header, setting_divider, setting_row, toggle};
+use sweet_ui::{
+    card, card_frame, card_group, section_header, setting_divider, setting_row, toggle,
+};
 
 /// GNOME leaves the title bar to winit, which draws the title with a single
 /// system font that may lack Japanese glyphs.
@@ -53,12 +59,18 @@ fn main() -> eframe::Result<()> {
             .expect("cannot write the fcitx5 themes");
         return Ok(());
     }
+    let requested = requested_page();
     let page = args
         .iter()
         .position(|a| a == "--page")
-        .map(|i| Page::from_arg(args.get(i + 1).map(String::as_str)));
+        .and_then(|i| args.get(i + 1))
+        .map(String::as_str)
+        .or(requested.as_deref())
+        .map(|page| Page::from_arg(Some(page)));
     #[cfg(windows)]
-    let Some(_instance) = single_instance::Instance::start(page).map_err(eframe::Error::AppCreation)? else {
+    let Some(_instance) =
+        single_instance::Instance::start(page).map_err(eframe::Error::AppCreation)?
+    else {
         return Ok(());
     };
     let options = eframe::NativeOptions {
@@ -68,7 +80,10 @@ fn main() -> eframe::Result<()> {
             // Matches sweet-settings.desktop (Wayland uses it to find the icon).
             .with_app_id("sweet-settings")
             .with_inner_size([820.0, 600.0])
-            .with_min_inner_size([560.0, 400.0]),
+            .with_min_inner_size([560.0, 400.0])
+            // Windows draws its own acrylic backdrop, and Linux asks the
+            // compositor for a transparent surface. macOS stays opaque.
+            .with_transparent(cfg!(any(windows, target_os = "linux"))),
         ..Default::default()
     };
     eframe::run_native(
@@ -76,6 +91,16 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(move |cc| Ok(Box::new(App::new(cc, page.unwrap_or(Page::Input))?))),
     )
+}
+
+/// A settings page the IME asked this launch to open (taskbar menu). The
+/// request is removed as it is read, so the next plain launch starts normally.
+fn requested_page() -> Option<String> {
+    let path = sweet_engine::paths::settings_page_file()?;
+    let text = std::fs::read_to_string(&path).ok()?;
+    let _ = std::fs::remove_file(&path);
+    let page = text.trim().to_string();
+    (!page.is_empty()).then_some(page)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -94,13 +119,40 @@ enum Page {
 
 impl Page {
     #[cfg(windows)]
-    const ALL: &[Page] = &[Page::Input, Page::Keys, Page::Romaji, Page::Apps, Page::Theme, Page::Neural, Page::Learning, Page::Dictionary, Page::About];
+    const ALL: &[Page] = &[
+        Page::Input,
+        Page::Keys,
+        Page::Romaji,
+        Page::Apps,
+        Page::Theme,
+        Page::Neural,
+        Page::Learning,
+        Page::Dictionary,
+        Page::About,
+    ];
     /// Elsewhere the input method framework picks the program's mode, and
     /// the theme is written as an fcitx5 theme.
     #[cfg(not(any(windows, target_os = "macos")))]
-    const ALL: &[Page] = &[Page::Input, Page::Keys, Page::Romaji, Page::Theme, Page::Neural, Page::Learning, Page::Dictionary, Page::About];
+    const ALL: &[Page] = &[
+        Page::Input,
+        Page::Keys,
+        Page::Romaji,
+        Page::Theme,
+        Page::Neural,
+        Page::Learning,
+        Page::Dictionary,
+        Page::About,
+    ];
     #[cfg(target_os = "macos")]
-    const ALL: &[Page] = &[Page::Input, Page::Keys, Page::Romaji, Page::Neural, Page::Learning, Page::Dictionary, Page::About];
+    const ALL: &[Page] = &[
+        Page::Input,
+        Page::Keys,
+        Page::Romaji,
+        Page::Neural,
+        Page::Learning,
+        Page::Dictionary,
+        Page::About,
+    ];
 
     fn from_arg(page: Option<&str>) -> Self {
         match page {
@@ -131,12 +183,30 @@ impl Page {
             Page::About => "情報",
         }
     }
+
+    fn icon(self) -> appearance::NavIcon {
+        match self {
+            Page::Input => appearance::NavIcon::Input,
+            Page::Keys => appearance::NavIcon::Keys,
+            Page::Romaji => appearance::NavIcon::Romaji,
+            Page::Apps => appearance::NavIcon::Apps,
+            #[cfg(not(target_os = "macos"))]
+            Page::Theme => appearance::NavIcon::Theme,
+            Page::Neural => appearance::NavIcon::Neural,
+            Page::Learning => appearance::NavIcon::Learning,
+            Page::Dictionary => appearance::NavIcon::Dictionary,
+            Page::About => appearance::NavIcon::About,
+        }
+    }
 }
 
 struct App {
     page: Page,
     #[cfg(windows)]
     activation: single_instance::Activation,
+    #[cfg(windows)]
+    backdrop: window_backdrop::WindowBackdrop,
+    clear_color: [f32; 4],
     opts: Options,
     user_theme: sweet_engine::UserTheme,
     #[cfg(not(target_os = "macos"))]
@@ -151,6 +221,8 @@ struct App {
     history: Option<UserHistory>,
     learned: Vec<(String, Learned)>,
     filter: String,
+    /// Whether the settings window had keyboard focus on the last frame.
+    focused: bool,
     confirm_clear: bool,
     download: Option<Download>,
     import_model_path: String,
@@ -162,6 +234,7 @@ struct App {
     dict: dict_page::DictPage,
     reports: reports_page::ReportsSection,
     updater: update::Updater,
+    wheel: wheel::WheelEase,
     #[cfg(not(any(windows, target_os = "macos")))]
     notify_debug: update_ui::NotifyDebug,
 }
@@ -172,6 +245,9 @@ impl App {
         page: Page,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         sweet_ui::setup(&cc.egui_ctx);
+        cc.egui_ctx.options_mut(|o| {
+            o.input_options.line_scroll_speed = appearance::wheel_scroll_points();
+        });
         paths::unprotect_user_files();
         #[cfg(windows)]
         if let Err(error) = paths::sync_app_container_settings() {
@@ -192,10 +268,38 @@ impl App {
             }
             updater
         };
+        let sys_light = cc.egui_ctx.system_theme() == Some(egui::Theme::Light);
+        let init_colors = if opts.theme == sweet_engine::Theme::Custom {
+            user_theme.colors()
+        } else {
+            opts.theme.colors(sys_light)
+        };
+        #[cfg(windows)]
+        let mut backdrop = window_backdrop::WindowBackdrop::new(cc);
+        #[cfg(windows)]
+        let translucent = backdrop.sync(
+            appearance::desired_backdrop(opts.theme, &user_theme),
+            init_colors.dark,
+            init_colors.bg,
+            init_colors.border,
+        ) != appearance::BackdropMode::Opaque;
+        #[cfg(target_os = "linux")]
+        let translucent = appearance::window_translucent(opts.theme, &user_theme);
+        #[cfg(not(any(windows, target_os = "linux")))]
+        let translucent = false;
+        let clear_color = if translucent {
+            [0.0; 4]
+        } else {
+            egui::Color32::from_rgb(init_colors.bg.0, init_colors.bg.1, init_colors.bg.2)
+                .to_normalized_gamma_f32()
+        };
         let mut app = Self {
             page,
             #[cfg(windows)]
             activation: single_instance::Activation::register(cc)?,
+            #[cfg(windows)]
+            backdrop,
+            clear_color,
             opts,
             user_theme,
             #[cfg(not(target_os = "macos"))]
@@ -211,6 +315,7 @@ impl App {
             history,
             learned: Vec::new(),
             filter: String::new(),
+            focused: false,
             confirm_clear: false,
             download: None,
             import_model_path: String::new(),
@@ -221,6 +326,7 @@ impl App {
             dict: dict_page::DictPage::new(),
             reports: reports_page::ReportsSection::new(),
             updater,
+            wheel: wheel::WheelEase::default(),
             #[cfg(not(any(windows, target_os = "macos")))]
             notify_debug: Default::default(),
         };
@@ -243,7 +349,10 @@ impl App {
 
     fn save(&mut self) {
         self.status = Some(match paths::save_options(&self.opts) {
-            Ok(()) => ("保存しました。アプリを切り替えると反映されます。".into(), true),
+            Ok(()) => (
+                "保存しました。アプリを切り替えると反映されます。".into(),
+                true,
+            ),
             Err(e) => (format!("保存できませんでした: {e}"), false),
         });
     }
@@ -270,10 +379,34 @@ fn open_folder(dir: &std::path::Path) {
 }
 
 impl eframe::App for App {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        self.wheel.process(ctx, raw_input);
+    }
+
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        self.clear_color
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        // Another process (the IME's taskbar menu) can change the options
+        // while this window is open. Take the file when the window is focused.
+        let focused = ui.input(|i| i.viewport().focused).unwrap_or(false);
+        if focused && !self.focused {
+            self.opts = paths::load_options();
+        }
+        self.focused = focused;
+        #[cfg(windows)]
+        if self.activation.take_activation() {
+            // The IME's taskbar menu can change options (private mode) while
+            // this window is open; the file is the truth before the next save.
+            self.opts = paths::load_options();
+        }
         #[cfg(windows)]
         if let Some(page) = self.activation.take_page() {
             self.select_page(page);
+        }
+        if self.wheel.pending() {
+            ui.ctx().request_repaint();
         }
         self.updater.poll(ui.ctx());
         #[cfg(windows)]
@@ -283,7 +416,32 @@ impl eframe::App for App {
         }
         self.poll_download();
 
-        let theme = appearance::apply(ui, self.opts.theme, &self.user_theme);
+        #[cfg(windows)]
+        let active_backdrop = {
+            let desired = appearance::desired_backdrop(self.opts.theme, &self.user_theme);
+            let colors = if self.opts.theme == sweet_engine::Theme::Custom {
+                self.user_theme.colors()
+            } else {
+                self.opts.theme.colors(appearance::system_light(ui))
+            };
+            self.backdrop
+                .sync(desired, colors.dark, colors.bg, colors.border)
+        };
+        // Linux has no cross-desktop blur API here: make the window
+        // transparent and let the compositor show (and optionally blur) the
+        // desktop behind it.
+        #[cfg(target_os = "linux")]
+        let active_backdrop = if appearance::window_translucent(self.opts.theme, &self.user_theme) {
+            appearance::BackdropMode::PlainTransparent
+        } else {
+            appearance::BackdropMode::Opaque
+        };
+        #[cfg(not(any(windows, target_os = "linux")))]
+        let active_backdrop = appearance::BackdropMode::Opaque;
+
+        let theme =
+            appearance::apply_with_backdrop(ui, self.opts.theme, &self.user_theme, active_backdrop);
+        self.clear_color = theme.clear_color;
         // Animate the app's own controls only when the candidate window fades.
         ui.style_mut().animation_time = if self.opts.window_fade {
             self.opts.animation_speed.seconds()
@@ -291,50 +449,68 @@ impl eframe::App for App {
             0.0
         };
         let nav_frame = egui::Frame::new()
-            .fill(theme.sidebar)
-            .stroke(egui::Stroke::new(1.0, theme.border))
+            .fill(theme.sidebar_fill)
             .inner_margin(sweet_ui::margin(sweet_ui::metrics::M, sweet_ui::metrics::L));
-        egui::Panel::left("nav")
+        let nav_resp = egui::Panel::left("nav")
             .resizable(false)
-            .exact_size(168.0)
+            .exact_size(180.0)
             .frame(nav_frame)
             .show(ui, |ui| {
                 egui::ScrollArea::vertical()
                     .id_salt("nav_scroll")
                     .auto_shrink(false)
                     .show(ui, |ui| {
-                    egui::Frame::new()
-                        .inner_margin(egui::Margin { left: 14, top: 3, ..egui::Margin::ZERO })
-                        .show(ui, |ui| {
-                            ui.spacing_mut().item_spacing.y = 2.0;
-                            ui.label(RichText::new("Sweet IME").size(20.0).strong());
-                            ui.label(
-                                RichText::new(concat!("v", env!("CARGO_PKG_VERSION")))
-                                    .size(12.0)
-                                    .weak(),
-                            );
-                        });
-                    ui.add_space(sweet_ui::metrics::M);
-                    ui.spacing_mut().item_spacing.y = 4.0;
-                    for &p in Page::ALL {
-                        #[cfg(not(target_os = "macos"))]
-                        let split_before = matches!(p, Page::Theme | Page::About);
-                        #[cfg(target_os = "macos")]
-                        let split_before = matches!(p, Page::Neural | Page::About);
-                        if split_before {
-                            ui.add_space(sweet_ui::metrics::S);
-                            setting_divider(ui);
-                            ui.add_space(sweet_ui::metrics::S);
+                        egui::Frame::new()
+                            .inner_margin(egui::Margin {
+                                left: 6,
+                                right: 2,
+                                top: 4,
+                                bottom: 2,
+                            })
+                            .show(ui, |ui| {
+                                ui.spacing_mut().interact_size.y = 0.0;
+                                // A long pre-release version wraps below the title
+                                // instead of widening the whole navigation column.
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 8.0;
+                                    ui.label(RichText::new("Sweet IME").size(18.5).strong());
+                                    sweet_ui::pill_chip(
+                                        ui,
+                                        concat!("v", env!("CARGO_PKG_VERSION")),
+                                        false,
+                                    );
+                                });
+                            });
+                        ui.add_space(sweet_ui::metrics::M);
+                        ui.spacing_mut().item_spacing.y = 3.0;
+                        let mut active_indicator = None;
+                        for &p in Page::ALL {
+                            #[cfg(not(target_os = "macos"))]
+                            let split_before = matches!(p, Page::Theme | Page::About);
+                            #[cfg(target_os = "macos")]
+                            let split_before = matches!(p, Page::Neural | Page::About);
+                            if split_before {
+                                ui.add_space(sweet_ui::metrics::S);
+                                setting_divider(ui);
+                                ui.add_space(sweet_ui::metrics::S);
+                            }
+                            let selected = self.page == p;
+                            let item = theme.navigation_item(ui, p.icon(), p.label(), selected);
+                            if selected {
+                                active_indicator = Some((item.rect.left(), item.rect.center().y));
+                            }
+                            if item.clicked() {
+                                self.select_page(p);
+                            }
                         }
-                        if theme.navigation_item(ui, p.label(), self.page == p).clicked() {
-                            self.select_page(p);
+                        if let Some((left_x, center_y)) = active_indicator {
+                            theme.paint_nav_indicator(ui, left_x, center_y);
                         }
-                    }
-                });
+                    });
             });
 
         let content_frame = egui::Frame::new()
-            .fill(theme.background)
+            .fill(theme.panel_fill)
             .inner_margin(egui::Margin {
                 left: sweet_ui::metrics::XL as i8,
                 right: SCROLL_GAP as i8,
@@ -358,7 +534,14 @@ impl eframe::App for App {
                 // Always leave the scroll bar's room, so the page keeps its
                 // width while egui slides the bar in and on pages that fit.
                 centered_column(ui, outer_width - bar_width, MAX_PAGE_WIDTH, |ui| {
-                sweet_ui::title(ui, self.page.label());
+                ui.horizontal(|ui| {
+                    sweet_ui::title(ui, self.page.label());
+                    if self.opts.private_mode {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            sweet_ui::private_status_pill(ui);
+                        });
+                    }
+                });
                 ui.add_space(4.0);
                 if self.page != Page::About {
                     update_ui::banner(ui, &mut self.updater);
@@ -490,7 +673,7 @@ impl eframe::App for App {
                     }
                     Page::Neural => self.neural_page(ui),
                     Page::Learning => self.learning_page(ui),
-                    Page::Dictionary => self.dict.ui(ui, &mut self.status),
+                    Page::Dictionary => self.dict.ui(ui, &mut self.status, self.opts.private_mode),
                     Page::About => self.about_page(ui),
                 }
                 if let Some((msg, ok)) = &self.status {
@@ -513,6 +696,12 @@ impl eframe::App for App {
                 }
             }
         });
+        let nav_rect = nav_resp.response.rect;
+        ui.painter().vline(
+            nav_rect.right(),
+            nav_rect.top()..=nav_rect.bottom(),
+            egui::Stroke::new(1.0, theme.hairline),
+        );
     }
 }
 
@@ -573,8 +762,8 @@ impl App {
                                 &mut self.opts.live_debounce_ms,
                                 0..=Options::MAX_LIVE_DEBOUNCE_MS,
                             )
-                                .step_by(10.0)
-                                .suffix(" ms"),
+                            .step_by(10.0)
+                            .suffix(" ms"),
                         );
                         if resp.drag_stopped() || (resp.changed() && !resp.dragged()) {
                             changed = true;
@@ -612,6 +801,15 @@ impl App {
                     ui.add_enabled_ui(self.opts.suggestions, |ui| {
                         changed |= toggle(ui, &mut self.opts.always_show_suggestions).changed();
                     });
+                },
+            );
+            setting_divider(ui);
+            setting_row(
+                ui,
+                "高負荷時に自動で低負荷モードにする",
+                "PC の CPU やメモリの負荷が高いとき、AI ライブ変換・並列スレッド数・誤字補正時間・アニメーションを自動で抑えます。",
+                |ui| {
+                    changed |= toggle(ui, &mut self.opts.auto_low_load).changed();
                 },
             );
             setting_divider(ui);
@@ -685,32 +883,39 @@ impl App {
             );
         });
 
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         {
             section_header(ui, "表示と操作");
             card_group(ui, |ui| {
-                setting_row(
-                    ui,
-                    "入力した文字を表示",
-                    "「こんにちは」の近くに、打ったローマ字（konnnitiha）を表示します。",
-                    |ui| {
-                        changed |= toggle(ui, &mut self.opts.show_typed_input).changed();
-                    },
-                );
-                setting_divider(ui);
-                setting_row(
-                    ui,
-                    "確定の取り消し",
-                    "確定した直後に Ctrl+Backspace を押すと、確定前の読みに戻します。",
-                    |ui| {
-                        changed |= toggle(ui, &mut self.opts.undo_commit).changed();
-                    },
-                );
-                setting_divider(ui);
+                #[cfg(windows)]
+                {
+                    setting_row(
+                        ui,
+                        "入力した文字を表示",
+                        "「こんにちは」の近くに、打ったローマ字（konnnitiha）を表示します。",
+                        |ui| {
+                            changed |= toggle(ui, &mut self.opts.show_typed_input).changed();
+                        },
+                    );
+                    setting_divider(ui);
+                    setting_row(
+                        ui,
+                        "確定の取り消し",
+                        "確定した直後に Ctrl+Backspace を押すと、確定前の読みに戻します。",
+                        |ui| {
+                            changed |= toggle(ui, &mut self.opts.undo_commit).changed();
+                        },
+                    );
+                    setting_divider(ui);
+                }
                 setting_row(
                     ui,
                     "入力モードを表示",
-                    "IME のオン/オフを切り替えたとき、文字カーソルの近くに「あ」「A」を表示します。",
+                    if cfg!(windows) {
+                        "IME のオン/オフを切り替えたとき、文字カーソルの近くに「あ」「A」を表示します。"
+                    } else {
+                        "IME のオン/オフを切り替えたとき、入力位置の近くに「あ」「A」のポップアップを表示します。"
+                    },
                     |ui| {
                         changed |= toggle(ui, &mut self.opts.mode_indicator).changed();
                     },
@@ -734,13 +939,17 @@ fn prepare_debug_dir(dir: &std::path::Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
     // S-1-15-2-1 is ALL APPLICATION PACKAGES; W grants write and append but
     // not delete, so an app container cannot rewrite or remove the log.
+    // Opening a file also needs read-attributes (which CreateFileW always
+    // asks for) and read-control (part of the generic write access an append
+    // asks for); without them the switch file looks absent and the log
+    // cannot be opened. Read-data stays denied, so the log is not readable.
     let icacls = std::env::var_os("SystemRoot")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"))
         .join(r"System32\icacls.exe");
     let status = std::process::Command::new(icacls)
         .arg(dir)
-        .args(["/grant", "*S-1-15-2-1:(OI)(CI)W", "/Q"])
+        .args(["/grant", "*S-1-15-2-1:(OI)(CI)(W,RA,RC)", "/Q"])
         .creation_flags(CREATE_NO_WINDOW)
         .status()?;
     if status.success() {
@@ -794,7 +1003,10 @@ impl App {
             "Sweet IME",
             concat!("バージョン ", env!("CARGO_PKG_VERSION")),
             |ui| {
-                ui.hyperlink_to("GitHub リポジトリ", "https://github.com/frost-1256/sweet-ime");
+                ui.hyperlink_to(
+                    "GitHub リポジトリ",
+                    "https://github.com/frost-1256/sweet-ime",
+                );
             },
         );
         if update_ui::section(ui, &mut self.updater, &mut self.opts.update_check) {

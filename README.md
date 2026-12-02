@@ -28,13 +28,13 @@
 - **Comfortable everyday typing.** Live conversion (with optional debounce), mid-sentence predictive suggestions, romaji typo correction (including long inputs and punctuation), mixed Japanese-English conversion (`korehabestdesu` → `これはベストです`, `pcha` → `PCは`), kana numbers (`さんぜんえん` → `三千円` / `3000円`), date/time & calculator candidates (excluded from learning history), bunsetsu resizing, and F6–F10 transliteration.
 - **Unicode symbols by reading.** Convert `やじるし` for arrows, `すうがくきごう` for math symbols, `つうかきごう` for currency signs, `おんぷ` for music symbols, or `まるつきすうじ` for circled numbers. Greek letter names such as `あるふぁ` offer both cases (`α` / `Α`).
 - **Customizable appearance.** Built-in themes (Default following system light/dark & accent, Light, Dark, Sakura, Matcha, Midnight, Lavender, Dracula, GTK Adwaita) plus a **User Theme** editor with custom colors, **background transparency**, and **named saved presets**.
-- **Private by default.** Conversion runs locally. Settings, learning history, and reports stay on your device by default. A Windows Alpha build can offer [opt-in conversion feedback](contrib/alpha-feedback/README.md). Password fields and private windows never learn (Windows, Android).
+- **Private by default.** Conversion runs locally. Settings, learning history, and reports stay on your device by default. A Windows Alpha build can offer [opt-in conversion feedback](contrib/alpha-feedback/README.md). Password fields and private windows never learn (Windows, Android), and **private mode** turns off learning, the user dictionary, cloud candidates, and reports entirely.
 
 ## Platforms
 
 | Platform | Download | Highlights |
 |---|---|---|
-| **Windows** | `SweetIME-Setup.exe` | 64-bit & 32-bit TSF text service, Direct2D candidate window (follows Windows light/dark & accent color, transparent user themes, optional rainbow border), live "あ"/"A" badge, one hot-swap to a new core per running app (restart the app to apply further updates) |
+| **Windows** | `SweetIME-Setup.exe` | 64-bit & 32-bit TSF text service, Direct2D candidate window (follows Windows light/dark & accent color, transparent user themes, optional rainbow border), live "あ"/"A" badge, taskbar menu (input mode, private mode, settings), one hot-swap to a new core per running app (restart the app to apply further updates) |
 | **Linux (fcitx5)** | `SweetIME-Linux-{x86_64,aarch64}.tar.gz` / Nix Flake | fcitx5 addon for Wayland (`input-method-v2` native caret popup: niri, Sway, Hyprland, …) & X11, transparent classicui themes with blur, customizable font size / padding / vertical-horizontal layout |
 | **macOS** | `SweetIME-macOS.zip` | Universal (Apple Silicon & Intel) InputMethodKit IME for macOS 15+, compact candidate window, shared Settings app, in-app updates |
 | **Android** | `SweetIME-Android.apk` | QWERTY & 12-key kana/alphanumeric flick keyboards, Material 3 / Expressive wallpaper colors, custom TTF/OTF fonts, on-device AI conversion (Android 10+) |
@@ -151,9 +151,9 @@ Install `SweetIME-Android.apk`, open **Sweet IME** to enable the keyboard, and s
 
 ### AI Conversion Model (Optional)
 Because the zenz model is licensed under CC BY-SA 4.0, it is downloaded separately on demand:
-- **Windows / Linux / macOS**: Open **設定 → AI 変換** and click download (`zenz-v3.1-xsmall`, `small`, or `sweet-zenz-v1-small`). On Linux, restart fcitx5 (`fcitx5 -r`) afterward so the running process loads the new model; on macOS, log out and back in.
-- **Android**: Open **AI 変換** in the app (~100 MB for `xsmall`, ~380 MB for `small` and `sweet-zenz-v1-small`).
-- **sweet-zenz v1 small (alpha)**: [`zenz-v3.1-small` fine-tuned](https://huggingface.co/haruuuuu-1256/sweet-zenz-v1-small-gguf) for homophones and for VRChat, technical, and internet terms. It is downloaded as `ggml-model-Q8_0.gguf` and converted on the device. Its results may change in later releases.
+- **Windows / Linux / macOS**: Open **設定 → AI 変換** and click download (`zenz-v3.1-xsmall`, `small`, or `sweet-zenz-v1.2-small`). Each process loads the model once: on Windows, restart the apps you type in; on Linux, restart fcitx5 (`fcitx5 -r`); on macOS, log out and back in.
+- **Android**: Open **AI 変換** in the app (~100 MB for `xsmall`, ~380 MB for `small` and `sweet-zenz-v1.2-small`).
+- **sweet-zenz v1.2 small (alpha)**: [`zenz-v3.1-small` fine-tuned](https://huggingface.co/haruuuuu-1256/sweet-zenz-v1.2-small-gguf) for homophones and for VRChat, technical, and internet terms. It is downloaded as `ggml-model-Q8_0.gguf` and converted on the device. Its results may change in later releases.
 
 ### Verifying downloads
 Releases publish `SHA256SUMS`, its Ed25519 signature, a Sigstore bundle, and a GitHub attestation. The settings app checks the signed checksums before an update. See [SECURITY.md](SECURITY.md) for the public key and the `gh` / `cosign` commands.
@@ -218,6 +218,7 @@ suggestions = on       # show predictions while typing
 show_typed_input = off # show romaji beside the composition (Windows)
 neural = on            # rerank with the zenz model when installed
 learning = on          # learn from chosen candidates
+private_mode = off     # ignore learning and the user dictionary, store nothing typed
 theme = default        # default, light, dark, sakura, matcha, midnight, lavender, dracula, adwaita, custom
 gaming_mode = off      # animated rainbow border (Windows)
 update_check = on      # check GitHub Releases

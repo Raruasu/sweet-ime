@@ -412,6 +412,12 @@ pub fn apps_file() -> Option<PathBuf> {
     config_dir().map(|d| d.join("apps.txt"))
 }
 
+/// A settings page the IME asks the next settings launch to open (for example
+/// `about` from the taskbar menu). The settings app removes the file.
+pub fn settings_page_file() -> Option<PathBuf> {
+    config_dir().map(|d| d.join("settings-page.txt"))
+}
+
 /// Reads the per-application modes; none when the file is missing.
 pub fn load_app_modes() -> crate::app_modes::AppModes {
     settings_read_path("apps.txt")

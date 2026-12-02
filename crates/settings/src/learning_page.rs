@@ -1,7 +1,10 @@
 //! Review and manage the user's learned conversions.
 
 use sweet_ui::eframe::egui::{self, Color32, RichText};
-use sweet_ui::{card_frame, card_group, section_header, setting_divider, setting_row, toggle};
+use sweet_ui::{
+    card_frame, card_group, private_dot, section_header, setting_divider, setting_row,
+    setting_row_custom, toggle,
+};
 
 use super::App;
 
@@ -9,25 +12,66 @@ impl App {
     pub(super) fn learning_page(&mut self, ui: &mut egui::Ui) {
         let mut changed = false;
         let mut forget_within = None;
+        section_header(ui, "プライバシー");
+        card_group(ui, |ui| {
+            let private = self.opts.private_mode;
+            setting_row_custom(
+                ui,
+                "private_mode",
+                |ui| {
+                    ui.spacing_mut().item_spacing.y = sweet_ui::metrics::XS;
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        private_dot(ui, private);
+                        ui.label(RichText::new("プライベートモード").size(15.5));
+                    });
+                    ui.label(
+                        RichText::new("学習・ユーザー辞書・クラウド候補・レポートを使わず、入力した内容を保存しません。")
+                            .small()
+                            .weak(),
+                    );
+                },
+                |ui| {
+                    changed |= toggle(ui, &mut self.opts.private_mode).changed();
+                },
+            );
+            if self.opts.private_mode {
+                setting_divider(ui);
+                egui::Frame::new()
+                    .inner_margin(sweet_ui::margin(sweet_ui::metrics::M, sweet_ui::metrics::M))
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new(
+                                "学習・ユーザー辞書・クラウド候補・レポートは無効です。\
+                                 これまでに覚えた内容は消えず、オフに戻すとまた使われます。",
+                            )
+                            .small()
+                            .weak(),
+                        );
+                    });
+            }
+        });
         section_header(ui, "学習の設定");
         card_group(ui, |ui| {
-            setting_row(
-                ui,
-                "学習する",
-                "選んだ候補を覚えて、次から優先します。オフにすると覚えた内容も使いません。",
-                |ui| {
-                    changed |= toggle(ui, &mut self.opts.learning).changed();
-                },
-            );
-            setting_divider(ui);
-            setting_row(
-                ui,
-                "パスワード欄では学習しない",
-                "パスワード欄やブラウザーのプライベートウィンドウで入力した内容は覚えません。",
-                |ui| {
-                    changed |= toggle(ui, &mut self.opts.private_fields).changed();
-                },
-            );
+            ui.add_enabled_ui(!self.opts.private_mode, |ui| {
+                setting_row(
+                    ui,
+                    "学習する",
+                    "選んだ候補を覚えて、次から優先します。オフにすると覚えた内容も使いません。",
+                    |ui| {
+                        changed |= toggle(ui, &mut self.opts.learning).changed();
+                    },
+                );
+                setting_divider(ui);
+                setting_row(
+                    ui,
+                    "パスワード欄では学習しない",
+                    "パスワード欄やブラウザーのプライベートウィンドウで入力した内容は覚えません。",
+                    |ui| {
+                        changed |= toggle(ui, &mut self.opts.private_fields).changed();
+                    },
+                );
+            });
             if self.history.is_some() {
                 setting_divider(ui);
                 setting_row(
@@ -133,9 +177,14 @@ impl App {
             }
             let mut forget = None;
             let row_h = 30.0;
+            // Inside the page's scroll area the list only gets the room left
+            // in view, down to egui's 64 points: keep it at its full height
+            // and let the page scroll instead.
+            let list_h = (rows.len() as f32 * (row_h + ui.spacing().item_spacing.y)).min(320.0);
             egui::ScrollArea::vertical()
                 .id_salt("learned_words")
                 .max_height(320.0)
+                .min_scrolled_height(list_h)
                 .auto_shrink([false, true])
                 .show_rows(ui, row_h, rows.len(), |ui, range| {
                     for &i in &rows[range] {

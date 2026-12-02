@@ -105,7 +105,7 @@ pub unsafe extern "C" fn sweet_select_candidate(p: *mut SweetContext, index: u32
 pub unsafe extern "C" fn sweet_commit_all(p: *mut SweetContext) {
     let c = unsafe { ctx(p) };
     guard((), || {
-        c.session.commit_all();
+        c.session.commit_all(converter());
         c.snapshot();
     })
 }
@@ -142,6 +142,15 @@ pub unsafe extern "C" fn sweet_is_open(p: *mut SweetContext) -> bool {
     unsafe { ctx(p) }.open
 }
 
+/// Whether fcitx5 should show the input mode popup ("あ"/"A") on a mode switch.
+///
+/// # Safety
+/// `p` is a live context.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sweet_mode_indicator(p: *mut SweetContext) -> bool {
+    unsafe { ctx(p) }.session.options.mode_indicator
+}
+
 /// # Safety
 /// `p` is a live context.
 #[unsafe(no_mangle)]
@@ -149,7 +158,7 @@ pub unsafe extern "C" fn sweet_set_open(p: *mut SweetContext, open: bool) {
     let c = unsafe { ctx(p) };
     guard((), || {
         if !open && c.session.is_active() {
-            c.session.commit_all();
+            c.session.commit_all(converter());
         }
         c.open = open;
         c.snapshot();

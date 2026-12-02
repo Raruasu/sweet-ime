@@ -208,7 +208,9 @@ final class KeyboardView extends View {
         this.sound = sound;
         this.keyPreview = keyPreview;
         // Gboard-sized by default; low and high step about 8% each way.
-        rowHeightDp = keyHeight == 0 ? 53 : keyHeight == 2 ? 64 : 58;
+        int newRowHeightDp = keyHeight == 0 ? 53 : keyHeight == 2 ? 64 : 58;
+        boolean layoutChanged = newRowHeightDp != rowHeightDp;
+        rowHeightDp = newRowHeightDp;
         float width = symbolWidth == 0 ? 0.85f : symbolWidth == 2 ? 1.35f : 1f;
         if (kanaFlick != this.kanaFlick || englishFlick != this.englishFlick
                 || numberRow != this.numberRow || punctuationWidth != width) {
@@ -217,8 +219,11 @@ final class KeyboardView extends View {
             this.numberRow = numberRow;
             punctuationWidth = width;
             build();
+            layoutChanged = true;
         }
-        requestLayout();
+        if (layoutChanged) {
+            requestLayout();
+        }
         invalidate();
     }
 
@@ -390,6 +395,11 @@ final class KeyboardView extends View {
 
     /** What Space and Enter do now, for their labels. */
     void setState(boolean composing, boolean converting, int enterAction) {
+        if (this.composing == composing
+                && this.converting == converting
+                && this.enterAction == enterAction) {
+            return;
+        }
         this.composing = composing;
         this.converting = converting;
         this.enterAction = enterAction;
@@ -402,7 +412,6 @@ final class KeyboardView extends View {
         invalidate();
     }
 
-    /** Back to the letters (after typing a symbol). */
     /** Drops a pending one-shot Shift (a new editor); Caps Lock stays. */
     void clearShift() {
         if (!capsLock && shift) {
@@ -411,6 +420,7 @@ final class KeyboardView extends View {
         }
     }
 
+    /** Back to the letters (after typing a symbol). */
     void showLetters() {
         if (page != 0) {
             page = 0;
@@ -574,7 +584,8 @@ final class KeyboardView extends View {
             float w = r.width() * 1.3f;
             float h = r.height() * 1.15f;
             float cx = Math.max(w / 2, Math.min(getWidth() - w / 2, r.centerX()));
-            RectF p = new RectF(cx - w / 2, r.top - h - 4 * density, cx + w / 2, r.top - 4 * density);
+            flickRect.set(cx - w / 2, r.top - h - 4 * density, cx + w / 2, r.top - 4 * density);
+            RectF p = flickRect;
             if (theme.shadow != 0) {
                 keyPaint.setColor(theme.shadow);
                 canvas.drawRoundRect(p.left, p.top + 2 * density, p.right, p.bottom + 2 * density,

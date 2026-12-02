@@ -460,20 +460,27 @@ impl Dictionary {
     }
 
     /// Calls `f(reading_len_bytes, lid, rid, cost)` for every word whose
-    /// reading is a prefix of `text`, without decoding surface strings.
-    pub(crate) fn common_prefix_costs(&self, text: &str, mut f: impl FnMut(usize, u16, u16, i16)) {
+    /// reading is a prefix of `text` and longer than `skip` bytes, without
+    /// decoding surface strings. Returns how many bytes of `text` the search
+    /// read: no reading starts with `text[..n + 1]`, if `n < text.len()`.
+    pub(crate) fn common_prefix_costs_after(
+        &self,
+        text: &str,
+        skip: usize,
+        mut f: impl FnMut(usize, u16, u16, i16),
+    ) -> usize {
         let fst = self.fst.as_fst();
         let mut node = fst.root();
         let mut out = Output::zero();
         let b: &[u8] = &self.map;
         for (i, &byte) in text.as_bytes().iter().enumerate() {
             let Some(ti) = node.find_input(byte) else {
-                return;
+                return i;
             };
             let t = node.transition(ti);
             out = out.cat(t.out);
             node = fst.node(t.addr);
-            if node.is_final() && text.is_char_boundary(i + 1) {
+            if node.is_final() && i + 1 > skip && text.is_char_boundary(i + 1) {
                 let packed = out.cat(node.final_output()).value();
                 let len = i + 1;
                 for idx in self.entry_range(packed).into_iter().flatten() {
@@ -486,6 +493,7 @@ impl Dictionary {
                 }
             }
         }
+        text.len()
     }
 
     /// Calls `f(reading_len_bytes, entry)` for every word whose reading is a
@@ -532,18 +540,6 @@ impl Dictionary {
         });
     }
 
-    /// Visits dictionary words strictly longer than `prefix` (up to `limit`
-    /// distinct readings). Returning `false` from `visit` skips the remaining
-    /// (higher-cost) homophones of the current reading.
-    pub(crate) fn for_each_completion<'s>(
-        &'s self,
-        prefix: &str,
-        limit: usize,
-        visit: impl FnMut(&str, Entry<'s>) -> bool,
-    ) {
-        self.scan_predictions(prefix, true, limit, visit);
-    }
-
     fn scan_predictions<'s>(
         &'s self,
         prefix: &str,
@@ -580,6 +576,85 @@ impl Dictionary {
                         if !visit(&reading, e) {
                             break;
                         }
+                    }
+                }
+            }
+            n += 1;
+            if n >= limit {
+                break;
+            }
+        }
+    }
+}
+
+/// A dictionary entry whose surface is UTF-8 validated on demand.
+#[derive(Clone, Copy)]
+pub(crate) struct LazyEntry<'a> {
+    pub lid: u16,
+    pub rid: u16,
+    pub cost: i16,
+    surface_bytes: &'a [u8],
+}
+
+impl<'a> LazyEntry<'a> {
+    #[inline]
+    pub fn surface(self) -> Option<&'a str> {
+        std::str::from_utf8(self.surface_bytes).ok()
+    }
+}
+
+/// Visits dictionary words strictly longer than `prefix` (up to `limit`
+/// distinct readings), deferring surface UTF-8 validation until needed.
+/// `visit` receives `(extra_chars, entry)`; returning `false` skips remaining
+/// (higher-cost) homophones of the current reading.
+impl Dictionary {
+    pub(crate) fn for_each_completion_lazy<'s>(
+        &'s self,
+        prefix: &str,
+        limit: usize,
+        mut visit: impl FnMut(usize, LazyEntry<'s>) -> bool,
+    ) {
+        use fst::{IntoStreamer, Streamer};
+        if limit == 0 {
+            return;
+        }
+        let mut upper = Vec::with_capacity(prefix.len() + 1);
+        upper.extend_from_slice(prefix.as_bytes());
+        upper.push(0xff);
+        let mut stream = self.fst.range().gt(prefix).lt(upper).into_stream();
+        let b: &'s [u8] = &self.map;
+        let str_bytes = &b[self.str_off..self.str_end];
+        let mut n = 0;
+        while let Some((k, v)) = stream.next() {
+            // Dictionary keys are valid UTF-8; counting non-continuation bytes
+            // matches `chars().count()` without re-validating every key.
+            let extra_chars = k
+                .get(prefix.len()..)
+                .map_or(0, |tail| tail.iter().filter(|&&byte| (byte & 0xc0) != 0x80).count());
+            if let Some(range) = self.entry_range(v) {
+                for i in range {
+                    let o = self.ent_off + i * ENTRY_LEN;
+                    let lid = rd_u16(b, o);
+                    let rid = rd_u16(b, o + 2);
+                    if usize::from(lid) >= self.dim || usize::from(rid) >= self.dim {
+                        continue;
+                    }
+                    let slen = rd_u16(b, o + 6) as usize;
+                    let soff = rd_u32(b, o + 8) as usize;
+                    let Some(end) = soff.checked_add(slen) else {
+                        continue;
+                    };
+                    let Some(surface_bytes) = str_bytes.get(soff..end) else {
+                        continue;
+                    };
+                    let entry = LazyEntry {
+                        lid,
+                        rid,
+                        cost: rd_u16(b, o + 4) as i16,
+                        surface_bytes,
+                    };
+                    if !visit(extra_chars, entry) {
+                        break;
                     }
                 }
             }

@@ -81,16 +81,12 @@ fn install_fonts(ctx: &egui::Context) {
     // Keep the Japanese UI fonts first for consistent text metrics.
     let mut loaded = Vec::new();
     let mut font_files = std::collections::HashMap::new();
-    for (name, path, index) in system_fonts() {
+    for (name, path, index, weight) in system_fonts() {
         let data = font_files
             .entry(path)
             .or_insert_with_key(|path| std::fs::read(path).ok().map(egui::FontData::from_owned));
-        if let Some(mut data) = data.clone() {
-            data.index = index;
-            if matches!(name.as_str(), "yugothic" | "meiryo" | "hiragino" | "ja") {
-                // Adjust the primary fonts for vertical alignment in buttons.
-                data.tweak.y_offset_factor = 0.25;
-            }
+        if let Some(data) = data.clone() {
+            let data = prepare_face(data, &name, index, weight);
             fonts
                 .font_data
                 .insert(name.clone(), std::sync::Arc::new(data));
@@ -103,12 +99,70 @@ fn install_fonts(ctx: &egui::Context) {
             list.insert(i, name.clone());
         }
     }
+    // Bold faces first, then the regular chain for the characters they lack.
+    // Without a bold face the family falls back to regular text.
+    let mut bold = Vec::new();
+    for (name, path, index, weight) in bold_fonts() {
+        if let Ok(bytes) = std::fs::read(&path) {
+            let data = prepare_face(egui::FontData::from_owned(bytes), &name, index, weight);
+            fonts
+                .font_data
+                .insert(name.clone(), std::sync::Arc::new(data));
+            bold.push(name);
+        }
+    }
+    let regular = fonts.families[&egui::FontFamily::Proportional].clone();
+    bold.extend(regular);
+    fonts.families.insert(bold_family(), bold);
     ctx.set_fonts(fonts);
 }
 
-/// UI fonts in fallback order, as (name, file, face index).
+/// Selects face `index` of a font file, nudges it vertically, and sets the
+/// weight of a variable font.
+///
+/// egui draws a variable font at its default location unless told
+/// otherwise, and some defaults are the lightest weight: Noto Sans CJK's
+/// variable font, Fedora's Japanese default, defaults to Thin (100), which
+/// draws thin, ragged text. Use `weight` (an OpenType `wght` value), or
+/// Regular (400) when none is given.
+fn prepare_face(
+    mut data: egui::FontData,
+    name: &str,
+    index: u32,
+    weight: Option<f32>,
+) -> egui::FontData {
+    data.index = index;
+    data.tweak.y_offset_factor = y_offset_factor_for(name);
+    if let Some(axis) = data
+        .variation_axes()
+        .into_iter()
+        .find(|axis| axis.tag.to_string() == "wght")
+    {
+        let wght = weight
+            .unwrap_or(400.0)
+            .clamp(axis.range.min, axis.range.max);
+        if (wght - axis.default).abs() > 0.5 {
+            data.tweak.coords = egui::epaint::text::VariationCoords::new([(b"wght", wght)]);
+        }
+    }
+    data
+}
+
+/// The font family for bold text, such as **bold** in release notes.
+pub fn bold_family() -> egui::FontFamily {
+    egui::FontFamily::Name("bold".into())
+}
+
+/// A font to load: registered name, file, face index, and the OpenType
+/// weight to use when the face is a variable font.
+type FontSpec = (String, String, u32, Option<f32>);
+
+/// OpenType weight of bold text.
+const BOLD_WEIGHT: f32 = 700.0;
+
+/// Bold UI fonts.
 #[cfg(windows)]
-fn system_fonts() -> Vec<(String, String, u32)> {
+fn bold_fonts() -> Vec<FontSpec> {
     let directory = std::env::var_os("WINDIR")
         .map_or_else(
             || std::path::PathBuf::from(r"C:\Windows"),
@@ -116,31 +170,144 @@ fn system_fonts() -> Vec<(String, String, u32)> {
         )
         .join("Fonts");
     [
-        ("yugothic", "YuGothM.ttc"),
-        ("meiryo", "meiryo.ttc"),
-        ("yahei", "msyh.ttc"),
-        ("jhenghei", "msjh.ttc"),
-        ("malgun", "malgun.ttf"),
-        ("emoji", "seguiemj.ttf"),
-        ("segoe", "segoeui.ttf"),
-        ("nirmala", "Nirmala.ttc"),
-        ("leelawadee", "LeelawUI.ttf"),
-        ("ebrima", "ebrima.ttf"),
-        ("segoe_symbol", "seguisym.ttf"),
+        ("yugothic_bold", "YuGothB.ttc", 1),
+        ("segoe_bold", "segoeuib.ttf", 0),
     ]
     .into_iter()
-    .map(|(name, file)| {
+    .map(|(name, file, index)| {
         (
             name.into(),
             directory.join(file).to_string_lossy().into_owned(),
-            0,
+            index,
+            Some(BOLD_WEIGHT),
         )
     })
     .collect()
 }
 
 #[cfg(target_os = "macos")]
-fn system_fonts() -> Vec<(String, String, u32)> {
+fn bold_fonts() -> Vec<FontSpec> {
+    vec![(
+        "hiragino_bold".into(),
+        "/System/Library/Fonts/ヒラギノ角ゴシック W6.ttc".into(),
+        0,
+        Some(BOLD_WEIGHT),
+    )]
+}
+
+/// fontconfig's bold Japanese match.
+#[cfg(not(any(windows, target_os = "macos")))]
+fn bold_fonts() -> Vec<FontSpec> {
+    let out = std::process::Command::new("fc-match")
+        .args([
+            "-f",
+            "%{file}\t%{index}\t%{weight}",
+            "sans-serif:lang=ja:weight=bold",
+        ])
+        .output();
+    let Some(out) = out.ok().filter(|out| out.status.success()) else {
+        return Vec::new();
+    };
+    fontconfig_bold(&String::from_utf8_lossy(&out.stdout))
+        .into_iter()
+        .collect()
+}
+
+#[cfg(any(test, not(any(windows, target_os = "macos"))))]
+fn fontconfig_bold(output: &str) -> Option<FontSpec> {
+    let mut f = output.trim_end().split('\t');
+    let (file, index) = (f.next()?, f.next()?.trim().parse::<u32>().ok()?);
+    if file.is_empty() {
+        return None;
+    }
+    // A variable font without a named bold instance still has the axis.
+    let weight = f.next().and_then(fontconfig_weight).unwrap_or(BOLD_WEIGHT);
+    Some((
+        "ja_bold".into(),
+        file.to_owned(),
+        index & 0xffff,
+        Some(weight),
+    ))
+}
+
+/// OpenType `wght` for a fontconfig weight such as `80` (regular) or `200`
+/// (bold), as fontconfig's `FcWeightToOpenType` maps it. A range such as
+/// `[0 210]`, which fontconfig reports for a whole variable font, is `None`.
+#[cfg(any(test, not(any(windows, target_os = "macos"))))]
+fn fontconfig_weight(text: &str) -> Option<f32> {
+    const MAP: [(f32, f32); 12] = [
+        (0.0, 100.0),
+        (40.0, 200.0),
+        (50.0, 300.0),
+        (55.0, 350.0),
+        (75.0, 380.0),
+        (80.0, 400.0),
+        (100.0, 500.0),
+        (180.0, 600.0),
+        (200.0, 700.0),
+        (205.0, 800.0),
+        (210.0, 900.0),
+        (215.0, 1000.0),
+    ];
+    let fc: f32 = text.trim().parse().ok()?;
+    let fc = fc.clamp(0.0, 215.0);
+    MAP.windows(2).find_map(|pair| {
+        let ((a, oa), (b, ob)) = (pair[0], pair[1]);
+        (fc <= b).then(|| oa + (ob - oa) * (fc - a) / (b - a))
+    })
+}
+
+/// Vertical glyph nudge for a primary font, as a fraction of the font size.
+///
+/// egui centers the line box, but each font puts its ink at a different
+/// height inside it. Measured against the ink bounds: Yu Gothic UI needs
+/// -0.05, Noto Sans CJK (fontconfig's Linux Japanese match) needs -0.15,
+/// and Meiryo / Hiragino need +0.25.
+fn y_offset_factor_for(name: &str) -> f32 {
+    match name {
+        "yugothic" | "yugothic_bold" => -0.05,
+        "meiryo" | "hiragino" | "hiragino_bold" => 0.25,
+        "ja" | "ja_bold" => -0.15,
+        _ => 0.0,
+    }
+}
+
+/// UI fonts in fallback order.
+#[cfg(windows)]
+fn system_fonts() -> Vec<FontSpec> {
+    let directory = std::env::var_os("WINDIR")
+        .map_or_else(
+            || std::path::PathBuf::from(r"C:\Windows"),
+            std::path::PathBuf::from,
+        )
+        .join("Fonts");
+    [
+        ("yugothic", "YuGothM.ttc", 1),
+        ("meiryo", "meiryo.ttc", 0),
+        ("yahei", "msyh.ttc", 0),
+        ("jhenghei", "msjh.ttc", 0),
+        ("malgun", "malgun.ttf", 0),
+        ("emoji", "seguiemj.ttf", 0),
+        ("segoe", "segoeui.ttf", 0),
+        ("nirmala", "Nirmala.ttc", 0),
+        ("leelawadee", "LeelawUI.ttf", 0),
+        ("ebrima", "ebrima.ttf", 0),
+        ("segoe_symbol", "seguisym.ttf", 0),
+    ]
+    .into_iter()
+    .map(|(name, file, index)| {
+        (
+            name.into(),
+            directory.join(file).to_string_lossy().into_owned(),
+            index,
+            None,
+        )
+    })
+    .collect()
+}
+
+#[cfg(target_os = "macos")]
+fn system_fonts() -> Vec<FontSpec> {
     [
         ("hiragino", "ヒラギノ角ゴシック W3.ttc"),
         ("pingfang", "PingFang.ttc"),
@@ -157,18 +324,25 @@ fn system_fonts() -> Vec<(String, String, u32)> {
         ("ethiopic", "Supplemental/Kefa.ttc"),
     ]
     .into_iter()
-    .map(|(name, file)| (name.into(), format!("/System/Library/Fonts/{file}"), 0))
+    .map(|(name, file)| {
+        (
+            name.into(),
+            format!("/System/Library/Fonts/{file}"),
+            0,
+            None,
+        )
+    })
     .collect()
 }
 
 /// Use fontconfig's ordered fallback chain, prioritizing its Japanese match.
 #[cfg(not(any(windows, target_os = "macos")))]
-fn system_fonts() -> Vec<(String, String, u32)> {
+fn system_fonts() -> Vec<FontSpec> {
     let out = std::process::Command::new("fc-match")
         .args([
             "-s",
             "-f",
-            "%{file}\t%{index}\t%{lang}\n",
+            "%{file}\t%{index}\t%{lang}\t%{weight}\n",
             "sans-serif:lang=ja",
         ])
         .output();
@@ -179,7 +353,7 @@ fn system_fonts() -> Vec<(String, String, u32)> {
 }
 
 #[cfg(any(test, not(any(windows, target_os = "macos"))))]
-fn fontconfig_fonts(output: &str) -> Vec<(String, String, u32)> {
+fn fontconfig_fonts(output: &str) -> Vec<FontSpec> {
     let mut seen = std::collections::HashSet::new();
     let mut has_japanese_match = false;
     let mut fonts: Vec<_> = output
@@ -188,6 +362,8 @@ fn fontconfig_fonts(output: &str) -> Vec<(String, String, u32)> {
         .filter_map(|(i, line)| {
             let mut f = line.split('\t');
             let (file, index, langs) = (f.next()?, f.next()?, f.next()?);
+            // A named instance's weight; a whole variable font gets Regular.
+            let weight = f.next().and_then(fontconfig_weight);
             let supported = [".ttf", ".otf", ".ttc", ".otc"]
                 .iter()
                 .any(|ext| file.to_ascii_lowercase().ends_with(ext));
@@ -202,10 +378,10 @@ fn fontconfig_fonts(output: &str) -> Vec<(String, String, u32)> {
             } else {
                 format!("fontconfig-{i}")
             };
-            Some((name, file.to_owned(), index))
+            Some((name, file.to_owned(), index, weight))
         })
         .collect();
-    if let Some(index) = fonts.iter().position(|(name, _, _)| name == "ja") {
+    if let Some(index) = fonts.iter().position(|(name, _, _, _)| name == "ja") {
         let primary = fonts.remove(index);
         fonts.insert(0, primary);
     }
@@ -309,7 +485,8 @@ pub fn dropdown(
                 };
                 s.spacing.menu_margin = Margin::same(XS as i8);
                 s.spacing.item_spacing.y = XS;
-                s.spacing.button_padding = Vec2::new(M, 6.0);
+                s.spacing.interact_size.y = 28.0;
+                s.spacing.button_padding = Vec2::new(M, 5.0);
                 for w in [
                     &mut s.visuals.widgets.inactive,
                     &mut s.visuals.widgets.hovered,
@@ -418,6 +595,9 @@ pub fn segmented<T: PartialEq + Copy>(
     response
 }
 
+/// Muted rose-crimson dot color shared with the TSF private-mode indicators.
+pub const PRIVATE_RED: Color32 = Color32::from_rgb(201, 93, 99);
+
 /// A small label such as a status, in `ink` on `fill`.
 pub fn badge(ui: &mut egui::Ui, text: &str, fill: Color32, ink: Color32) {
     Frame::new()
@@ -426,6 +606,134 @@ pub fn badge(ui: &mut egui::Ui, text: &str, fill: Color32, ink: Color32) {
         .inner_margin(margin(S, 2.0))
         .show(ui, |ui| {
             ui.label(RichText::new(text).size(11.5).strong().color(ink));
+        });
+}
+
+/// Subtle private-mode dot indicator (filled with halo when `active`, hollow ring when off).
+pub fn private_dot(ui: &mut egui::Ui, active: bool) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(14.0), egui::Sense::hover());
+    let center = rect.center();
+    let painter = ui.painter();
+    if active {
+        let halo =
+            Color32::from_rgba_unmultiplied(PRIVATE_RED.r(), PRIVATE_RED.g(), PRIVATE_RED.b(), 52);
+        painter.circle_filled(center, 6.2, halo);
+        painter.circle_filled(center, 3.8, PRIVATE_RED);
+    } else {
+        painter.circle_stroke(
+            center,
+            4.2,
+            Stroke::new(1.3, ui.visuals().weak_text_color()),
+        );
+    }
+}
+
+fn paint_chip(
+    ui: &mut egui::Ui,
+    text: &str,
+    font_size: f32,
+    fill: Color32,
+    border: Color32,
+    ink: Color32,
+    pad: Vec2,
+    radius: Option<u8>,
+) {
+    let galley =
+        ui.painter()
+            .layout_no_wrap(text.to_owned(), egui::FontId::proportional(font_size), ink);
+    let size = (galley.size() + pad * 2.0).ceil();
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let rounding =
+        CornerRadius::same(radius.unwrap_or_else(|| (rect.height() * 0.5).round() as u8));
+    let painter = ui.painter();
+    painter.rect(
+        rect,
+        rounding,
+        fill,
+        Stroke::new(1.0, border),
+        egui::StrokeKind::Inside,
+    );
+    painter.galley(rect.center() - galley.size() * 0.5, galley, ink);
+}
+
+/// Keycap-styled chip for key labels and short input shortcuts.
+pub fn keycap(ui: &mut egui::Ui, text: &str) {
+    let visuals = ui.visuals();
+    let fill = if visuals.dark_mode {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 22)
+    } else {
+        Color32::from_rgba_unmultiplied(15, 23, 42, 16)
+    };
+    paint_chip(
+        ui,
+        text,
+        12.5,
+        fill,
+        visuals.widgets.inactive.bg_stroke.color,
+        visuals.strong_text_color(),
+        Vec2::new(7.0, 2.0),
+        Some(RADIUS_SMALL + 1),
+    );
+}
+
+/// Compact rounded metadata pill, optionally emphasized with the active theme accent.
+pub fn pill_chip(ui: &mut egui::Ui, text: &str, accented: bool) {
+    let visuals = ui.visuals();
+    let accent = visuals.selection.bg_fill;
+    let (fill, border, ink) = if accented {
+        (
+            Color32::from_rgba_unmultiplied(
+                accent.r(),
+                accent.g(),
+                accent.b(),
+                if visuals.dark_mode { 36 } else { 24 },
+            ),
+            Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 140),
+            visuals.hyperlink_color,
+        )
+    } else {
+        (
+            if visuals.dark_mode {
+                Color32::from_rgba_unmultiplied(255, 255, 255, 18)
+            } else {
+                Color32::from_rgba_unmultiplied(15, 23, 42, 12)
+            },
+            visuals.widgets.noninteractive.bg_stroke.color,
+            visuals.weak_text_color(),
+        )
+    };
+    paint_chip(ui, text, 11.5, fill, border, ink, Vec2::new(7.0, 2.0), None);
+}
+
+/// Right-aligned status pill shown in page headers while private mode is enabled.
+pub fn private_status_pill(ui: &mut egui::Ui) {
+    let visuals = ui.visuals();
+    let text_color = visuals.text_color();
+    let fill = Color32::from_rgba_unmultiplied(
+        PRIVATE_RED.r(),
+        PRIVATE_RED.g(),
+        PRIVATE_RED.b(),
+        if visuals.dark_mode { 40 } else { 28 },
+    );
+    let border =
+        Color32::from_rgba_unmultiplied(PRIVATE_RED.r(), PRIVATE_RED.g(), PRIVATE_RED.b(), 120);
+    Frame::new()
+        .fill(fill)
+        .stroke(Stroke::new(1.0, border))
+        .corner_radius(CornerRadius::same(RADIUS_PILL))
+        .inner_margin(margin(S, 3.0))
+        .show(ui, |ui| {
+            ui.spacing_mut().interact_size.y = 0.0;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                private_dot(ui, true);
+                ui.label(
+                    RichText::new("プライベートモード中")
+                        .size(12.0)
+                        .strong()
+                        .color(text_color),
+                );
+            });
         });
 }
 
@@ -456,6 +764,34 @@ pub fn section_header(ui: &mut egui::Ui, text: &str) {
     ui.label(RichText::new(text).size(13.5).strong().weak());
 }
 
+fn row_hover_fill(visuals: &egui::Visuals) -> Color32 {
+    if visuals.dark_mode {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 11)
+    } else {
+        Color32::from_rgba_unmultiplied(0, 0, 0, 9)
+    }
+}
+
+/// Paints a row container with subtle hover highlight and symmetric margins.
+fn setting_row_frame<R>(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let bg_idx = ui.painter().add(egui::Shape::Noop);
+    let mut inner = None;
+    let frame_resp = Frame::new().inner_margin(margin(M, M)).show(ui, |ui| {
+        inner = Some(add_contents(ui));
+    });
+    if ui.rect_contains_pointer(frame_resp.response.rect) {
+        ui.painter().set(
+            bg_idx,
+            egui::Shape::rect_filled(
+                frame_resp.response.rect,
+                CornerRadius::same(RADIUS_SMALL),
+                row_hover_fill(ui.visuals()),
+            ),
+        );
+    }
+    inner.expect("setting_row_frame closure always executes")
+}
+
 /// A grouped settings card that holds multiple [`setting_row`] entries
 /// separated by [`setting_divider`] inside a single rounded container.
 pub fn card_group(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui)) {
@@ -464,7 +800,7 @@ pub fn card_group(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui)) {
         .fill(v.faint_bg_color)
         .stroke(Stroke::new(1.0, v.widgets.noninteractive.bg_stroke.color))
         .corner_radius(CornerRadius::same(RADIUS_CARD))
-        .inner_margin(margin(L, XS))
+        .inner_margin(Margin::same(XS as i8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 0.0;
@@ -492,7 +828,7 @@ pub fn setting_row_custom(
     left: impl FnOnce(&mut egui::Ui),
     control: impl FnOnce(&mut egui::Ui),
 ) {
-    Frame::new().inner_margin(margin(0.0, M)).show(ui, |ui| {
+    setting_row_frame(ui, |ui| {
         balanced_row(ui, id_salt, 44.0, left, control);
     });
 }
@@ -502,8 +838,9 @@ pub fn setting_divider(ui: &mut egui::Ui) {
     let color = ui.visuals().widgets.noninteractive.bg_stroke.color;
     let width = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 1.0), egui::Sense::hover());
+    let inset = M.min(width * 0.25);
     ui.painter().hline(
-        rect.left()..=rect.right(),
+        (rect.left() + inset)..=(rect.right() - inset),
         rect.center().y,
         Stroke::new(1.0, color),
     );
@@ -607,13 +944,8 @@ fn setting_row_inner(
     control: impl FnOnce(&mut egui::Ui),
 ) -> (egui::Rect, egui::Rect, egui::Rect) {
     let est = if desc.is_empty() { 24.0 } else { 44.0 };
-    let mut rects = (
-        egui::Rect::NOTHING,
-        egui::Rect::NOTHING,
-        egui::Rect::NOTHING,
-    );
-    Frame::new().inner_margin(margin(0.0, M)).show(ui, |ui| {
-        rects = balanced_row(
+    setting_row_frame(ui, |ui| {
+        balanced_row(
             ui,
             ("setting_row", title),
             est,
@@ -625,9 +957,8 @@ fn setting_row_inner(
                 }
             },
             control,
-        );
-    });
-    rects
+        )
+    })
 }
 
 fn card_inner(
@@ -707,6 +1038,15 @@ pub fn primary_button(ui: &egui::Ui, text: &str) -> egui::Button<'static> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn primary_font_vertical_offsets_follow_the_font_metrics() {
+        assert_eq!(super::y_offset_factor_for("yugothic"), -0.05);
+        assert_eq!(super::y_offset_factor_for("meiryo"), 0.25);
+        assert_eq!(super::y_offset_factor_for("hiragino"), 0.25);
+        assert_eq!(super::y_offset_factor_for("ja"), -0.15);
+        assert_eq!(super::y_offset_factor_for("fontconfig-3"), 0.0);
+    }
+
+    #[test]
     fn fontconfig_keeps_multilingual_fallbacks_after_japanese() {
         let fonts = super::fontconfig_fonts(concat!(
             "/fonts/Arabic.ttf\t0\tar\n",
@@ -719,7 +1059,7 @@ mod tests {
         assert_eq!(
             fonts
                 .iter()
-                .map(|(_, path, index)| (path.as_str(), *index))
+                .map(|(_, path, index, _)| (path.as_str(), *index))
                 .collect::<Vec<_>>(),
             [
                 ("/fonts/CJK.ttc", 2),
@@ -728,6 +1068,52 @@ mod tests {
                 ("/fonts/Emoji.ttf", 0),
             ],
         );
+    }
+
+    #[test]
+    fn fontconfig_weights_map_to_opentype() {
+        assert_eq!(super::fontconfig_weight("80"), Some(400.0));
+        assert_eq!(super::fontconfig_weight("200"), Some(700.0));
+        assert_eq!(super::fontconfig_weight("0"), Some(100.0));
+        assert_eq!(super::fontconfig_weight("90"), Some(450.0));
+        // A whole variable font reports its range.
+        assert_eq!(super::fontconfig_weight("[0 210]"), None);
+        let fonts = super::fontconfig_fonts("/fonts/CJK-VF.ttc\t262144\tja\t80\n");
+        assert_eq!(fonts[0].2, 0);
+        assert_eq!(fonts[0].3, Some(400.0));
+    }
+
+    #[test]
+    fn fontconfig_bold_uses_variable_font_instances() {
+        let bold = super::fontconfig_bold("/fonts/CJK-VF.ttc\t458752\t200").unwrap();
+        assert_eq!(
+            (bold.1.as_str(), bold.2, bold.3),
+            ("/fonts/CJK-VF.ttc", 0, Some(700.0))
+        );
+        let whole = super::fontconfig_bold("/fonts/CJK-VF.ttc\t0\t[0 210]").unwrap();
+        assert_eq!(whole.3, Some(super::BOLD_WEIGHT));
+        assert!(super::fontconfig_bold("").is_none());
+    }
+
+    /// Set `SWEET_UI_VARIABLE_FONT` to a variable font with a `wght` axis.
+    #[test]
+    fn variable_fonts_default_to_regular_weight() {
+        let Some(path) = std::env::var_os("SWEET_UI_VARIABLE_FONT") else {
+            return;
+        };
+        let data = egui::FontData::from_owned(std::fs::read(path).unwrap());
+        let regular = super::prepare_face(data.clone(), "ja", 0, None);
+        let bold = super::prepare_face(data, "ja_bold", 0, Some(super::BOLD_WEIGHT));
+        let wght = |data: &egui::FontData| {
+            data.tweak
+                .coords
+                .as_ref()
+                .iter()
+                .find(|(tag, _)| tag.to_string() == "wght")
+                .map(|c| c.1)
+        };
+        assert_eq!(wght(&regular), Some(400.0));
+        assert_eq!(wght(&bold), Some(700.0));
     }
 
     #[cfg(windows)]

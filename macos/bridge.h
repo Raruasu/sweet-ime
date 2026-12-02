@@ -16,3 +16,4 @@ void sweet_macos_finish(SweetContext *context, bool commit);
 const char *sweet_macos_snapshot(SweetContext *context);
 bool sweet_macos_live_pending(const SweetContext *context);
 bool sweet_macos_apply_live(SweetContext *context);
+void sweet_macos_set_notify(SweetContext *context, void (*callback)(void *), void *user);

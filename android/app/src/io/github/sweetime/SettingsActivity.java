@@ -67,6 +67,8 @@ public final class SettingsActivity extends Activity {
     private static final String THEME = "theme";
     private static final String ABOUT = "about";
     private static final int PICK_FONT = 1;
+    /** The largest zenz download (the small model is about 380 MB). */
+    private static final long MAX_MODEL_BYTES = 500L * 1024 * 1024;
 
     /** The page shown: HOME or one of the categories. */
     private String page = HOME;
@@ -84,8 +86,73 @@ public final class SettingsActivity extends Activity {
     /** Handles back on a category page (Android 13 and later). */
     private Object backCallback;
     private boolean fontImporting;
-    /** The PackageInstaller session this app started, to check results. */
-    private volatile int installingSession = -1;
+
+    /**
+     * Process-wide update state so in-flight checks, downloads, and
+     * PackageInstaller confirmation sessions survive Activity recreation
+     * (rotation, theme switch, etc.). The session ID and random token are also
+     * saved in SharedPreferences to survive process death while the system
+     * installer dialog is open.
+     */
+    private static final class UpdateState {
+        private static final String PREF_SESSION = "update_installing_session";
+        private static final String PREF_TOKEN = "update_install_token";
+        final android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
+        Updater.Release release;
+        boolean checking;
+        boolean updating;
+        String progress;
+        String error;
+        volatile int installingSession = -1;
+        volatile String installToken;
+        SettingsActivity active;
+
+        void loadPendingSession(Context ctx) {
+            if (installingSession == -1 || installToken == null) {
+                android.content.SharedPreferences p = Prefs.keyboard(ctx);
+                int savedSession = p.getInt(PREF_SESSION, -1);
+                String savedToken = p.getString(PREF_TOKEN, null);
+                if (savedSession != -1 && savedToken != null && !savedToken.isEmpty()) {
+                    installingSession = savedSession;
+                    installToken = savedToken;
+                }
+            }
+        }
+
+        String beginInstallSession(Context ctx) {
+            String token = java.util.UUID.randomUUID().toString();
+            installToken = token;
+            installingSession = -1;
+            Prefs.keyboard(ctx).edit()
+                    .putString(PREF_TOKEN, token)
+                    .putInt(PREF_SESSION, -1)
+                    .apply();
+            return token;
+        }
+
+        void setInstallingSession(Context ctx, int id) {
+            installingSession = id;
+            Prefs.keyboard(ctx).edit().putInt(PREF_SESSION, id).apply();
+        }
+
+        void clearInstallSession(Context ctx) {
+            installingSession = -1;
+            installToken = null;
+            Prefs.keyboard(ctx).edit()
+                    .remove(PREF_SESSION)
+                    .remove(PREF_TOKEN)
+                    .apply();
+        }
+
+        void notifyUi() {
+            SettingsActivity a = active;
+            if (a != null && !a.isFinishing() && !a.isDestroyed()) {
+                a.updateUpdate();
+            }
+        }
+    }
+
+    private static final UpdateState updateState = new UpdateState();
 
     @Override
     protected void onCreate(Bundle saved) {
@@ -123,15 +190,23 @@ public final class SettingsActivity extends Activity {
         getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN
                 | android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         setContentView(scroll);
+        updateState.active = this;
+        updateState.loadPendingSession(this);
         // The update notification opens the about page.
         String start = saved != null ? saved.getString("page", HOME) : getIntent().getStringExtra("page");
         show(start != null ? start : HOME);
         Updater.schedule(this);
+        handleInstallStatus(getIntent());
         if (saved == null) {
-            handleInstallStatus(getIntent());
             askNotificationsOnce();
             if (Updater.autoCheck(this) && Updater.due(this)) checkUpdate(true);
         }
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (updateState.active == this) updateState.active = null;
+        super.onDestroy();
     }
 
     @Override
@@ -425,6 +500,8 @@ public final class SettingsActivity extends Activity {
 
     private void learningPage() {
         header("学習とプライバシー");
+        LinearLayout privacy = card("プライバシー");
+        engineToggle(privacy, "private_mode", false);
         LinearLayout learn = card("学習");
         engineToggle(learn, "learning");
         engineToggle(learn, "private_fields");
@@ -714,13 +791,6 @@ public final class SettingsActivity extends Activity {
 
     // ---- Updates ----
 
-    /** The latest release found by a check, or null. */
-    private Updater.Release release;
-    private boolean checking;
-    /** Downloading or installing; cleared by the installer's status. */
-    private boolean updating;
-    private String updateProgress;
-    private String updateError;
     private TextView updateText;
     private TextView updateNotes;
     private Button updateButton;
@@ -748,6 +818,7 @@ public final class SettingsActivity extends Activity {
                     Prefs.keyboard(this).edit().putBoolean(Updater.AUTO_CHECK, on).apply();
                     Updater.schedule(this);
                     if (on) askNotifications();
+                    return true;
                 }));
         c.addView(choice("受け取るバージョン", new String[] {"正式版", "ベータ版", "アルファ版"},
                 Updater.UPDATE_CHANNEL, Updater.channel(this), () -> checkUpdate(true)));
@@ -758,77 +829,79 @@ public final class SettingsActivity extends Activity {
     }
 
     private boolean newer() {
-        return release != null && release.apkUrl != null
-                && Updater.isNewer(release.version, Updater.current(this));
+        return updateState.release != null && updateState.release.apkUrl != null
+                && Updater.isNewer(updateState.release.version, Updater.current(this));
     }
 
     /** Shows the update state on the about card and the home banner. */
     private void updateUpdate() {
         String current = Updater.current(this);
         boolean newer = newer();
+        Updater.Release rel = updateState.release;
         if (updateText != null) {
-            updateText.setText(updating ? updateProgress
-                    : checking ? "確認しています…"
-                    : updateError != null ? updateError
-                    : newer ? "新しいバージョン " + release.version + " があります(今は " + current + ")"
-                    : release != null ? "最新版です(" + current + ")"
+            updateText.setText(updateState.updating ? updateState.progress
+                    : updateState.checking ? "確認しています…"
+                    : updateState.error != null ? updateState.error
+                    : newer ? "新しいバージョン " + rel.version + " があります(今は " + current + ")"
+                    : rel != null ? "最新版です(" + current + ")"
                     : "今のバージョン: " + current);
-            String notes = newer && !updating ? release.notes : "";
+            String notes = newer && !updateState.updating ? rel.notes : "";
             if (notes.length() > 800) notes = notes.substring(0, 800) + "…";
             updateNotes.setText(notes);
             updateNotes.setVisibility(notes.isEmpty() ? View.GONE : View.VISIBLE);
             updateButton.setText(newer ? "ダウンロードして更新" : "アップデートを確認");
-            updateButton.setEnabled(!checking && !updating);
-            updateButton.setAlpha(checking || updating ? 0.5f : 1f);
+            updateButton.setEnabled(!updateState.checking && !updateState.updating);
+            updateButton.setAlpha(updateState.checking || updateState.updating ? 0.5f : 1f);
             updateButton.setOnClickListener(v -> {
                 if (newer()) startUpdate();
                 else checkUpdate(false);
             });
-            updateSkip.setVisibility(newer && !updating && !release.version.equals(Updater.skipped(this))
+            updateSkip.setVisibility(newer && !updateState.updating && !rel.version.equals(Updater.skipped(this))
                     ? View.VISIBLE : View.GONE);
         }
         if (homeBanner != null) {
-            boolean offer = release != null && Updater.offer(this, release) && !updating;
+            boolean offer = rel != null && Updater.offer(this, rel) && !updateState.updating;
             homeBanner.setVisibility(offer ? View.VISIBLE : View.GONE);
-            if (offer) homeBannerText.setText("Sweet IME " + release.version + " が出ています");
+            if (offer) homeBannerText.setText("Sweet IME " + rel.version + " が出ています");
         }
     }
 
     /** Asks GitHub for the latest release; `quiet` keeps failures to itself. */
     private void checkUpdate(boolean quiet) {
-        if (checking || updating) return;
-        checking = true;
-        if (!quiet) updateError = null;
+        if (updateState.checking || updateState.updating) return;
+        updateState.checking = true;
+        if (!quiet) updateState.error = null;
         updateUpdate();
+        Context app = getApplicationContext();
         new Thread(() -> {
             Updater.Release found = null;
             String error = null;
             try {
-                found = Updater.fetchLatest(Updater.channel(this));
-                Updater.checked(this);
+                found = Updater.fetchLatest(Updater.channel(app));
+                Updater.checked(app);
             } catch (Exception e) {
                 error = Updater.describe(e);
             }
             final Updater.Release r = found;
             final String failed = error;
-            runOnUiThread(() -> {
-                checking = false;
-                if (r != null) release = r;
-                if (!quiet && failed != null) updateError = "確認できませんでした: " + failed;
-                updateUpdate();
+            updateState.main.post(() -> {
+                updateState.checking = false;
+                if (r != null) updateState.release = r;
+                if (!quiet && failed != null) updateState.error = "確認できませんでした: " + failed;
+                updateState.notifyUi();
             });
         }, "sweet-ime-update-check").start();
     }
 
     private void skipRelease() {
-        if (release == null) return;
-        Updater.skip(this, release.version);
+        if (updateState.release == null) return;
+        Updater.skip(this, updateState.release.version);
         updateUpdate();
     }
 
     /** Downloads the new APK and hands it to the system installer. */
     private void startUpdate() {
-        if (release == null || release.apkUrl == null || updating) return;
+        if (updateState.release == null || updateState.release.apkUrl == null || updateState.updating) return;
         if (!getPackageManager().canRequestPackageInstalls()) {
             new android.app.AlertDialog.Builder(this)
                     .setTitle("インストールの許可が必要です")
@@ -840,40 +913,45 @@ public final class SettingsActivity extends Activity {
                     .show();
             return;
         }
-        Updater.Release r = release;
-        updating = true;
-        updateError = null;
-        updateProgress = "ダウンロードを準備しています…";
+        Updater.Release r = updateState.release;
+        updateState.updating = true;
+        updateState.error = null;
+        updateState.progress = "ダウンロードを準備しています…";
         updateUpdate();
+        Context app = getApplicationContext();
+        String token = updateState.beginInstallSession(app);
         new Thread(() -> {
             String error = null;
             try {
                 long[] shownMb = {-1};
-                File apk = Updater.download(this, r, (done, total) -> {
+                File apk = Updater.download(app, r, (done, total) -> {
                     long mb = done >> 20;
                     if (mb == shownMb[0]) return;
                     shownMb[0] = mb;
                     String t = "ダウンロード中… " + mb + (total > 0 ? " / " + (total >> 20) : "") + " MB";
-                    runOnUiThread(() -> {
-                        updateProgress = t;
-                        updateUpdate();
+                    updateState.main.post(() -> {
+                        updateState.progress = t;
+                        updateState.notifyUi();
                     });
                 });
-                runOnUiThread(() -> {
-                    updateProgress = "インストールしています…";
-                    updateUpdate();
+                updateState.main.post(() -> {
+                    updateState.progress = "インストールしています…";
+                    updateState.notifyUi();
                 });
-                installingSession = Updater.install(this, apk);
+                int sessionId = Updater.install(app, apk, token,
+                        id -> updateState.setInstallingSession(app, id));
+                updateState.setInstallingSession(app, sessionId);
             } catch (Exception e) {
                 error = Updater.describe(e);
             }
             final String failed = error;
-            runOnUiThread(() -> {
+            updateState.main.post(() -> {
                 if (failed != null) {
-                    updating = false;
-                    updateError = "更新できませんでした: " + failed;
+                    updateState.updating = false;
+                    updateState.clearInstallSession(app);
+                    updateState.error = "更新できませんでした: " + failed;
                 }
-                updateUpdate();
+                updateState.notifyUi();
             });
         }, "sweet-ime-update").start();
     }
@@ -882,41 +960,59 @@ public final class SettingsActivity extends Activity {
     @SuppressWarnings("deprecation")
     private boolean handleInstallStatus(Intent intent) {
         if (intent == null || !Updater.ACTION_INSTALL_STATUS.equals(intent.getAction())) return false;
-        // Only accept the result of a session this app started: any app can
-        // send an explicit intent to this exported activity.
+        updateState.loadPendingSession(this);
+        // The activity is exported for the launcher, so any app can send this
+        // action. The random token is only in the PendingIntent this app gave
+        // the installer; the session id alone is predictable.
+        String expectedToken = updateState.installToken;
+        if (expectedToken == null || !expectedToken.equals(intent.getStringExtra(Updater.EXTRA_INSTALL_TOKEN))) {
+            return false;
+        }
+        // Only accept the result of a session this app started.
         int session = intent.getIntExtra(android.content.pm.PackageInstaller.EXTRA_SESSION_ID, -1);
-        if (installingSession == -1 || session != installingSession) return false;
+        if (updateState.installingSession == -1 || session != updateState.installingSession) return false;
         // Not again when the activity is recreated.
         setIntent(new Intent(this, SettingsActivity.class));
         int s = intent.getIntExtra(android.content.pm.PackageInstaller.EXTRA_STATUS,
                 android.content.pm.PackageInstaller.STATUS_FAILURE);
         if (s == android.content.pm.PackageInstaller.STATUS_PENDING_USER_ACTION) {
             Intent confirm = intent.getParcelableExtra(Intent.EXTRA_INTENT);
-            if (confirm != null) {
-                updating = true;
-                updateProgress = "インストールの確認を待っています…";
-                startActivity(confirm);
+            if (confirm == null) {
+                updateState.updating = false;
+                updateState.clearInstallSession(this);
+                updateState.error = "インストールの確認を開けませんでした";
+            } else {
+                updateState.updating = true;
+                updateState.progress = "インストールの確認を待っています…";
+                try {
+                    startActivity(confirm);
+                } catch (RuntimeException e) {
+                    updateState.updating = false;
+                    updateState.clearInstallSession(this);
+                    updateState.error = "インストールの確認を開けませんでした: " + e.getMessage();
+                }
             }
             updateUpdate();
             return true;
         }
-        updating = false;
+        updateState.updating = false;
+        updateState.clearInstallSession(this);
         String msg = intent.getStringExtra(android.content.pm.PackageInstaller.EXTRA_STATUS_MESSAGE);
         switch (s) {
             case android.content.pm.PackageInstaller.STATUS_SUCCESS:
-                updateError = null;
+                updateState.error = null;
                 Toast.makeText(this, "更新しました", Toast.LENGTH_SHORT).show();
                 break;
             case android.content.pm.PackageInstaller.STATUS_FAILURE_ABORTED:
-                updateError = "更新をキャンセルしました";
+                updateState.error = "更新をキャンセルしました";
                 break;
             case android.content.pm.PackageInstaller.STATUS_FAILURE_CONFLICT:
             case android.content.pm.PackageInstaller.STATUS_FAILURE_INCOMPATIBLE:
-                updateError = "インストール済みのアプリと署名が違うため、更新できませんでした。"
+                updateState.error = "インストール済みのアプリと署名が違うため、更新できませんでした。"
                         + "GitHub のリリースから入れ直してください。";
                 break;
             default:
-                updateError = "更新できませんでした" + (msg != null ? ": " + msg : "");
+                updateState.error = "更新できませんでした" + (msg != null ? ": " + msg : "");
                 break;
         }
         if (!page.equals(ABOUT)) show(ABOUT);
@@ -1257,15 +1353,44 @@ public final class SettingsActivity extends Activity {
 
     /**
      * zenz models offered for download: Hugging Face id, label, the .gguf file
-     * to convert (empty for the safetensors model), and the name to show.
+     * to convert (empty for the safetensors model), the name to show, and the
+     * pinned commit revision.
      */
     private static final String[][] MODELS = {
-        {"Miwa-Keita/zenz-v3.1-xsmall", "xsmall(約 100 MB・速い)", "", "Miwa-Keita/zenz-v3.1-xsmall"},
-        {"Miwa-Keita/zenz-v3.1-small", "small(約 380 MB・高精度・遅い)", "", "Miwa-Keita/zenz-v3.1-small"},
-        {"haruuuuu-1256/sweet-zenz-v1-small-gguf",
-                "sweet-zenz v1 small【アルファ版】(約 380 MB・small を追加学習・同音異義語や VRChat・技術用語に強い)",
-                "ggml-model-Q8_0.gguf", "haruuuuu-1256/sweet-zenz-v1-small (アルファ版)"},
+        {"Miwa-Keita/zenz-v3.1-xsmall", "xsmall(約 100 MB・速い)", "", "Miwa-Keita/zenz-v3.1-xsmall",
+                "a728931c8b4867a53ca33d1ff3fe7360b0f15cd5"},
+        {"Miwa-Keita/zenz-v3.1-small", "small(約 380 MB・高精度・遅い)", "", "Miwa-Keita/zenz-v3.1-small",
+                "344612e331bf3ba752a9bfef6633c93c6b933ebb"},
+        {"haruuuuu-1256/sweet-zenz-v1.2-small-gguf",
+                "sweet-zenz v1.2 small【アルファ版】(約 380 MB・small を追加学習・同音異義語や VRChat・技術用語に強い)",
+                "ggml-model-Q8_0.gguf", "haruuuuu-1256/sweet-zenz-v1.2-small (アルファ版)",
+                "a95969b5333420bde1fc2d4a2a4afe4494575ad1"},
     };
+
+    private static String pinnedModelSha256(String model, String file) {
+        switch (model + ":" + file) {
+            case "Miwa-Keita/zenz-v3.1-xsmall:config.json":
+                return "f793a49ae5da26a64d24c832e63fa0418181e91e4e3df8f5586a0156a70b93dc";
+            case "Miwa-Keita/zenz-v3.1-xsmall:vocab.json":
+                return "67fd752abb091e649a9bb08bcb2b52b27cd6e3893ff5ee6e391e5555c0a90e0f";
+            case "Miwa-Keita/zenz-v3.1-xsmall:merges.txt":
+                return "dde8cf4cc72f4d6eb7461a1c7dde6847916f0ad405395238aaf67501e2803ca7";
+            case "Miwa-Keita/zenz-v3.1-xsmall:model.safetensors":
+                return "83d614498cd4cffead7c030539e37e802559db25843e8caf7a551e8549653210";
+            case "Miwa-Keita/zenz-v3.1-small:config.json":
+                return "1d8a326f5f6d20036467e37391239bf32d23e8a52c651242c6518bc5b85b17cd";
+            case "Miwa-Keita/zenz-v3.1-small:vocab.json":
+                return "67fd752abb091e649a9bb08bcb2b52b27cd6e3893ff5ee6e391e5555c0a90e0f";
+            case "Miwa-Keita/zenz-v3.1-small:merges.txt":
+                return "dde8cf4cc72f4d6eb7461a1c7dde6847916f0ad405395238aaf67501e2803ca7";
+            case "Miwa-Keita/zenz-v3.1-small:model.safetensors":
+                return "e167291de8e276ec30c5753a58fa5de39222a3829ff3ff433d347499f17b5e8f";
+            case "haruuuuu-1256/sweet-zenz-v1.2-small-gguf:ggml-model-Q8_0.gguf":
+                return "1d2c4ce15ef2d097e7ede009457164d2173b74b4646c5141c1c48e720fe1776f";
+            default:
+                return null;
+        }
+    }
     private TextView aiStatus;
     private Button aiDownload;
     private Button aiRemove;
@@ -1354,6 +1479,7 @@ public final class SettingsActivity extends Activity {
     private void startDownload(String[] spec) {
         String model = spec[0];
         String gguf = spec[2];
+        String rev = spec[4];
         if (downloading) return;
         downloading = true;
         updateAi("ダウンロードを準備しています…");
@@ -1366,7 +1492,9 @@ public final class SettingsActivity extends Activity {
                         ? new String[] {"config.json", "vocab.json", "merges.txt", "model.safetensors"}
                         : new String[] {gguf};
                 for (String name : names) {
-                    download("https://huggingface.co/" + model + "/resolve/main/" + name, new File(dir, name), name);
+                    String expectedSha256 = pinnedModelSha256(model, name);
+                    download("https://huggingface.co/" + model + "/resolve/" + rev + "/" + name,
+                            new File(dir, name), name, expectedSha256);
                 }
                 runOnUiThread(() -> updateAi("モデルを変換しています…"));
                 // A .gguf file is converted directly; otherwise the whole directory.
@@ -1397,7 +1525,9 @@ public final class SettingsActivity extends Activity {
         }, "sweet-ime-zenz-download").start();
     }
 
-    private void download(String url, File out, String label) throws IOException {
+    private void download(String url, File out, String label, String expectedSha256) throws IOException {
+        // Every model file must have a pinned digest; refuse anything else.
+        if (expectedSha256 == null) throw new IOException("No pinned SHA-256 for " + label);
         HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
         c.setInstanceFollowRedirects(true);
         c.setConnectTimeout(20000);
@@ -1406,6 +1536,15 @@ public final class SettingsActivity extends Activity {
             int code = c.getResponseCode();
             if (code != 200) throw new IOException("HTTP " + code + " (" + label + ")");
             long total = c.getContentLengthLong();
+            if (total > MAX_MODEL_BYTES) throw new IOException("モデルが大きすぎます");
+            java.security.MessageDigest sha = null;
+            if (expectedSha256 != null) {
+                try {
+                    sha = java.security.MessageDigest.getInstance("SHA-256");
+                } catch (java.security.NoSuchAlgorithmException e) {
+                    throw new IOException(e);
+                }
+            }
             long done = 0;
             long shownMb = -1;
             try (InputStream in = c.getInputStream(); OutputStream o = new FileOutputStream(out)) {
@@ -1413,7 +1552,9 @@ public final class SettingsActivity extends Activity {
                 int n;
                 while ((n = in.read(buf)) > 0) {
                     o.write(buf, 0, n);
+                    if (sha != null) sha.update(buf, 0, n);
                     done += n;
+                    if (done > MAX_MODEL_BYTES) throw new IOException("モデルが大きすぎます");
                     long mb = done >> 20;
                     if (mb != shownMb) {
                         shownMb = mb;
@@ -1421,6 +1562,15 @@ public final class SettingsActivity extends Activity {
                                 + (total > 0 ? " / " + (total >> 20) : "") + " MB";
                         runOnUiThread(() -> updateAi(text));
                     }
+                }
+            }
+            if (sha != null) {
+                byte[] digest = sha.digest();
+                StringBuilder hex = new StringBuilder(digest.length * 2);
+                for (byte b : digest) hex.append(String.format(java.util.Locale.ROOT, "%02x", b));
+                if (!expectedSha256.equals(hex.toString())) {
+                    out.delete();
+                    throw new IOException("ダウンロードしたモデルのハッシュが一致しません(" + label + ")");
                 }
             }
         } finally {
@@ -1586,25 +1736,36 @@ public final class SettingsActivity extends Activity {
     }
 
     private interface OnToggle {
-        void changed(boolean on);
+        /** Applies the change, returning false to put the switch back. */
+        boolean changed(boolean on);
     }
 
     /** A switch for engine option `key`, described in Prefs.Engine.SWITCHES. */
     private void engineToggle(LinearLayout parent, String key) {
+        engineToggle(parent, key, true);
+    }
+
+    /** As above, for a switch whose default is off (private mode). */
+    private void engineToggle(LinearLayout parent, String key, boolean fallback) {
         for (String[] sw : Prefs.Engine.SWITCHES) {
             if (!sw[0].equals(key)) continue;
-            parent.addView(toggle(sw[1], sw[2], engine.get(key), on -> saveEngine(key, on)));
+            parent.addView(toggle(sw[1], sw[2], engine.get(key, fallback), on -> saveEngine(key, on)));
             return;
         }
         throw new IllegalArgumentException("no engine switch " + key);
     }
 
-    private void saveEngine(String key, boolean on) {
+    /** Saves an engine switch, keeping the old value if the file cannot be written. */
+    private boolean saveEngine(String key, boolean on) {
         engine.set(key, on);
         try {
             engine.save();
+            return true;
         } catch (IOException e) {
+            // The keyboard reads the file, so keep showing what it will use.
+            engine.set(key, !on);
             Toast.makeText(this, "保存できませんでした: " + e.getMessage(), Toast.LENGTH_LONG).show();
+            return false;
         }
     }
 
@@ -1642,8 +1803,14 @@ public final class SettingsActivity extends Activity {
             }
         });
         sw.setShowText(false);
+        boolean[] reverting = {false};
         sw.setOnCheckedChangeListener((b, checked) -> {
-            onToggle.changed(checked);
+            if (reverting[0]) return;
+            if (!onToggle.changed(checked)) {
+                reverting[0] = true;
+                b.setChecked(!checked);
+                reverting[0] = false;
+            }
             updateSummaries();
         });
         row.addView(sw);
@@ -1704,7 +1871,10 @@ public final class SettingsActivity extends Activity {
 
     private View prefToggle(String title, String desc, String key, boolean def) {
         return toggle(title, desc, Prefs.flag(this, key, def),
-                on -> Prefs.keyboard(this).edit().putBoolean(key, on).apply());
+                on -> {
+                    Prefs.keyboard(this).edit().putBoolean(key, on).apply();
+                    return true;
+                });
     }
 
     private View choice(String title, String[] labels, String key, int def) {

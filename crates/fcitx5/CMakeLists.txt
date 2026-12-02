@@ -24,11 +24,17 @@ else()
 endif()
 set(SWEET_RUST_LIB "${CARGO_TARGET_DIR}/release/libsweet_fcitx5.a")
 
+set(SWEET_EXTRA_CARGO_PACKAGES "" CACHE STRING "Extra Cargo packages to build with sweet-fcitx5")
+set(SWEET_CARGO_PACKAGES -p sweet-fcitx5)
+foreach(package IN LISTS SWEET_EXTRA_CARGO_PACKAGES)
+    list(APPEND SWEET_CARGO_PACKAGES -p "${package}")
+endforeach()
+
 add_custom_target(sweet_rust
     COMMAND ${CMAKE_COMMAND} -E env
         "CARGO_TARGET_DIR=${CARGO_TARGET_DIR}"
         "SWEET_IME_DATADIR=${SWEET_DATADIR}"
-        cargo build --release --locked -p sweet-fcitx5
+        cargo build --release --locked ${SWEET_CARGO_PACKAGES}
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
     BYPRODUCTS "${SWEET_RUST_LIB}"
     USES_TERMINAL

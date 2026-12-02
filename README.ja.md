@@ -28,13 +28,13 @@
 - **ふだんの入力が快適**: ライブ変換（デバウンス調整可）、文の途中からの予測変換、ローマ字の打ち間違い補正（長文・句読点入り対応）、日英混在変換（`korehabestdesu` → `これはベストです`、`pcha` → `PCは`）、かな数字変換（`さんぜんえん` → `三千円` / `3000円`）、日付・時刻・計算候補（学習履歴を汚さないよう自動除外）、文節リサイズ、F6〜F10 文字種変換。
 - **Unicode 記号の読み変換**。 `やじるし` で矢印、`すうがくきごう` で数学記号、`つうかきごう` で通貨記号、`おんぷ` で音楽記号、`まるつきすうじ` で丸数字を候補に出せます。`あるふぁ` などのギリシャ文字は小文字と大文字（`α` / `Α`）を選べます。
 - **自由度の高いテーマ機能**: システム配色に追従する標準テーマや 8 種のプリセットに加え、配色と**背景透過**を自由に設定できる**ユーザーテーマ**と**名前付き保存機能**を搭載。
-- **プライバシー重視**: 変換・学習・設定はすべて端末内で完結します。パスワード欄やシークレットウィンドウでは学習しません（Windows / Android）。
+- **プライバシー重視**: 変換・学習・設定はすべて端末内で完結します。パスワード欄やシークレットウィンドウでは学習しません（Windows / Android）。**プライベートモード**にすると、学習・ユーザー辞書・クラウド候補・レポートをまとめて無効にできます。
 
 ## 対応プラットフォーム
 
 | 環境 | 配布ファイル | 特徴 |
 |---|---|---|
-| **Windows** | `SweetIME-Setup.exe` | 64bit / 32bit 対応 TSF、Windows のライト/ダーク・アクセントカラー追従 Direct2D 候補ウィンドウ、透過ユーザーテーマ、ゲーミング枠線、「あ」/「A」バッジ、アプリ再起動不要のホットアップデート |
+| **Windows** | `SweetIME-Setup.exe` | 64bit / 32bit 対応 TSF、Windows のライト/ダーク・アクセントカラー追従 Direct2D 候補ウィンドウ、透過ユーザーテーマ、ゲーミング枠線、「あ」/「A」バッジ、タスクバーのメニュー（入力モード・プライベートモード・設定）、アプリ再起動不要のホットアップデート |
 | **Linux (fcitx5)** | `SweetIME-Linux-{x86_64,aarch64}.tar.gz` / Nix Flake | Wayland（`input-method-v2` ネイティブポップアップ: niri / Sway / Hyprland 等）・X11 対応 fcitx5 アドオン、透過＋ブラー対応 classicui テーマ、文字サイズ・余白・縦横切替対応 |
 | **macOS** | `SweetIME-macOS.zip` | Universal（Apple Silicon / Intel）InputMethodKit IME（macOS 15 以降）、コンパクト候補ウィンドウ、共通設定アプリ、アプリ内アップデート |
 | **Android** | `SweetIME-Android.apk` | QWERTY & 12キーかな・英数フリックキーボード、Material 3 / Expressive 壁紙カラー、カスタム TTF/OTF フォント、端末内 AI 変換（Android 10 以上） |
@@ -209,6 +209,7 @@ suggestions = on       # 予測変換
 show_typed_input = off # 打ったローマ字を近くに表示 (Windows)
 neural = on            # zenz モデルによる並べ替え
 learning = on          # 選んだ候補の学習
+private_mode = off     # 学習・ユーザー辞書を使わず、入力内容を保存しない
 theme = default        # default, light, dark, sakura, matcha, midnight, lavender, dracula, adwaita, custom
 gaming_mode = off      # 虹色アニメーション枠線 (Windows)
 update_check = on      # GitHub Releases の更新確認

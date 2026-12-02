@@ -61,6 +61,9 @@ pub struct Options {
     pub neural: bool,
     /// Learn from chosen candidates and prefer them later.
     pub learning: bool,
+    /// Do not use learned words or the user dictionary, and store nothing
+    /// the user types (learning, reports, feedback and cloud candidates).
+    pub private_mode: bool,
     /// Show "あ" / "A" near the caret when the input mode changes.
     pub mode_indicator: bool,
     /// Colors of the candidate window and the mode badge.
@@ -92,6 +95,9 @@ pub struct Options {
     /// A word started with Shift ends by itself once Japanese follows it
     /// ("Googlehakensaku" -> Google, then はけんさく).
     pub shift_one_word: bool,
+    /// Automatically reduce CPU/memory usage (neural live refinement, threads,
+    /// typo budget, and animations) when the system is under heavy load.
+    pub auto_low_load: bool,
 }
 
 impl Default for Options {
@@ -107,6 +113,7 @@ impl Default for Options {
             show_typed_input: false,
             neural: true,
             learning: true,
+            private_mode: false,
             mode_indicator: true,
             theme: crate::Theme::Default,
             window_fade: true,
@@ -121,6 +128,7 @@ impl Default for Options {
             english_words: true,
             english_katakana: true,
             shift_one_word: true,
+            auto_low_load: true,
         }
     }
 }
@@ -155,6 +163,7 @@ impl Options {
                 "show_typed_input" => o.show_typed_input = on,
                 "neural" => o.neural = on,
                 "learning" => o.learning = on,
+                "private_mode" => o.private_mode = on,
                 "mode_indicator" => o.mode_indicator = on,
                 "theme" => o.theme = crate::Theme::from_id(v).unwrap_or_default(),
                 "window_fade" => o.window_fade = on,
@@ -171,6 +180,7 @@ impl Options {
                 "english_words" => o.english_words = on,
                 "english_katakana" => o.english_katakana = on,
                 "shift_one_word" => o.shift_one_word = on,
+                "auto_low_load" => o.auto_low_load = on,
                 _ => {}
             }
         }
@@ -191,6 +201,7 @@ impl Options {
              show_typed_input = {}
              neural = {}
              learning = {}
+             private_mode = {}
              mode_indicator = {}
              theme = {}
              window_fade = {}
@@ -205,6 +216,7 @@ impl Options {
              english_words = {}
              english_katakana = {}
              shift_one_word = {}
+             auto_low_load = {}
 ",
             b(self.live_conversion),
             self.live_debounce_ms.min(MAX_LIVE_DEBOUNCE_MS),
@@ -215,6 +227,7 @@ impl Options {
             b(self.show_typed_input),
             b(self.neural),
             b(self.learning),
+            b(self.private_mode),
             b(self.mode_indicator),
             self.theme.id(),
             b(self.window_fade),
@@ -229,6 +242,7 @@ impl Options {
             b(self.english_words),
             b(self.english_katakana),
             b(self.shift_one_word),
+            b(self.auto_low_load),
         )
     }
 }
@@ -260,6 +274,7 @@ mod tests {
             show_typed_input: true,
             neural: false,
             learning: true,
+            private_mode: false,
             mode_indicator: false,
             theme: crate::Theme::Sakura,
             window_fade: false,
@@ -274,6 +289,7 @@ mod tests {
             english_words: true,
             english_katakana: false,
             shift_one_word: false,
+            auto_low_load: false,
         };
         assert_eq!(Options::parse(&o.to_text()), o);
         assert_eq!(Options::parse("live_debounce_ms = 0").live_debounce_ms, 0);
@@ -293,5 +309,7 @@ mod tests {
             Options::parse("theme = unknown").theme,
             crate::Theme::Default
         );
+        assert!(Options::parse("private_mode = on").private_mode);
+        assert!(!Options::parse("private_mode = off").private_mode);
     }
 }

@@ -26,13 +26,14 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_PRESENT_OPTIONS_IMMEDIATELY,
     D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1_ROUNDED_RECT,
     D2D1CreateFactory, ID2D1DCRenderTarget, ID2D1Factory, ID2D1HwndRenderTarget,
-    ID2D1LinearGradientBrush, ID2D1RenderTarget, ID2D1StrokeStyle,
+    ID2D1LinearGradientBrush, ID2D1RenderTarget, ID2D1SolidColorBrush, ID2D1StrokeStyle,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_METRICS, DWRITE_TRIMMING,
-    DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory,
-    IDWriteFactory, IDWriteFontCollection, IDWriteTextFormat, IDWriteTextLayout,
+    DWRITE_FONT_WEIGHT, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+    DWRITE_TEXT_METRICS, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+    DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteFontCollection,
+    IDWriteTextFormat, IDWriteTextLayout,
 };
 use windows::Win32::Graphics::Dwm::{
     DWMWA_BORDER_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
@@ -44,7 +45,7 @@ use windows::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, BeginPaint,
     CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, EndPaint,
     GetMonitorInfoW, HBITMAP, HDC, HGDIOBJ, InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO,
-    MonitorFromPoint, PAINTSTRUCT, SelectObject, ValidateRect,
+    MonitorFromPoint, PAINTSTRUCT, SelectObject,
 };
 use windows::Win32::System::Registry::{
     HKEY_CURRENT_USER, RRF_RT_REG_BINARY, RRF_RT_REG_DWORD, RegGetValueW,
@@ -96,16 +97,21 @@ const FADE_OUT_MS: f32 = 90.0;
 const SLIDE_MS: f32 = 70.0;
 const RESIZE_MS: f32 = 110.0;
 
-fn candidate_format(dwrite: &IDWriteFactory, family: &str) -> Result<IDWriteTextFormat> {
+pub(crate) fn create_text_format(
+    dwrite: &IDWriteFactory,
+    family: &str,
+    size: f32,
+    weight: DWRITE_FONT_WEIGHT,
+) -> Result<IDWriteTextFormat> {
     let locale = w!("ja-jp");
     let create = |name: PCWSTR, collection: Option<&IDWriteFontCollection>| unsafe {
         dwrite.CreateTextFormat(
             name,
             collection,
-            DWRITE_FONT_WEIGHT_NORMAL,
+            weight,
             DWRITE_FONT_STYLE_NORMAL,
             DWRITE_FONT_STRETCH_NORMAL,
-            FONT_SIZE,
+            size,
             locale,
         )
     };
@@ -134,19 +140,24 @@ fn candidate_format(dwrite: &IDWriteFactory, family: &str) -> Result<IDWriteText
     create(w!("Yu Gothic UI"), None)
 }
 
-#[derive(Clone, Copy)]
-struct Palette {
-    bg: D2D1_COLOR_F,
-    bg_alpha: f32,
-    acrylic: Option<(bool, AcrylicBlur)>,
-    text: D2D1_COLOR_F,
-    sub: D2D1_COLOR_F,
-    hover: D2D1_COLOR_F,
-    accent: D2D1_COLOR_F,
-    border: COLORREF,
+fn candidate_format(dwrite: &IDWriteFactory, family: &str) -> Result<IDWriteTextFormat> {
+    create_text_format(dwrite, family, FONT_SIZE, DWRITE_FONT_WEIGHT_NORMAL)
 }
 
-fn rgb(r: u8, g: u8, b: u8, a: f32) -> D2D1_COLOR_F {
+#[derive(Clone, Copy)]
+pub(crate) struct Palette {
+    pub(crate) bg: D2D1_COLOR_F,
+    pub(crate) bg_alpha: f32,
+    pub(crate) acrylic: Option<(bool, AcrylicBlur)>,
+    pub(crate) text: D2D1_COLOR_F,
+    pub(crate) sub: D2D1_COLOR_F,
+    pub(crate) hover: D2D1_COLOR_F,
+    pub(crate) accent: D2D1_COLOR_F,
+    pub(crate) border: COLORREF,
+    pub(crate) dark: bool,
+}
+
+pub(crate) fn rgb(r: u8, g: u8, b: u8, a: f32) -> D2D1_COLOR_F {
     D2D1_COLOR_F {
         r: r as f32 / 255.0,
         g: g as f32 / 255.0,
@@ -223,7 +234,7 @@ fn windows_accent(dark: bool) -> Option<D2D1_COLOR_F> {
     })
 }
 
-fn palette() -> Palette {
+pub(crate) fn palette() -> Palette {
     let theme = crate::theme();
     let custom = (theme == sweet_engine::Theme::Custom).then(sweet_engine::paths::load_user_theme);
     let c = custom.map_or_else(|| theme.colors(system_light()), |theme| theme.colors());
@@ -251,7 +262,23 @@ fn palette() -> Palette {
         accent,
         // COLORREF is 0x00BBGGRR.
         border: COLORREF(u32::from(b.0) | u32::from(b.1) << 8 | u32::from(b.2) << 16),
+        dark: c.dark,
     }
+}
+
+struct CachedBrushes {
+    text: ID2D1SolidColorBrush,
+    sub: ID2D1SolidColorBrush,
+    hover: ID2D1SolidColorBrush,
+    accent: ID2D1SolidColorBrush,
+    text_color: D2D1_COLOR_F,
+    sub_color: D2D1_COLOR_F,
+    hover_color: D2D1_COLOR_F,
+    accent_color: D2D1_COLOR_F,
+}
+
+fn color_eq(a: D2D1_COLOR_F, b: D2D1_COLOR_F) -> bool {
+    a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a
 }
 
 struct State {
@@ -259,11 +286,18 @@ struct State {
     d2d: ID2D1Factory,
     dwrite: IDWriteFactory,
     target: Option<RenderBackend>,
+    brushes: Option<CachedBrushes>,
     bitmap_popup: bool,
     per_pixel_alpha: bool,
+    /// The opacity last given to SetLayeredWindowAttributes. Setting it
+    /// takes a fraction of a millisecond, too much for every frame.
+    layered_alpha: Option<u8>,
+    last_border: Option<u32>,
     format: IDWriteTextFormat,
     font_family: String,
     small: IDWriteTextFormat,
+    index_layouts: [Option<(IDWriteTextLayout, f32)>; 9],
+    footer_cache: Option<((bool, usize, usize), IDWriteTextLayout, f32, f32)>,
     pal: Palette,
     gaming_mode: bool,
     fade_enabled: bool,
@@ -315,7 +349,7 @@ pub fn relayout_after(hwnd: isize, ms: u32) {
 
 /// Results from the live-conversion worker, keyed by window handle.
 pub enum BackgroundResult {
-    Live(String, String),
+    Live(String, String, String),
     Simeji(sweet_engine::simeji::Response),
 }
 
@@ -323,8 +357,8 @@ static LIVE_MAILBOX: std::sync::Mutex<Vec<(isize, BackgroundResult)>> =
     std::sync::Mutex::new(Vec::new());
 
 /// Delivers a live conversion result to the window `hwnd` (any thread).
-pub fn post_live(hwnd: isize, reading: String, surface: String) {
-    post_result(hwnd, BackgroundResult::Live(reading, surface));
+pub fn post_live(hwnd: isize, reading: String, left_context: String, surface: String) {
+    post_result(hwnd, BackgroundResult::Live(reading, left_context, surface));
 }
 
 pub fn post_result(hwnd: isize, result: BackgroundResult) {
@@ -431,6 +465,7 @@ fn interpolate_size(from: (f32, f32), to: (f32, f32), elapsed_ms: f32) -> (f32, 
 #[derive(Clone, Copy)]
 struct Placement {
     x: i32,
+    anchor_left: i32,
     edge: i32,
     above: bool,
     work_top: i32,
@@ -448,7 +483,6 @@ fn choose_placement(
     work: RECT,
     w: i32,
     h: i32,
-    text_x: f32,
     previous: Option<Placement>,
 ) -> Placement {
     let below = work.bottom - anchor.bottom - 4;
@@ -458,12 +492,15 @@ fn choose_placement(
         Some(p) if !p.above && (below >= h || above < h) => false,
         _ => below < h && (above >= h || above > below),
     };
-    let aligned_x = anchor.left - text_x as i32;
-    // Beside the right edge, growing may need more room to the left. Keep
-    // that position while the anchor stays put and the popup shrinks again.
-    let x = previous.map_or(aligned_x, |p| p.x.min(aligned_x));
+    // The left edge sits at the caret, as on Linux. Beside the right edge,
+    // growing may need more room to the left. Keep that position while the
+    // caret stays put and the popup shrinks again.
+    let x = previous
+        .filter(|p| p.anchor_left == anchor.left)
+        .map_or(anchor.left, |p| p.x.min(anchor.left));
     Placement {
         x: x.clamp(work.left, (work.right - w).max(work.left)),
+        anchor_left: anchor.left,
         edge: if place_above { anchor.top - 4 } else { anchor.bottom + 4 },
         above: place_above,
         work_top: work.top,
@@ -509,7 +546,7 @@ fn with_state<R>(hwnd: HWND, f: impl FnOnce(&mut State) -> R) -> Option<R> {
     })
 }
 
-fn wide(s: &str) -> Vec<u16> {
+pub(crate) fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().collect()
 }
 
@@ -566,11 +603,17 @@ unsafe extern "system" fn backdrop_proc(
 
 // DWM backdrops require a redirected window. Keep the material directly below
 // the layered candidate surface, which is also used in immersive hosts.
-struct Backdrop {
+pub(crate) struct Backdrop {
     alive: Rc<std::cell::Cell<bool>>,
     hwnd: HWND,
     appearance: (bool, AcrylicBlur),
     composition: Option<BlurComposition>,
+}
+
+impl Backdrop {
+    pub(crate) fn hwnd(&self) -> HWND {
+        self.hwnd
+    }
 }
 
 impl Drop for Backdrop {
@@ -584,7 +627,8 @@ impl Drop for Backdrop {
     }
 }
 
-fn create_backdrop(owner: Option<HWND>, dark: bool, blur: AcrylicBlur) -> Result<Backdrop> {
+pub(crate) fn create_backdrop(owner: Option<HWND>, dark: bool, blur: AcrylicBlur) -> Result<Backdrop> {
+    register_class();
     unsafe {
         let hwnd = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
@@ -752,16 +796,29 @@ impl CandidateWindow {
                 12.0,
                 &locale,
             )?;
+            let index_layouts = std::array::from_fn(|i| {
+                let l = dwrite
+                    .CreateTextLayout(&wide(&(i + 1).to_string()), &small, INDEX_W, ROW_H)
+                    .ok()?;
+                let mut m = DWRITE_TEXT_METRICS::default();
+                let _ = l.GetMetrics(&mut m);
+                Some((l, m.height))
+            });
             let state = State {
                 backdrop: None,
                 d2d,
                 dwrite,
                 target: None,
+                brushes: None,
                 bitmap_popup,
                 per_pixel_alpha: false,
+                layered_alpha: None,
+                last_border: None,
                 format,
                 font_family: String::new(),
                 small,
+                index_layouts,
+                footer_cache: None,
                 pal: palette(),
                 gaming_mode: false,
                 fade_enabled: true,
@@ -808,9 +865,12 @@ impl CandidateWindow {
     /// Changes the owner window (e.g. focus moved to another window of the
     /// same thread).
     pub fn set_owner(&self, owner: HWND) {
-        let root = root_owner(owner);
         let current = self.owner.get();
-        if current == root.0 as isize || current == owner.0 as isize {
+        if current == owner.0 as isize {
+            return;
+        }
+        let root = root_owner(owner);
+        if current == root.0 as isize {
             return;
         }
         for candidate in [root, owner] {
@@ -852,8 +912,10 @@ impl CandidateWindow {
         }
         let geom = with_state(hwnd, |st| unsafe {
             let previous = st.placement.filter(|_| {
+                // Typing moves the caret along the line; keep the side
+                // (above or below) while it stays on the same line.
                 st.visible && st.last_anchor.is_some_and(|last| {
-                    (last.left, last.top, last.bottom) == (anchor.left, anchor.top, anchor.bottom)
+                    (last.top, last.bottom) == (anchor.top, anchor.bottom)
                 })
             });
             st.last_anchor = Some(anchor);
@@ -959,8 +1021,16 @@ impl CandidateWindow {
             st.selected = selected;
             st.total = total;
             st.suggest = suggest;
+            // Slide the highlight only when it moves, so that typing does
+            // not keep the window animating.
             st.anim_from = prev_row;
-            st.anim_start = Instant::now();
+            st.anim_start = if (prev_row - (selected - page_start) as f32).abs() > 0.001 {
+                Instant::now()
+            } else {
+                Instant::now()
+                    .checked_sub(std::time::Duration::from_secs(1))
+                    .unwrap_or_else(Instant::now)
+            };
             st.fade_enabled = window_fade;
             let was_fading_out = st.fading_out.take().is_some();
             let mut fade = false;
@@ -979,14 +1049,16 @@ impl CandidateWindow {
                         .unwrap_or_else(Instant::now)
                 };
                 let border = st.pal.border;
-                let _ = DwmSetWindowAttribute(
-                    hwnd,
-                    DWMWA_BORDER_COLOR,
-                    &border as *const _ as *const _,
-                    4,
-                );
+                if st.last_border != Some(border.0) {
+                    let _ = DwmSetWindowAttribute(
+                        hwnd,
+                        DWMWA_BORDER_COLOR,
+                        &border as *const _ as *const _,
+                        4,
+                    );
+                    st.last_border = Some(border.0);
+                }
             }
-            let padding = st.padding();
             let target_size = (st.window_width().min(width_limit), st.target_height());
             if !was_visible {
                 st.size_from = target_size;
@@ -1003,8 +1075,7 @@ impl CandidateWindow {
             }
             st.size_from.0 = st.size_from.0.min(width_limit);
             let (cur_w, cur_h) = st.animated_size();
-            let text_offset = if st.page_len > 0 { INDEX_W } else { INPUT_PAD };
-            let text_x = (padding + text_offset) * st.scale;
+
             st.visible = true;
             let w_px = (cur_w * st.scale).round().max(1.0) as i32;
             let h_px = (cur_h * st.scale).round().max(1.0) as i32;
@@ -1013,15 +1084,15 @@ impl CandidateWindow {
                 work,
                 w_px.max((target_size.0 * st.scale).round() as i32),
                 (target_size.1 * st.scale).round() as i32,
-                text_x,
                 previous,
             );
             st.placement = Some(placement);
             let rect = placement.rect(w_px, h_px);
+            let moved = !was_visible || st.last_rect != Some(rect);
             st.last_rect = Some(rect);
-            (rect, was_visible, fade, st.bitmap_popup, st.pal)
+            (rect, moved, was_visible, fade, st.bitmap_popup, st.pal)
         });
-        let Some(((x, y, w, h), was_visible, fade, bitmap_popup, pal)) = geom else {
+        let Some(((x, y, w, h), moved, was_visible, fade, bitmap_popup, pal)) = geom else {
             crate::debug_log!("candidate window: no state for {:#x}", hwnd.0 as usize);
             return;
         };
@@ -1054,6 +1125,8 @@ impl CandidateWindow {
                 st.per_pixel_alpha = per_pixel_alpha;
                 st.rainbow_border = None;
                 st.target = None;
+                st.brushes = None;
+                st.layered_alpha = None;
             }
             (per_pixel_alpha, changed)
         })
@@ -1074,23 +1147,30 @@ impl CandidateWindow {
                     (255.0 * pal.bg_alpha).round() as u8
                 };
                 let _ = SetLayeredWindowAttributes(self.hwnd, COLORREF(0), alpha, LWA_ALPHA);
+                with_state(self.hwnd, |st| st.layered_alpha = Some(alpha));
             }
-            let placed = SetWindowPos(
-                self.hwnd,
-                Some(HWND_TOPMOST),
-                x,
-                y,
-                w,
-                h,
-                SWP_NOACTIVATE | SWP_SHOWWINDOW,
-            );
-            crate::debug_log!(
-                "candidate window: show at ({x}, {y}) {w}x{h}, anchor {}, was visible {was_visible}, bitmap {bitmap_popup}, per-pixel alpha {per_pixel_alpha}, result {placed:?}, visible {}",
-                crate::rect_text(anchor),
-                windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(self.hwnd).as_bool()
-            );
-            position_backdrop(self.hwnd, (x, y, w, h));
-            SetTimer(Some(self.hwnd), TIMER_ID, 8, None);
+            if moved {
+                let placed = SetWindowPos(
+                    self.hwnd,
+                    Some(HWND_TOPMOST),
+                    x,
+                    y,
+                    w,
+                    h,
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                );
+                crate::debug_log!(
+                    "candidate window: show at ({x}, {y}) {w}x{h}, anchor {}, was visible {was_visible}, bitmap {bitmap_popup}, per-pixel alpha {per_pixel_alpha}, result {placed:?}, visible {}",
+                    crate::rect_text(anchor),
+                    windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(self.hwnd).as_bool()
+                );
+                position_backdrop(self.hwnd, (x, y, w, h));
+            }
+            // The paint below draws a still window; frames are only needed
+            // while something moves.
+            if with_state(self.hwnd, |st| st.animating()).unwrap_or(true) {
+                SetTimer(Some(self.hwnd), TIMER_ID, 8, None);
+            }
             let _ = InvalidateRect(Some(self.hwnd), None, false);
         }
     }
@@ -1224,12 +1304,12 @@ impl Drop for CandidateWindow {
     }
 }
 
-struct RainbowBorder {
+pub(crate) struct RainbowBorder {
     colors: ID2D1LinearGradientBrush,
     glint: ID2D1LinearGradientBrush,
 }
 
-fn make_rainbow_border(rt: &ID2D1RenderTarget) -> Result<RainbowBorder> {
+pub(crate) fn make_rainbow_border(rt: &ID2D1RenderTarget) -> Result<RainbowBorder> {
     // Match the first and last color so the repeating gradient has no seam.
     let colors = [
         (255, 20, 103),
@@ -1274,7 +1354,7 @@ fn make_rainbow_border(rt: &ID2D1RenderTarget) -> Result<RainbowBorder> {
     })
 }
 
-fn draw_rainbow_border(
+pub(crate) fn draw_rainbow_border(
     rt: &ID2D1RenderTarget,
     brushes: &RainbowBorder,
     width: f32,
@@ -1334,7 +1414,7 @@ enum RenderBackend {
 
 /// The Search compositor can leave an HWND render target blank. An owned
 /// layered popup can receive the complete candidate image in one update.
-struct LayeredBitmap {
+pub(crate) struct LayeredBitmap {
     dc: HDC,
     bitmap: HBITMAP,
     previous: HGDIOBJ,
@@ -1342,7 +1422,7 @@ struct LayeredBitmap {
 }
 
 impl LayeredBitmap {
-    fn new(size: D2D_SIZE_U) -> Result<Self> {
+    pub(crate) fn new(size: D2D_SIZE_U) -> Result<Self> {
         let info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
@@ -1387,10 +1467,24 @@ impl LayeredBitmap {
         }
     }
 
-    fn present(&self, hwnd: HWND, alpha: u8, per_pixel_alpha: bool) -> Result<()> {
+    pub(crate) fn dc(&self) -> HDC {
+        self.dc
+    }
+
+    pub(crate) fn present(&self, hwnd: HWND, alpha: u8, per_pixel_alpha: bool) -> Result<()> {
+        self.present_size(hwnd, self.size, alpha, per_pixel_alpha)
+    }
+
+    pub(crate) fn present_size(
+        &self,
+        hwnd: HWND,
+        size: D2D_SIZE_U,
+        alpha: u8,
+        per_pixel_alpha: bool,
+    ) -> Result<()> {
         let size = SIZE {
-            cx: self.size.width as i32,
-            cy: self.size.height as i32,
+            cx: size.width as i32,
+            cy: size.height as i32,
         };
         unsafe {
             if per_pixel_alpha || alpha < 255 {
@@ -1453,9 +1547,15 @@ fn render(hwnd: HWND, st: &mut State) -> Result<()> {
         if size.width == 0 || size.height == 0 {
             return Ok(());
         }
-        if matches!(&st.target, Some(RenderBackend::Bitmap(_, bitmap)) if bitmap.size != size) {
-            st.rainbow_border = None;
-            st.target = None;
+        if let Some(RenderBackend::Bitmap(target, bitmap)) = st.target.as_mut() {
+            if size.width > bitmap.size.width || size.height > bitmap.size.height {
+                let grown = D2D_SIZE_U {
+                    width: size.width.max(bitmap.size.width),
+                    height: size.height.max(bitmap.size.height),
+                };
+                *bitmap = LayeredBitmap::new(grown)?;
+            }
+            target.BindDC(bitmap.dc, &rc)?;
         }
         if st.target.is_none() {
             let mut props = D2D1_RENDER_TARGET_PROPERTIES {
@@ -1484,10 +1584,13 @@ fn render(hwnd: HWND, st: &mut State) -> Result<()> {
                 };
                 RenderBackend::Window(st.d2d.CreateHwndRenderTarget(&props, &hprops)?)
             });
+            st.brushes = None;
         }
         let rt: ID2D1RenderTarget = match st.target.as_ref().unwrap() {
             RenderBackend::Window(target) => {
-                target.Resize(&size)?;
+                if target.GetPixelSize() != size {
+                    target.Resize(&size)?;
+                }
                 target.cast()?
             }
             RenderBackend::Bitmap(target, _) => target.cast()?,
@@ -1503,14 +1606,71 @@ fn render(hwnd: HWND, st: &mut State) -> Result<()> {
             background.a = st.pal.bg_alpha;
         }
         rt.Clear(Some(&background));
-        let brush = rt.CreateSolidColorBrush(&st.pal.text, None)?;
-        let sub = rt.CreateSolidColorBrush(&st.pal.sub, None)?;
-        let hover = rt.CreateSolidColorBrush(&st.pal.hover, None)?;
-        let accent = rt.CreateSolidColorBrush(&st.pal.accent, None)?;
         let pad = st.padding();
         let width = size.width as f32 / st.scale;
         let height = size.height as f32 / st.scale;
         let rows_top = st.rows_top();
+        let highlight_row = st.highlight_row();
+        if st.page_len > 0 {
+            let footer_key = (st.suggest, st.selected, st.total);
+            if st
+                .footer_cache
+                .as_ref()
+                .is_none_or(|(k, _, _, _)| *k != footer_key)
+            {
+                let text = if st.suggest {
+                    wide("Tab")
+                } else {
+                    wide(&format!("{} / {}", st.selected + 1, st.total))
+                };
+                st.footer_cache = st
+                    .dwrite
+                    .CreateTextLayout(&text, &st.small, 500.0, FOOTER_H)
+                    .ok()
+                    .map(|l| {
+                        let mut m = DWRITE_TEXT_METRICS::default();
+                        let _ = l.GetMetrics(&mut m);
+                        (footer_key, l, m.width, m.height)
+                    });
+            }
+        }
+        match st.brushes.as_mut() {
+            Some(b) => {
+                if !color_eq(b.text_color, st.pal.text) {
+                    b.text.SetColor(&st.pal.text);
+                    b.text_color = st.pal.text;
+                }
+                if !color_eq(b.sub_color, st.pal.sub) {
+                    b.sub.SetColor(&st.pal.sub);
+                    b.sub_color = st.pal.sub;
+                }
+                if !color_eq(b.hover_color, st.pal.hover) {
+                    b.hover.SetColor(&st.pal.hover);
+                    b.hover_color = st.pal.hover;
+                }
+                if !color_eq(b.accent_color, st.pal.accent) {
+                    b.accent.SetColor(&st.pal.accent);
+                    b.accent_color = st.pal.accent;
+                }
+            }
+            None => {
+                st.brushes = Some(CachedBrushes {
+                    text: rt.CreateSolidColorBrush(&st.pal.text, None)?,
+                    sub: rt.CreateSolidColorBrush(&st.pal.sub, None)?,
+                    hover: rt.CreateSolidColorBrush(&st.pal.hover, None)?,
+                    accent: rt.CreateSolidColorBrush(&st.pal.accent, None)?,
+                    text_color: st.pal.text,
+                    sub_color: st.pal.sub,
+                    hover_color: st.pal.hover,
+                    accent_color: st.pal.accent,
+                });
+            }
+        }
+        let brushes = st.brushes.as_ref().unwrap();
+        let brush = &brushes.text;
+        let sub = &brushes.sub;
+        let hover = &brushes.hover;
+        let accent = &brushes.accent;
 
         if let Some((layout, metrics)) = &st.input {
             let origin = windows_numerics::Vector2 {
@@ -1520,7 +1680,7 @@ fn render(hwnd: HWND, st: &mut State) -> Result<()> {
             rt.DrawTextLayout(
                 origin,
                 layout,
-                &sub,
+                sub,
                 D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
             );
         }
@@ -1541,7 +1701,7 @@ fn render(hwnd: HWND, st: &mut State) -> Result<()> {
 
         // Selection pill + accent bar (animated).
         if st.page_len > 0 && !st.suggest {
-            let top = rows_top + st.highlight_row() * ROW_H;
+            let top = rows_top + highlight_row * ROW_H;
             let pill = D2D1_ROUNDED_RECT {
                 rect: D2D_RECT_F {
                     left: pad,
@@ -1552,7 +1712,7 @@ fn render(hwnd: HWND, st: &mut State) -> Result<()> {
                 radiusX: 4.0,
                 radiusY: 4.0,
             };
-            rt.FillRoundedRectangle(&pill, &hover);
+            rt.FillRoundedRectangle(&pill, hover);
             let bar = D2D1_ROUNDED_RECT {
                 rect: D2D_RECT_F {
                     left: pad,
@@ -1563,7 +1723,7 @@ fn render(hwnd: HWND, st: &mut State) -> Result<()> {
                 radiusX: 1.5,
                 radiusY: 1.5,
             };
-            rt.FillRoundedRectangle(&bar, &accent);
+            rt.FillRoundedRectangle(&bar, accent);
         }
 
         for (i, row) in st.rows.iter().enumerate() {
@@ -1571,20 +1731,13 @@ fn render(hwnd: HWND, st: &mut State) -> Result<()> {
             // Digits are typed as text while composing, so suggestions
             // are not numbered.
             if !st.suggest
-                && let Ok(l) = st.dwrite.CreateTextLayout(
-                    &wide(&(i + 1).to_string()),
-                    &st.small,
-                    INDEX_W,
-                    ROW_H,
-                )
+                && let Some(Some((l, h))) = st.index_layouts.get(i)
             {
-                let mut m = DWRITE_TEXT_METRICS::default();
-                let _ = l.GetMetrics(&mut m);
                 let origin = windows_numerics::Vector2 {
                     X: pad + 12.0,
-                    Y: y + (ROW_H - m.height) / 2.0,
+                    Y: y + (ROW_H - h) / 2.0,
                 };
-                rt.DrawTextLayout(origin, &l, &sub, Default::default());
+                rt.DrawTextLayout(origin, l, sub, Default::default());
             }
             if let Some((layout, height)) = row {
                 let origin = windows_numerics::Vector2 {
@@ -1594,7 +1747,7 @@ fn render(hwnd: HWND, st: &mut State) -> Result<()> {
                 rt.DrawTextLayout(
                     origin,
                     layout,
-                    &brush,
+                    brush,
                     D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
                 );
             }
@@ -1603,29 +1756,20 @@ fn render(hwnd: HWND, st: &mut State) -> Result<()> {
             rt.PopAxisAlignedClip();
         }
         // Footer: position / total.
-        let footer = wide(&if st.suggest {
-            "Tab".to_string()
-        } else {
-            format!("{} / {}", st.selected + 1, st.total)
-        });
         if st.page_len > 0
-            && let Ok(l) = st
-                .dwrite
-                .CreateTextLayout(&footer, &st.small, 500.0, FOOTER_H)
+            && let Some((_, l, fw, fh)) = &st.footer_cache
         {
-            let mut m = DWRITE_TEXT_METRICS::default();
-            let _ = l.GetMetrics(&mut m);
             let y = rows_bottom;
             let origin = windows_numerics::Vector2 {
-                X: (width - pad - 10.0 - m.width).max(pad),
-                Y: y + (FOOTER_H - m.height) / 2.0 - 2.0,
+                X: (width - pad - 10.0 - fw).max(pad),
+                Y: y + (FOOTER_H - fh) / 2.0 - 2.0,
             };
-            rt.DrawTextLayout(origin, &l, &sub, Default::default());
+            rt.DrawTextLayout(origin, l, sub, Default::default());
         }
-        if let Some(brushes) = &st.rainbow_border {
+        if let Some(rainbow) = &st.rainbow_border {
             draw_rainbow_border(
                 &rt,
-                brushes,
+                rainbow,
                 size.width as f32 / st.scale,
                 size.height as f32 / st.scale,
                 st.shown_at.elapsed().as_secs_f32(),
@@ -1634,6 +1778,7 @@ fn render(hwnd: HWND, st: &mut State) -> Result<()> {
         if let Err(e) = rt.EndDraw(None, None) {
             // Device lost: recreate next time.
             st.target = None;
+            st.brushes = None;
             st.rainbow_border = None;
             return Err(e);
         }
@@ -1644,9 +1789,11 @@ fn render(hwnd: HWND, st: &mut State) -> Result<()> {
         };
         let alpha = (255.0 * opacity * st.fade_factor()).round() as u8;
         if let Some(RenderBackend::Bitmap(_, bitmap)) = &st.target {
-            bitmap.present(hwnd, alpha, st.per_pixel_alpha)?;
-        } else {
+            bitmap.present_size(hwnd, size, alpha, st.per_pixel_alpha)?;
+            st.layered_alpha = None;
+        } else if st.layered_alpha != Some(alpha) {
             let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), alpha, LWA_ALPHA);
+            st.layered_alpha = Some(alpha);
         }
     }
     Ok(())
@@ -1808,11 +1955,9 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
                     (st.visible || st.fading_out.is_some()) && (st.animating() || pending_size)
                 })
                 .unwrap_or(false);
-                let _ = InvalidateRect(Some(hwnd), None, false);
                 if !animating {
                     let _ = KillTimer(Some(hwnd), TIMER_ID);
                 }
-                let _ = ValidateRect(Some(hwnd), None);
                 with_state(hwnd, |st| render(hwnd, st));
                 LRESULT(0)
             }
@@ -1829,16 +1974,30 @@ mod tests {
     fn resize_keeps_its_anchor_at_the_screen_edge() {
         let work = RECT { left: 0, top: 0, right: 800, bottom: 600 };
         let anchor = RECT { left: 760, top: 520, right: 780, bottom: 540 };
-        let small = choose_placement(anchor, work, 100, 40, 20.0, None);
+        let small = choose_placement(anchor, work, 100, 40, None);
         assert_eq!(small.rect(100, 40), (700, 544, 100, 40));
 
-        let growing = choose_placement(anchor, work, 250, 160, 20.0, Some(small));
+        let growing = choose_placement(anchor, work, 250, 160, Some(small));
         assert_eq!(growing.rect(100, 40), (550, 476, 100, 40));
         assert_eq!(growing.rect(250, 160), (550, 356, 250, 160));
 
-        let shrinking = choose_placement(anchor, work, 250, 40, 20.0, Some(growing));
-        let settled = choose_placement(anchor, work, 100, 40, 20.0, Some(shrinking));
+        let shrinking = choose_placement(anchor, work, 250, 40, Some(growing));
+        let settled = choose_placement(anchor, work, 100, 40, Some(shrinking));
         assert_eq!(settled.rect(100, 40), (550, 476, 100, 40));
+    }
+
+    #[test]
+    fn typing_moves_the_popup_with_the_caret_on_the_same_side() {
+        let work = RECT { left: 0, top: 0, right: 800, bottom: 600 };
+        let first = RECT { left: 100, top: 520, right: 100, bottom: 540 };
+        let above = choose_placement(first, work, 100, 80, None);
+        assert_eq!(above.rect(100, 80), (100, 436, 100, 80));
+
+        // One more character: the caret moves right on the same line, and a
+        // shorter list would fit below, but the popup stays above.
+        let next = RECT { left: 116, ..first };
+        let moved = choose_placement(next, work, 100, 40, Some(above));
+        assert_eq!(moved.rect(100, 40), (116, 476, 100, 40));
     }
 
     #[test]

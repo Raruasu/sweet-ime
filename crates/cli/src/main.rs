@@ -3,6 +3,7 @@
 //!   sweet-cli <dict> repl
 //!   sweet-cli <dict> eval <evaluation.tsv>
 //!   sweet-cli <dict> eval-ajimee <evaluation_items.json>
+//!   sweet-cli <dict> dump-lattice [input.jsonl|input.tsv|-]
 //!   sweet-cli <dict> bench
 //!   sweet-cli <dict> audit [readings]   (with SWEET_ZENZ; see audit.rs)
 
@@ -18,7 +19,7 @@ fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 3 {
         bail!(
-            "usage: sweet-cli <dict> (repl | eval <tsv> | eval-ajimee <json> | bench | audit [readings])"
+            "usage: sweet-cli <dict> (repl | eval <tsv> | eval-ajimee <json> | dump-lattice [path] | bench | audit [readings])"
         );
     }
     // `eval` reads reports.tsv, which macOS and Linux encrypt with a key in
@@ -42,8 +43,26 @@ fn main() -> Result<()> {
             r.n = n;
             r.n_without_context = n;
         }
+        if let Some(n) = std::env::var("SWEET_RERANK_N_VERY_LONG")
+            .ok()
+            .and_then(|v| v.parse().ok())
+        {
+            r.n_very_long = n;
+        }
         if let Some(m) = std::env::var("SWEET_MIX").ok().and_then(|v| v.parse().ok()) {
             r.mix = m;
+        }
+        if let Some(m) = std::env::var("SWEET_OVERRIDE_MARGIN")
+            .ok()
+            .and_then(|v| v.parse().ok())
+        {
+            r.override_margin = m;
+        }
+        if let Some(m) = std::env::var("SWEET_SCRIPT_MARGIN")
+            .ok()
+            .and_then(|v| v.parse().ok())
+        {
+            r.script_margin = m;
         }
         if let Some(n) = std::env::var("SWEET_GEN_MIN")
             .ok()
@@ -56,6 +75,12 @@ fn main() -> Result<()> {
             .and_then(|v| v.parse().ok())
         {
             r.generate_margin = m;
+        }
+        if let Some(m) = std::env::var("SWEET_GEN_MARGIN_LONG")
+            .ok()
+            .and_then(|v| v.parse().ok())
+        {
+            r.generate_margin_long = m;
         }
         if let Some(m) = std::env::var("SWEET_GEN_SPELLED")
             .ok()
@@ -86,6 +111,7 @@ fn main() -> Result<()> {
             };
             ajimee::eval(&conv, path)
         }
+        "dump-lattice" => dump_lattice(&conv, args.get(3).map(String::as_str)),
         "bench" => bench(&conv),
         "audit" => audit::audit(&conv, args.get(3).and_then(|n| n.parse().ok())),
         other => bail!("unknown command {other}"),
@@ -248,5 +274,125 @@ fn bench(conv: &Converter) -> Result<()> {
         let el = t.elapsed() / iters;
         println!("{el:>10.2?}  {} -> {}", s, r.first().map(|c| c.surface()).unwrap_or_default());
     }
+    Ok(())
+}
+
+/// Dumps lattice N-best candidates, dictionary costs, and Sweet IME's reranker
+/// parameters as JSONL for offline margin-ranking training on non-eval corpora.
+///
+/// Accepts JSONL (`{"reading", "context"?, "expected"?}`) or TSV
+/// (`reading[\tcontext[\texpected]]`) from `path` (or stdin when omitted/`-`).
+fn dump_lattice(conv: &Converter, path: Option<&str>) -> Result<()> {
+    let reader: Box<dyn BufRead> = match path {
+        None | Some("-") => Box::new(std::io::stdin().lock()),
+        Some(p) => Box::new(std::io::BufReader::new(std::fs::File::open(p)?)),
+    };
+    let stdout = std::io::stdout();
+    let mut out = std::io::BufWriter::new(stdout.lock());
+    for line in reader.lines() {
+        let line = line?;
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let (raw_reading, context, expected): (String, String, Option<String>) =
+            if trimmed.starts_with('{') {
+                let v: serde_json::Value = serde_json::from_str(trimmed)?;
+                let r = v
+                    .get("reading")
+                    .or_else(|| v.get("input"))
+                    .and_then(|s| s.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let c = v
+                    .get("context")
+                    .or_else(|| v.get("context_text"))
+                    .and_then(|s| s.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let e = v
+                    .get("expected")
+                    .or_else(|| v.get("text"))
+                    .and_then(|s| s.as_str())
+                    .map(str::to_string);
+                (r, c, e)
+            } else {
+                let mut parts = line.split('\t');
+                let r = parts.next().unwrap_or("").trim().to_string();
+                let c = parts.next().unwrap_or("").to_string();
+                let e = parts.next().map(str::to_string).filter(|s| !s.is_empty());
+                (r, c, e)
+            };
+        if raw_reading.is_empty() {
+            continue;
+        }
+        let reading: String = raw_reading
+            .chars()
+            .map(|ch| match ch {
+                'ァ'..='ヶ' | 'ヽ'..='ヾ' => char::from_u32(u32::from(ch) - 0x60).unwrap_or(ch),
+                _ => ch,
+            })
+            .collect();
+        let chars = reading.chars().count();
+        let has_context = !context.trim().is_empty();
+        let n = if has_context {
+            8
+        } else if chars >= 24 {
+            20
+        } else if chars >= 16 {
+            10
+        } else {
+            8
+        };
+        let cost_window = if has_context { 3200 } else { 2000 };
+        let mid_sentence = !context.trim_end().is_empty()
+            && !context
+                .trim_end()
+                .ends_with(['。', '！', '？', '.', '!', '?']);
+        // Match the reranker's settings, including the SWEET_* overrides.
+        let env_f32 = |name: &str, default: f32| {
+            std::env::var(name)
+                .ok()
+                .and_then(|v| v.parse::<f32>().ok())
+                .unwrap_or(default)
+        };
+        let mix = env_f32("SWEET_MIX", 0.70);
+        let effective_mix = if mid_sentence { mix.min(0.20) } else { mix };
+        let override_margin = if mid_sentence {
+            0.0
+        } else {
+            env_f32("SWEET_OVERRIDE_MARGIN", 0.35)
+        };
+        let cands = conv.convert(&reading, &[], n);
+        let best_cost = cands.iter().map(|c| c.cost).min().unwrap_or(0);
+        let candidates: Vec<serde_json::Value> = cands
+            .iter()
+            .map(|c| {
+                let delta = c.cost - best_cost;
+                serde_json::json!({
+                    "surface": c.surface(),
+                    "cost": c.cost,
+                    "delta_cost": delta,
+                    "eligible": c.cost <= best_cost.saturating_add(cost_window),
+                })
+            })
+            .collect();
+        let mut record = serde_json::json!({
+            "reading": reading,
+            "context": context,
+            "prompt": sweet_zenz::Zenz::prompt(&reading, &context),
+            "mid_sentence": mid_sentence,
+            "effective_mix": effective_mix,
+            "override_margin": override_margin,
+            "cost_window": cost_window,
+            "n": n,
+            "candidates": candidates,
+        });
+        if let Some(exp) = expected {
+            record["expected"] = serde_json::Value::String(exp);
+        }
+        writeln!(out, "{record}")?;
+    }
+    out.flush()?;
     Ok(())
 }

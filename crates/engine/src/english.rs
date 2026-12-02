@@ -618,10 +618,17 @@ pub fn covers_letters(reading: &str, listed: bool) -> bool {
     };
     for (start, _) in reading.char_indices() {
         let rest = &reading[start..];
+        let mut has_ascii = false;
         for (i, c) in rest.char_indices() {
             let end = i + c.len_utf8();
             if end > max_scan {
                 break;
+            }
+            if c.is_ascii_alphabetic() {
+                has_ascii = true;
+            }
+            if !has_ascii {
+                continue;
             }
             let sub = &rest[..end];
             if bundled.get(sub).is_some() || (listed && index.get(sub).is_some()) {
@@ -659,6 +666,45 @@ pub fn covers_letters(reading: &str, listed: bool) -> bool {
         .bytes()
         .zip(&covered)
         .all(|(b, c)| !b.is_ascii_alphabetic() || *c)
+}
+
+/// Whether `text` ends with a suffix that can match [`is_spelling`] with at
+/// least one ASCII letter. Used to avoid a full conversion on pending consonant
+/// keystrokes that cannot complete an English spelling.
+pub fn has_spelling_suffix(text: &str, listed: bool) -> bool {
+    if !text.bytes().any(|b| b.is_ascii_alphabetic()) {
+        return false;
+    }
+    let bundled = romaji_reading_index();
+    let index = word_index();
+    let max_scan = if listed {
+        bundled.max_len.max(index.max_len)
+    } else {
+        bundled.max_len
+    };
+    let mut has_ascii = false;
+    for (start, c) in text.char_indices().rev() {
+        let len = text.len() - start;
+        if len > max_scan {
+            break;
+        }
+        if c.is_ascii_alphabetic() {
+            has_ascii = true;
+        }
+        if !has_ascii {
+            continue;
+        }
+        let sub = &text[start..];
+        if bundled.get(sub).is_some() || (listed && index.get(sub).is_some()) {
+            return true;
+        }
+    }
+    marked_spellings()
+        .iter()
+        .any(|(r, _)| text.ends_with(r.as_str()))
+        || kana_spelled_readings()
+            .iter()
+            .any(|(r, _)| text.ends_with(r.as_str()))
 }
 
 /// Whether `surface` is a bundled spelling or listed word typed as

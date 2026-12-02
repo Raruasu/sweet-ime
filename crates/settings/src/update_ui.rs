@@ -24,7 +24,7 @@ fn notes(ui: &mut egui::Ui, r: &Release, height: f32) {
         .min_scrolled_height(height)
         .max_height(height)
         .show(ui, |ui| {
-            ui.label(RichText::new(&r.notes).weak());
+            crate::markdown::show(ui, &crate::markdown::parse(&r.notes));
         });
 }
 
@@ -164,7 +164,7 @@ pub fn section(ui: &mut egui::Ui, u: &mut Updater, auto: &mut bool) -> bool {
             State::Available(r) => {
                 let r = r.clone();
                 ui.label(format!("バージョン {} が公開されています(いまは {})。", r.version, current()));
-                notes(ui, &r, 160.0);
+                notes(ui, &r, 220.0);
                 actions(ui, u, &r);
             }
             State::Downloading(r) => {

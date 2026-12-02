@@ -1,18 +1,89 @@
 //! InputMethodKit bridge. The controller owns a context and calls it on the
 //! main thread. Only the shared engine's live conversion runs in the worker.
 
-use std::ffi::{CStr, CString, c_char};
-use std::sync::OnceLock;
+use std::ffi::{CStr, CString, c_char, c_void};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::json;
 use sweet_engine::keymap::{Action, Chord, Keymap, ModifierTap};
 use sweet_engine::live::LiveConversionWorker;
 use sweet_engine::simeji;
-use sweet_engine::{CandidateList, Converter, Dictionary, Key, ListKind, Session, SpanAttr, paths};
+use sweet_engine::{
+    CandidateList, Converter, Dictionary, Key, ListKind, Options, Session, SpanAttr, paths,
+};
 
 static CONVERTER: OnceLock<Converter> = OnceLock::new();
 static LIVE: LiveConversionWorker = LiveConversionWorker::new();
+
+struct CachedSettings {
+    stamp: [Option<SystemTime>; 3],
+    checked_at: Instant,
+    options: Options,
+    keymap: Keymap,
+}
+
+static SETTINGS_CACHE: OnceLock<Mutex<Option<CachedSettings>>> = OnceLock::new();
+
+fn settings_stamp() -> [Option<SystemTime>; 3] {
+    [
+        paths::modified(paths::config_file()),
+        paths::modified(paths::keymap_file()),
+        paths::modified(paths::romaji_table_file()),
+    ]
+}
+
+fn load_cached_settings(converter: &Converter) -> (Options, Keymap) {
+    let cache = SETTINGS_CACHE.get_or_init(|| Mutex::new(None));
+    let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+    let now = Instant::now();
+    if let Some(entry) = guard.as_mut() {
+        if now.saturating_duration_since(entry.checked_at) < Duration::from_millis(500) {
+            return (entry.options, entry.keymap.clone());
+        }
+        entry.checked_at = now;
+        let stamp = settings_stamp();
+        if stamp == entry.stamp {
+            return (entry.options, entry.keymap.clone());
+        }
+        let options = paths::load_options();
+        converter.apply_options(&options);
+        let keymap = paths::load_keymap();
+        paths::apply_romaji_table();
+        entry.stamp = stamp;
+        entry.options = options;
+        entry.keymap = keymap.clone();
+        return (options, keymap);
+    }
+    let stamp = settings_stamp();
+    let options = paths::load_options();
+    converter.apply_options(&options);
+    let keymap = paths::load_keymap();
+    paths::apply_romaji_table();
+    *guard = Some(CachedSettings {
+        stamp,
+        checked_at: now,
+        options,
+        keymap: keymap.clone(),
+    });
+    (options, keymap)
+}
+
+type NotifyFn = extern "C" fn(*mut c_void);
+
+#[derive(Clone, Copy)]
+struct Notify {
+    callback: NotifyFn,
+    user: usize,
+}
+
+fn fire_notify(notify: &Mutex<Option<Notify>>) {
+    let guard = notify.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(n) = *guard {
+        (n.callback)(n.user as *mut c_void);
+    }
+}
 
 pub struct Context {
     converter: &'static Converter,
@@ -22,17 +93,16 @@ pub struct Context {
     enabled: bool,
     live: Option<Receiver<(String, String)>>,
     cloud: Option<Receiver<simeji::Response>>,
+    notify: Arc<Mutex<Option<Notify>>>,
     snapshot: CString,
 }
 
 impl Context {
     fn reload(&mut self) {
         self.modifier_tap = ModifierTap::default();
-        let options = paths::load_options();
-        self.converter.apply_options(&options);
+        let (options, keymap) = load_cached_settings(self.converter);
         self.session.options = options;
-        self.keymap = paths::load_keymap();
-        paths::apply_romaji_table();
+        self.keymap = keymap;
     }
 
     fn handle(&mut self, vk: u16, character: u32, modifiers: u8) -> bool {
@@ -86,8 +156,11 @@ impl Context {
         }
         if let Some(reading) = cloud_reading {
             let (send, receive) = mpsc::channel();
+            let notify = Arc::clone(&self.notify);
             if self.session.request_simeji(reading, move |response| {
-                let _ = send.send(response);
+                if send.send(response).is_ok() {
+                    fire_notify(&notify);
+                }
             }) {
                 self.cloud = Some(receive);
             }
@@ -111,6 +184,7 @@ impl Context {
         }
         if let Some((reading, left_context)) = self.session.live_request() {
             let (send, receive) = mpsc::channel();
+            let notify = Arc::clone(&self.notify);
             let debounce =
                 std::time::Duration::from_millis(self.session.options.live_debounce_ms.into());
             LIVE.submit_with_debounce(
@@ -119,7 +193,9 @@ impl Context {
                 left_context,
                 debounce,
                 move |reading, surface| {
-                    let _ = send.send((reading, surface));
+                    if send.send((reading, surface)).is_ok() {
+                        fire_notify(&notify);
+                    }
                 },
             );
             self.live = Some(receive);
@@ -155,7 +231,7 @@ impl Context {
         self.live = None;
         self.cloud = None;
         if commit {
-            self.session.commit_all();
+            self.session.commit_all(Some(self.converter));
         } else {
             self.session.reset();
             self.session.take_commit();
@@ -255,6 +331,7 @@ pub extern "C" fn sweet_macos_new() -> *mut Context {
             enabled: true,
             live: None,
             cloud: None,
+            notify: Arc::new(Mutex::new(None)),
             snapshot: CString::default(),
         };
         context.reload();
@@ -326,6 +403,20 @@ pub extern "C" fn sweet_macos_live_pending(context: &Context) -> bool {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn sweet_macos_set_notify(
+    context: &mut Context,
+    callback: Option<NotifyFn>,
+    user: *mut c_void,
+) {
+    guard((), || {
+        *context.notify.lock().unwrap_or_else(|e| e.into_inner()) = callback.map(|cb| Notify {
+            callback: cb,
+            user: user as usize,
+        });
+    });
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn sweet_macos_apply_live(context: &mut Context) -> bool {
     guard(false, || {
         if let Some(result) = context.cloud.as_ref().map(Receiver::try_recv) {
@@ -380,6 +471,7 @@ mod tests {
             enabled: true,
             live: None,
             cloud: None,
+            notify: Arc::new(Mutex::new(None)),
             snapshot: CString::default(),
         };
         context

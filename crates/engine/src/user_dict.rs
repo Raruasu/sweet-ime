@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Instant, SystemTime};
 
 /// Parts of speech offered for user words: (label, id.def feature). The
 /// labels follow Mozc's user dictionary so imported files keep their POS.
@@ -136,6 +136,8 @@ pub struct UserDictionary {
     max_reading_len: usize,
     path: Option<PathBuf>,
     mtime: Option<SystemTime>,
+    /// When the file was last checked for changes.
+    checked: Option<Instant>,
 }
 
 impl UserDictionary {
@@ -186,7 +188,20 @@ impl UserDictionary {
         let _ = self.try_reload_if_changed();
     }
 
+    /// Like [`Self::reload_if_changed`], unless the file was checked within
+    /// [`crate::user_file::RECHECK_AFTER`]. For reading only: edits check
+    /// first so that they never save over newer changes.
+    pub fn reload_if_stale(&mut self) {
+        if self
+            .checked
+            .is_none_or(|t| t.elapsed() >= crate::user_file::RECHECK_AFTER)
+        {
+            self.reload_if_changed();
+        }
+    }
+
     fn try_reload_if_changed(&mut self) -> io::Result<()> {
+        self.checked = Some(Instant::now());
         let Some(path) = self.path.clone() else {
             return Ok(());
         };

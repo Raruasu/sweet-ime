@@ -440,6 +440,12 @@ impl Session {
         !self.comp.is_empty() || self.conv.is_some()
     }
 
+    /// Whether nothing typed may be learned, reported or sent anywhere: a
+    /// password/private field, or the user's private mode.
+    fn is_restricted(&self) -> bool {
+        self.private || self.options.private_mode
+    }
+
     /// Whether a conversion (Space) is in progress, as opposed to typing.
     pub fn is_converting(&self) -> bool {
         self.conv.is_some()
@@ -489,11 +495,38 @@ impl Session {
         self.report = None;
     }
 
-    /// Commit whatever is shown (used when focus is lost).
-    pub fn commit_all(&mut self) {
-        let text = self.preedit().text;
+    /// Commits the composition as Enter would, or the conversion as shown
+    /// (used when focus is lost or the IME is turned off). Pending romaji
+    /// resolves to kana instead of staying as typed ("にほn" -> "にほん").
+    /// Without a converter, the reading is committed without converting the
+    /// resolved kana again.
+    pub fn commit_all(&mut self, conv: Option<&Converter>) {
+        let text = if self.conv.is_some() {
+            self.preedit().text
+        } else {
+            self.enter_text(conv)
+        };
         self.commit.push_str(&text);
         self.reset();
+    }
+
+    /// What Enter commits while composing: exactly what is shown, unless
+    /// pending romaji resolves to more kana, which is converted again.
+    fn enter_text(&self, conv: Option<&Converter>) -> String {
+        let kana = self.comp.live_kana();
+        match &self.comp.live {
+            Some(live)
+                if self.comp.live_english
+                    || self.comp.live_pending
+                    || self.comp.live_composer().pending().is_empty() =>
+            {
+                live.surface.clone()
+            }
+            Some(_) => conv
+                .and_then(|conv| conv.convert(&kana, &[], 1).first().map(|r| r.surface()))
+                .unwrap_or(kana),
+            None => kana,
+        }
     }
 
     pub fn preedit(&self) -> Preedit {
@@ -528,6 +561,16 @@ impl Session {
             vec![(0, text.len(), SpanAttr::Input)]
         };
         Preedit { text, caret, spans }
+    }
+
+    /// Kind of candidate list currently open, without cloning the candidates.
+    pub fn candidate_list_kind(&self) -> Option<ListKind> {
+        match self.conv.as_ref() {
+            None if self.comp.suggestions.is_empty() => None,
+            None => Some(ListKind::Suggestion),
+            Some(cv) if !cv.window => None,
+            Some(_) => Some(ListKind::Conversion),
+        }
     }
 
     pub fn candidates(&self) -> Option<CandidateList> {
@@ -598,7 +641,7 @@ impl Session {
             .comp
             .typo_suggestion
             .as_ref()
-            .filter(|fix| !self.private && fix.surface == selected)
+            .filter(|fix| !self.is_restricted() && fix.surface == selected)
         {
             conv.learn(&fix.reading, selected);
         }
@@ -607,6 +650,7 @@ impl Session {
     /// Selects candidate `idx` of the focused segment, closes the window and
     /// moves on (committing after the last segment).
     fn choose(&mut self, conv: &Converter, idx: usize) -> bool {
+        let restricted = self.is_restricted();
         let cv = self.conv.as_mut().unwrap();
         let s = &mut cv.segs[cv.focus];
         if idx >= s.cands.len() {
@@ -623,13 +667,13 @@ impl Session {
             .any(|seg| seg.predicted || seg.cloud.contains(&seg.selected));
         self.pending_original = Some(
             (self.capture_feedback
-                && !self.private
+                && !restricted
                 && !predicted
                 && cv.segs.iter().any(|seg| seg.selected != 0))
             .then(|| cv.segs.iter().map(|seg| seg.cands[0].as_str()).collect()),
         );
         self.pending_feedback_eligible =
-            Some(self.capture_feedback && !self.private && !predicted);
+            Some(self.capture_feedback && !restricted && !predicted);
         if cv.focus + 1 < cv.segs.len() {
             cv.focus += 1;
         } else {
@@ -677,14 +721,14 @@ impl Session {
     pub fn reportable_commit(&self) -> Option<&str> {
         self.last_commit
             .as_ref()
-            .filter(|last| last.reportable && !self.private && !self.is_active())
+            .filter(|last| last.reportable && !self.is_restricted() && !self.is_active())
             .map(|last| last.text.as_str())
     }
 
     /// The commit that [`Key::ReportCommit`] reported, for the frontend to
     /// store (see [`crate::reports::add`]).
     pub fn take_report(&mut self) -> Option<crate::reports::Report> {
-        self.report.take().filter(|_| !self.private)
+        self.report.take().filter(|_| !self.is_restricted())
     }
 
     /// Prevents the frontend from reporting the last commit when the host
@@ -746,6 +790,21 @@ impl Session {
             self.refresh(conv);
             return true;
         }
+        if self.conv.is_none()
+            && matches!(
+                key,
+                Key::Backspace
+                    | Key::Delete
+                    | Key::Left
+                    | Key::Right
+                    | Key::Home
+                    | Key::End
+                    | Key::Escape
+                    | Key::KanaVariant
+            )
+        {
+            return self.handle_key(conv, key);
+        }
         let before = self.commit_state();
         let consumed = self.handle_key(conv, key);
         self.remember_commit(before);
@@ -760,6 +819,7 @@ impl Session {
         });
         let original_candidate = self.conv.as_ref().filter(|cv| {
             self.capture_feedback
+                && !self.is_restricted()
                 && !cv.segs.iter().any(|seg| seg.predicted || seg.cloud.contains(&seg.selected))
                 && cv.segs.iter().any(|seg| seg.selected != 0)
         }).map(|cv| cv.segs.iter().map(|seg| seg.cands[0].as_str()).collect());
@@ -771,7 +831,7 @@ impl Session {
             self.comp.literal,
             self.commit.len(),
             original_candidate,
-            self.capture_feedback && !self.private && !predicted,
+            self.capture_feedback && !self.is_restricted() && !predicted,
         )
     }
 
@@ -802,7 +862,7 @@ impl Session {
                 kana,
                 raw,
                 literal,
-                reportable: !self.private,
+                reportable: !self.is_restricted(),
                 feedback_eligible,
                 original_candidate,
             });
@@ -998,6 +1058,12 @@ impl Session {
                     && (matches!(c, ':' | '.' | 'a'..='z')
                         || (c.is_ascii_digit() && self.comp.raw.contains(':')))
                     && url::recognizes(&self.comp.raw)
+                    // A bare domain spelled only in romaji ("desu.me" for
+                    // です。め) is more likely Japanese text, so it also needs
+                    // letters that did not become kana. A scheme, port, or
+                    // email address is evidence enough.
+                    && (self.comp.raw.contains([':', '@'])
+                        || self.comp.composer.kana().bytes().any(|b| b.is_ascii_alphabetic()))
                 {
                     self.comp.before = std::mem::take(&mut self.comp.raw);
                     self.comp.composer.clear();
@@ -1020,7 +1086,7 @@ impl Session {
                 self.handle_composing(conv, key)
             }
             Key::Space if self.comp.literal => {
-                self.commit_all();
+                self.commit_all(Some(conv));
                 self.commit.push(' ');
                 true
             }
@@ -1030,20 +1096,7 @@ impl Session {
                 true
             }
             Key::Enter => {
-                let kana = self.comp.live_kana();
-                let text = match &self.comp.live {
-                    // Commit exactly what is shown.
-                    Some(live)
-                        if self.comp.live_english
-                            || self.comp.live_pending
-                            || self.comp.live_composer().pending().is_empty() =>
-                    {
-                        live.surface.clone()
-                    }
-                    // Pending romaji resolves to more kana: convert again.
-                    Some(_) => conv.convert(&kana, &[], 1).first().map(|r| r.surface()).unwrap_or(kana),
-                    None => kana,
-                };
+                let text = self.enter_text(Some(conv));
                 self.commit.push_str(&text);
                 self.reset();
                 true
@@ -1166,6 +1219,9 @@ mod tests {
         assert!(session.simeji_conversion_reading(Key::Space).is_none());
         session.private = false;
         assert_eq!(session.simeji_conversion_reading(Key::Space).as_deref(), Some("えがお"));
+        session.options.private_mode = true;
+        assert!(session.simeji_conversion_reading(Key::Space).is_none());
+        session.options.private_mode = false;
         assert!(session.simeji_conversion_reading(Key::Tab).is_none());
         assert!(session.handle(&conv, Key::Space));
         assert!(session.simeji_conversion_reading(Key::Space).is_none());

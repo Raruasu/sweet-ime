@@ -47,10 +47,14 @@ final class Updater {
     static final int CHANNEL_ALPHA = 2;
     /** Sent back to SettingsActivity by the installer session. */
     static final String ACTION_INSTALL_STATUS = "io.github.sweetime.INSTALL_STATUS";
+    /** Proves a status intent belongs to the session this activity started. */
+    static final String EXTRA_INSTALL_TOKEN = "io.github.sweetime.INSTALL_TOKEN";
 
     private static final int JOB_ID = 1;
     private static final String CHANNEL = "update";
     private static final long CHECK_EVERY_MS = 20L * 3600 * 1000;
+    /** A release APK is currently about 76 MB; refuse anything far larger. */
+    private static final long MAX_APK_BYTES = 256L * 1024 * 1024;
 
     private Updater() {}
 
@@ -372,13 +376,17 @@ final class Updater {
             int code = conn.getResponseCode();
             if (code != 200) throw new IOException("HTTP " + code);
             long total = r.apkSize > 0 ? r.apkSize : conn.getContentLengthLong();
+            if (r.apkSize > MAX_APK_BYTES || total > MAX_APK_BYTES) {
+                throw new IOException("APK が大きすぎます");
+            }
             try (InputStream in = conn.getInputStream(); OutputStream o = new FileOutputStream(out)) {
                 byte[] buf = new byte[1 << 16];
                 int n;
                 while ((n = in.read(buf)) > 0) {
+                    done += n;
+                    if (done > MAX_APK_BYTES) throw new IOException("APK が大きすぎます");
                     o.write(buf, 0, n);
                     sha.update(buf, 0, n);
-                    done += n;
                     progress.onProgress(done, total);
                 }
             }
@@ -406,7 +414,8 @@ final class Updater {
      * ACTION_INSTALL_STATUS. Returns the session id so the activity can
      * reject status intents from other apps. Blocks while the APK is copied.
      */
-    static int install(Context c, File apk) throws IOException {
+    static int install(Context c, File apk, String token,
+                       java.util.function.IntConsumer onSession) throws IOException {
         PackageInstaller pi = c.getPackageManager().getPackageInstaller();
         PackageInstaller.SessionParams params =
                 new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
@@ -417,18 +426,24 @@ final class Updater {
             params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_REQUIRED);
         }
         int id = pi.createSession(params);
-        try (PackageInstaller.Session s = pi.openSession(id)) {
-            try (InputStream in = new FileInputStream(apk);
-                    OutputStream out = s.openWrite("base.apk", 0, apk.length())) {
-                byte[] buf = new byte[1 << 16];
-                int n;
-                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
-                s.fsync(out);
+        try {
+            // Record the id before commit: the installer can deliver
+            // STATUS_PENDING_USER_ACTION as soon as the session is committed.
+            onSession.accept(id);
+            try (PackageInstaller.Session s = pi.openSession(id)) {
+                try (InputStream in = new FileInputStream(apk);
+                        OutputStream out = s.openWrite("base.apk", 0, apk.length())) {
+                    byte[] buf = new byte[1 << 16];
+                    int n;
+                    while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                    s.fsync(out);
+                }
+                Intent status = new Intent(c, SettingsActivity.class).setAction(ACTION_INSTALL_STATUS)
+                        .putExtra(EXTRA_INSTALL_TOKEN, token);
+                PendingIntent p = PendingIntent.getActivity(c, id, status,
+                        PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_MUTABLE);
+                s.commit(p.getIntentSender());
             }
-            Intent status = new Intent(c, SettingsActivity.class).setAction(ACTION_INSTALL_STATUS);
-            PendingIntent p = PendingIntent.getActivity(c, id, status,
-                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_MUTABLE);
-            s.commit(p.getIntentSender());
         } catch (IOException | RuntimeException e) {
             pi.abandonSession(id);
             throw e;

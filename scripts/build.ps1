@@ -14,12 +14,17 @@
 #>
 param(
     [string]$MozcData = "$PSScriptRoot\..\third_party\mozc-data\src\data\dictionary_oss",
-    [string]$Dictionary = ''
+    [string]$Dictionary = '',
+    [string]$CargoConfig = ''
 )
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..").Path
 $dist = Join-Path $root 'dist'
 $env:Path += ";$env:USERPROFILE\.cargo\bin"
+$cargoOptions = @()
+if ($CargoConfig) {
+    $cargoOptions = @('--config', (Resolve-Path -LiteralPath $CargoConfig).Path)
+}
 
 Push-Location $root
 $stagedDict = $null
@@ -40,9 +45,9 @@ try {
     if (-not $dictSource) {
         $x64Packages += @('-p', 'sweet-dictc')
     }
-    cargo build --locked --release @x64Packages
+    cargo @cargoOptions build --locked --release @x64Packages
     if ($LASTEXITCODE) { throw 'x64 build failed' }
-    cargo build --locked --release -p sweet-tsf -p sweet-tsf-shim --target i686-pc-windows-msvc
+    cargo @cargoOptions build --locked --release -p sweet-tsf -p sweet-tsf-shim --target i686-pc-windows-msvc
     if ($LASTEXITCODE) { throw 'x86 build failed' }
 
     if (Test-Path -LiteralPath $dist) {
@@ -73,7 +78,7 @@ try {
     if ($dictSource) {
         Copy-Item -LiteralPath $dictSource "$dist\system.dict"
     } else {
-        & "$PSScriptRoot\build-dictionary.ps1" -MozcData $MozcData -Output "$dist\system.dict"
+        & "$PSScriptRoot\build-dictionary.ps1" -MozcData $MozcData -Output "$dist\system.dict" -Compiler target\release\sweet-dictc.exe
     }
     Copy-Item LICENSE "$dist\licenses\sweet-ime.txt"
     Copy-Item (Join-Path $MozcData 'README.txt') "$dist\licenses\dictionary-oss.txt"

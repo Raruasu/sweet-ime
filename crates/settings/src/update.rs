@@ -310,19 +310,21 @@ fn get(url: &str) -> Result<Vec<u8>, String> {
     ]))
 }
 
-fn sha256_file(path: &Path) -> std::io::Result<String> {
-    use std::io::Read;
-    let mut f = std::fs::File::open(path)?;
+fn sha256_reader(mut r: impl std::io::Read) -> std::io::Result<String> {
     let mut h = Sha256::new();
     let mut buf = vec![0; 1 << 16];
     loop {
-        let n = f.read(&mut buf)?;
+        let n = r.read(&mut buf)?;
         if n == 0 {
             break;
         }
         h.update(&buf[..n]);
     }
     Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+fn sha256_file(path: &Path) -> std::io::Result<String> {
+    sha256_reader(std::fs::File::open(path)?)
 }
 
 /// The signed list of release asset hashes (`sha256sum` format).
@@ -430,8 +432,45 @@ fn verify_asset(asset: &Asset, path: &Path, manifest: Option<&Manifest>) -> Resu
     Ok(())
 }
 
+/// Opens the downloaded Windows installer with `FILE_SHARE_READ` only (blocking
+/// write, delete, and rename by other processes), verifies its size and SHA-256
+/// through that handle, and returns the handle so it stays locked across
+/// `CreateProcess` in [`launch`].
+#[cfg(windows)]
+fn verify_and_lock_windows_asset(
+    asset: &Asset,
+    path: &Path,
+    manifest: Option<&Manifest>,
+) -> Result<std::fs::File, String> {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    const FILE_SHARE_READ: u32 = 0x1;
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(path)
+        .map_err(|e| format!("インストーラーを開けません: {e}"))?;
+    let size = file.metadata().map(|m| m.len()).unwrap_or(0);
+    if asset.size != 0 && size != asset.size {
+        return Err(format!(
+            "ダウンロードしたファイルのサイズが違います({size} / {} バイト)",
+            asset.size
+        ));
+    }
+    let want = expected_hash(asset, manifest)?;
+    let got = sha256_reader(&mut file).map_err(|e| e.to_string())?;
+    if got != want {
+        return Err("ダウンロードしたファイルのハッシュが一致しません".into());
+    }
+    Ok(file)
+}
+
 /// Downloads the installer into the temporary directory and checks it.
 fn download(asset: &Asset, dest: &Path, manifest: Option<&Manifest>) -> Result<PathBuf, String> {
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("更新用フォルダーを作れません: {e}"))?;
+    }
     let _ = std::fs::remove_file(dest);
     run(curl()
         .args([
@@ -762,7 +801,7 @@ trap '/bin/rm -rf "$dir"' EXIT
 /bin/cp -- "$archive" "$dir/update.tar.gz" || exit 1
 got=$(/usr/bin/sha256sum "$dir/update.tar.gz" | /usr/bin/cut -d' ' -f1)
 [ "$got" = "$want" ] || {{ echo "update archive hash mismatch" >&2; exit 1; }}
-/usr/bin/tar -xzf "$dir/update.tar.gz" -C "$dir" || exit 1
+/usr/bin/tar --no-same-owner -xzf "$dir/update.tar.gz" -C "$dir" || exit 1
 script="$dir/sweet-ime-linux-{arch}/install.sh"
 [ -f "$script" ] || {{ echo "update archive has no install.sh" >&2; exit 1; }}
 /bin/bash "$script" "$@"
@@ -1086,7 +1125,9 @@ impl Updater {
         let r = r.clone();
         let tag = r.tag.clone();
         #[cfg(windows)]
-        let dest = std::env::temp_dir().join(format!("SweetIME-Setup-{}.exe", r.version));
+        let dest = std::env::temp_dir()
+            .join(format!("sweet-ime-update-{}-{}", std::process::id(), now()))
+            .join(format!("SweetIME-Setup-{}.exe", r.version));
         #[cfg(not(windows))]
         let dest = std::env::temp_dir()
             .join(format!("sweet-ime-update-{}-{}", std::process::id(), now()))
@@ -1157,17 +1198,21 @@ impl Updater {
             Event::Downloaded(Err(e)) => State::Failed(e),
             #[cfg(windows)]
             Event::Downloaded(Ok((path, manifest))) => {
-                // The file may have been replaced after the download verified
-                // it; check it once more right before launching it.
-                let verified = match &self.state {
+                // Keep a read-only share lock (`FILE_SHARE_READ`) on the
+                // verified installer while `launch` spawns it so another
+                // process cannot swap or delete the file in the window between
+                // verification and `CreateProcess`.
+                let locked = match &self.state {
                     State::Downloading(r) => r
                         .installer
                         .as_ref()
                         .ok_or_else(|| "このリリースにはインストーラーがありません".to_string())
-                        .and_then(|asset| verify_asset(asset, &path, manifest.as_ref())),
-                    _ => Ok(()),
+                        .and_then(|asset| {
+                            verify_and_lock_windows_asset(asset, &path, manifest.as_ref())
+                        }),
+                    _ => Err("ダウンロード状態が不正です".into()),
                 };
-                match verified.and_then(|()| launch(&path)) {
+                match locked.and_then(|_lock| launch(&path)) {
                     Ok(()) => State::Launched,
                     Err(e) => State::Failed(e),
                 }
@@ -1431,5 +1476,40 @@ mod tests {
             {"name": "@installer@", "size": 1, "browser_download_url": "https://example.com/@installer@"}]}"#
             .replace("@installer@", &installer());
         assert!(parse_release(json.as_bytes()).unwrap().installer.is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn verify_and_lock_windows_asset_blocks_modification_and_deletion() {
+        let dir = std::env::temp_dir().join(format!(
+            "sweet-ime-lock-test-{}-{}",
+            std::process::id(),
+            now()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("SweetIME-Setup-test.exe");
+        let payload = b"sweet-ime-installer-payload";
+        std::fs::write(&path, payload).unwrap();
+        let hash = sha256_file(&path).unwrap();
+        let asset = Asset {
+            name: "SweetIME-Setup.exe".into(),
+            url: "https://github.com/frost-1256/sweet-ime/releases/download/v1.0.0/SweetIME-Setup.exe".into(),
+            size: payload.len() as u64,
+            sha256: Some(hash.clone()),
+        };
+        let manifest = Manifest {
+            hashes: HashMap::from([(asset.name.clone(), hash)]),
+        };
+
+        let lock = verify_and_lock_windows_asset(&asset, &path, Some(&manifest)).unwrap();
+        // While locked with FILE_SHARE_READ only, writing and deleting must fail,
+        // while read-only opening (as CreateProcess needs) still succeeds.
+        assert!(std::fs::OpenOptions::new().write(true).open(&path).is_err());
+        assert!(std::fs::remove_file(&path).is_err());
+        assert!(std::fs::File::open(&path).is_ok());
+
+        drop(lock);
+        std::fs::remove_file(&path).unwrap();
+        let _ = std::fs::remove_dir(&dir);
     }
 }

@@ -138,6 +138,9 @@ pub(super) fn casual_phrases(
 impl Converter {
     /// User dictionary words that occur in `text`, as lattice extras.
     pub(super) fn user_extras(&self, text: &str, out: &mut Vec<Extra>) {
+        if self.private_mode() {
+            return;
+        }
         let d = self.user_dict();
         if d.is_empty() {
             return;
@@ -147,7 +150,11 @@ impl Converter {
                 let Some(feature) = crate::user_dict::pos_feature(&w.pos) else {
                     return;
                 };
-                let id = self.dict.pos_id(feature).unwrap_or(self.dict.unknown_id());
+                let id = self
+                    .user_pos_ids
+                    .iter()
+                    .find_map(|&(f, id)| (f == feature).then_some(id))
+                    .unwrap_or_else(|| self.dict.pos_id(feature).unwrap_or(self.dict.unknown_id()));
                 let base = self
                     .dict
                     .lookup_entries(&text[pos..pos + l])
@@ -175,6 +182,24 @@ impl Converter {
         let Some((kanji_id, arabic_id)) = self.number_pos else {
             return;
         };
+        // Keep digit width consistent within one conversion: a reading that
+        // already carries full-width digits (３年９月) gets １５日, not 15日.
+        let wide = text.chars().any(|c| ('０'..='９').contains(&c));
+        let widen = |s: &str| -> String {
+            if !wide {
+                return s.to_owned();
+            }
+            s.chars()
+                .map(|c| {
+                    if c.is_ascii_digit() {
+                        char::from_u32(u32::from(c) + 0xFEE0).unwrap_or(c)
+                    } else {
+                        c
+                    }
+                })
+                .collect()
+        };
+        let digits = |value: u64| widen(&value.to_string());
         for (pos, _) in text.char_indices() {
             for n in crate::number::parse_prefixes(&text[pos..]) {
                 let (start, end) = (pos, pos + n.len);
@@ -202,20 +227,21 @@ impl Converter {
                     });
                 };
                 push(kanji_id, cost, crate::number::to_kanji(n.value));
-                push(arabic_id, cost + NUMBER_ARABIC_EXTRA, n.value.to_string());
+                push(arabic_id, cost + NUMBER_ARABIC_EXTRA, digits(n.value));
                 if let Some(s) = crate::number::to_arabic_big(n.value) {
+                    let s = widen(&s);
                     push(arabic_id, cost + NUMBER_ARABIC_EXTRA - 100, s);
                 } else if (200..=900).contains(&n.value) && n.value % 100 == 0 {
                     push(
                         arabic_id,
                         cost + NUMBER_ARABIC_EXTRA + 200,
-                        format!("{}百", n.value / 100),
+                        format!("{}百", digits(n.value / 100)),
                     );
                 } else if (2000..=9000).contains(&n.value) && n.value % 1000 == 0 {
                     push(
                         arabic_id,
                         cost + NUMBER_ARABIC_EXTRA + 200,
-                        format!("{}千", n.value / 1000),
+                        format!("{}千", digits(n.value / 1000)),
                     );
                 }
             }
@@ -565,10 +591,17 @@ impl Converter {
         let bundled = crate::english::romaji_reading_index();
         for (start, _) in text.char_indices() {
             let rest = &text[start..];
+            let mut has_ascii = false;
             for (i, c) in rest.char_indices() {
                 let len = i + c.len_utf8();
                 if len > bundled.max_len {
                     break;
+                }
+                if c.is_ascii_alphabetic() {
+                    has_ascii = true;
+                }
+                if !has_ascii {
+                    continue;
                 }
                 for &(reading, spelling) in bundled.lookup_all(&rest[..len]) {
                     let end = start + len;
@@ -605,10 +638,17 @@ impl Converter {
         let index = crate::english::word_index();
         for (start, _) in text.char_indices() {
             let rest = &text[start..];
+            let mut has_ascii = false;
             for (i, c) in rest.char_indices() {
                 let end = i + c.len_utf8();
                 if end > index.max_len {
                     break;
+                }
+                if c.is_ascii_alphabetic() {
+                    has_ascii = true;
+                }
+                if !has_ascii {
+                    continue;
                 }
                 if let Some(word) = index.get(&rest[..end]) {
                     // The loanword first when there is one (ベスト, then best).
@@ -827,13 +867,27 @@ impl Converter {
             return Vec::new();
         }
         let mut h = self.history();
-        h.reload_if_changed();
+        h.reload_if_stale();
         self.learned_extras_from(text, &h)
     }
 
     pub(super) fn learned_extras_from(&self, text: &str, h: &UserHistory) -> Vec<Extra> {
+        let mut out = Vec::new();
+        let mut hits = Vec::new();
+        self.learned_extras_into(text, h, &mut out, &mut hits);
+        out
+    }
+
+    pub(super) fn learned_extras_into<'a>(
+        &self,
+        text: &str,
+        h: &'a UserHistory,
+        out: &mut Vec<Extra>,
+        hits: &mut Vec<(usize, &'a crate::learning::Learned)>,
+    ) {
+        out.clear();
         if h.is_empty() {
-            return Vec::new();
+            return;
         }
         let pos_count = self.dict.pos_count();
         let current_pos = |id: u16| {
@@ -843,8 +897,7 @@ impl Converter {
                 self.noun_pos
             }
         };
-        let mut out = Vec::new();
-        let mut hits = Vec::new();
+        let mut pos_costs: Vec<(u16, u16, i32)> = Vec::new();
         for (pos, _) in text.char_indices() {
             hits.clear();
             h.common_prefix(&text[pos..], |l, e| hits.push((l, e)));
@@ -855,37 +908,77 @@ impl Converter {
             // typed at the same place: たま -> 多摩 must not turn たまにする
             // into 多摩にする. Longer nouns (上二ケ, 京野) are mostly rare names.
             let mut longest = 0;
-            self.dict.common_prefix(&text[pos..], |l, d| {
-                // Dictionaries without POS features keep the old behavior.
-                if self.dict.is_known_non_noun(d.lid) {
-                    longest = longest.max(l);
-                }
-            });
-            for &(l, e) in &hits {
-                let base = self
-                    .dict
-                    .lookup_entries(&text[pos..pos + l])
-                    .filter(|d| d.surface == e.surface)
-                    .map(|d| d.cost as i32)
-                    .min()
-                    .unwrap_or(4000)
-                    .min(4000);
+            self.dict
+                .common_prefix_costs_after(&text[pos..], 0, |l, lid, _, _| {
+                    // Dictionaries without POS features keep the old behavior.
+                    if self.dict.is_known_non_noun(lid) {
+                        longest = longest.max(l);
+                    }
+                });
+            for &(l, e) in hits.iter() {
                 let bonus = if l < longest {
                     0.0
                 } else {
                     1500.0 + 300.0 * (1.0 + e.count as f32).ln()
                 };
-                out.push(Extra {
-                    start: pos,
-                    end: pos + l,
-                    lid: current_pos(e.lid),
-                    rid: current_pos(e.rid),
-                    cost: (base as f32 - bonus).max(0.0) as i32,
-                    surface: e.surface.clone(),
-                    origin: Origin::Learned,
-                });
+                let learned_cost = |dict_cost: i32| {
+                    // Keep rare words competitive while preserving relative
+                    // dictionary frequency between learned homophones.
+                    let base = if dict_cost <= 4000 {
+                        dict_cost
+                    } else {
+                        4000 + (dict_cost - 4000) / 8
+                    };
+                    (base as f32 - bonus).max(0.0) as i32
+                };
+                pos_costs.clear();
+                for d in self
+                    .dict
+                    .lookup_entries(&text[pos..pos + l])
+                    .filter(|d| d.surface == e.surface)
+                {
+                    let c = i32::from(d.cost);
+                    if let Some(existing) = pos_costs
+                        .iter_mut()
+                        .find(|(lid, rid, _)| *lid == d.lid && *rid == d.rid)
+                    {
+                        existing.2 = existing.2.min(c);
+                    } else {
+                        pos_costs.push((d.lid, d.rid, c));
+                    }
+                }
+                if pos_costs.is_empty() {
+                    out.push(Extra {
+                        start: pos,
+                        end: pos + l,
+                        lid: current_pos(e.lid),
+                        rid: current_pos(e.rid),
+                        cost: learned_cost(4000),
+                        surface: e.surface.clone(),
+                        origin: Origin::Learned,
+                    });
+                } else {
+                    let stored = (current_pos(e.lid), current_pos(e.rid));
+                    let min_cost = pos_costs.iter().map(|&(_, _, c)| c).min().unwrap_or(4000);
+                    if !pos_costs
+                        .iter()
+                        .any(|&(lid, rid, _)| (lid, rid) == stored)
+                    {
+                        pos_costs.push((stored.0, stored.1, min_cost));
+                    }
+                    for &(lid, rid, dict_cost) in &pos_costs {
+                        out.push(Extra {
+                            start: pos,
+                            end: pos + l,
+                            lid,
+                            rid,
+                            cost: learned_cost(dict_cost),
+                            surface: e.surface.clone(),
+                            origin: Origin::Learned,
+                        });
+                    }
+                }
             }
         }
-        out
     }
 }

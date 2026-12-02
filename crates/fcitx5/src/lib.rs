@@ -110,7 +110,8 @@ struct Notify {
 /// the frontend.
 #[derive(Default)]
 struct LiveShared {
-    result: Mutex<Option<(String, String)>>,
+    /// Reading, left context, and refined surface of the latest result.
+    result: Mutex<Option<(String, String, String)>>,
     cloud: Mutex<Option<simeji::Response>>,
     notify: Mutex<Option<Notify>>,
 }
@@ -134,6 +135,7 @@ pub struct SweetContext {
     modifier_tap: ModifierTap,
     open: bool,
     stamp: [Option<SystemTime>; 3],
+    stamp_checked_at: Option<std::time::Instant>,
     live: Arc<LiveShared>,
     snap: Snapshot,
     /// The Alpha feedback consent in effect for the current composition,
@@ -162,6 +164,7 @@ impl SweetContext {
             modifier_tap: ModifierTap::default(),
             open: true,
             stamp: [None; 3],
+            stamp_checked_at: None,
             live: Arc::default(),
             snap: Snapshot::default(),
             feedback: None,
@@ -170,6 +173,7 @@ impl SweetContext {
 
     fn reload_settings(&mut self) {
         self.stamp = settings_stamp();
+        self.stamp_checked_at = Some(std::time::Instant::now());
         let o = paths::load_options();
         if let Some(c) = converter() {
             c.apply_options(&o);
@@ -180,6 +184,13 @@ impl SweetContext {
     }
 
     fn reload_settings_if_changed(&mut self) {
+        let now = std::time::Instant::now();
+        if self.stamp_checked_at.is_some_and(|t| {
+            now.saturating_duration_since(t) < std::time::Duration::from_millis(500)
+        }) {
+            return;
+        }
+        self.stamp_checked_at = Some(now);
         if settings_stamp() != self.stamp {
             self.reload_settings();
         }
@@ -263,7 +274,7 @@ impl SweetContext {
             Some(Input::Toggle(t)) => {
                 let new = t.unwrap_or(!self.open);
                 if !new && self.session.is_active() {
-                    self.session.commit_all();
+                    self.session.commit_all(converter());
                 }
                 let changed = new != self.open;
                 self.open = new;
@@ -309,16 +320,22 @@ impl SweetContext {
         };
         let shared = Arc::downgrade(&self.live);
         let debounce = std::time::Duration::from_millis(self.session.options.live_debounce_ms.into());
+        // Keep the left context with the result, so a late result from an
+        // earlier composition with the same reading is not applied after the
+        // cursor moved.
+        let requested_context = left_context.clone();
         LIVE.submit_with_debounce(conv, reading, left_context, debounce, move |reading, surface| {
             let Some(shared) = shared.upgrade() else {
                 return;
             };
-            *shared.result.lock().unwrap_or_else(|e| e.into_inner()) = Some((reading, surface));
+            *shared.result.lock().unwrap_or_else(|e| e.into_inner()) =
+                Some((reading, requested_context, surface));
             shared.notify_ready();
         });
     }
 
     fn apply_live(&mut self, allow_cloud: bool) -> bool {
+        let mut changed = false;
         let cloud = self.live.cloud.lock().unwrap_or_else(|e| e.into_inner()).take();
         if !allow_cloud {
             self.session.cancel_simeji();
@@ -326,8 +343,7 @@ impl SweetContext {
         if let (Some(response), Some(conv)) = (cloud, converter())
             && self.session.apply_simeji(conv, response)
         {
-            self.snapshot();
-            return true;
+            changed = true;
         }
         let r = self
             .live
@@ -335,14 +351,17 @@ impl SweetContext {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .take();
-        let Some((reading, surface)) = r else {
-            return false;
-        };
-        if !self.session.apply_live(&reading, &surface) {
-            return false;
+        if let Some((reading, left_context, surface)) = r
+            && self
+                .session
+                .apply_live_for(&reading, &left_context, &surface)
+        {
+            changed = true;
         }
-        self.snapshot();
-        true
+        if changed {
+            self.snapshot();
+        }
+        changed
     }
 
     /// Whether the focused field may contribute Alpha feedback, as the
@@ -397,7 +416,13 @@ impl SweetContext {
 
     /// Captures the session state for the getters (takes the commit text).
     fn snapshot(&mut self) {
-        let cs = |s: &str| CString::new(s.replace('\0', "")).unwrap_or_default();
+        let cs = |s: &str| {
+            if !s.as_bytes().contains(&0) {
+                CString::new(s).unwrap_or_default()
+            } else {
+                CString::new(s.replace('\0', "")).unwrap_or_default()
+            }
+        };
         let commit = self.session.take_commit();
         if !commit.is_empty() {
             self.report_feedback(&commit);
@@ -407,18 +432,15 @@ impl SweetContext {
         let p = self.session.preedit();
         s.preedit = cs(&p.text);
         s.caret = p.caret as u32;
-        s.spans = p
-            .spans
-            .iter()
-            .map(|&(a, b, attr)| {
-                let attr = match attr {
-                    SpanAttr::Input => 0,
-                    SpanAttr::Converted => 1,
-                    SpanAttr::Focused => 2,
-                };
-                (a as u32, b as u32, attr)
-            })
-            .collect();
+        s.spans.clear();
+        s.spans.extend(p.spans.iter().map(|&(a, b, attr)| {
+            let attr = match attr {
+                SpanAttr::Input => 0,
+                SpanAttr::Converted => 1,
+                SpanAttr::Focused => 2,
+            };
+            (a as u32, b as u32, attr)
+        }));
         s.candidates.clear();
         s.cursor = -1;
         s.page_start = 0;
@@ -427,7 +449,8 @@ impl SweetContext {
         if let Some(list) = self.session.candidates() {
             let start = list.page_start();
             let end = (start + list.page_size).min(list.items.len());
-            s.candidates = list.items[start..end].iter().map(|t| cs(t)).collect();
+            s.candidates
+                .extend(list.items[start..end].iter().map(|t| cs(t)));
             s.page_start = start as u32;
             s.total = list.items.len() as u32;
             match list.kind {
@@ -451,6 +474,17 @@ impl LiveShared {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mode_indicator_can_be_hidden() {
+        unsafe {
+            let p = Box::into_raw(Box::new(SweetContext::bare()));
+            assert!(sweet_mode_indicator(p));
+            (*p).session.options.mode_indicator = false;
+            assert!(!sweet_mode_indicator(p));
+            sweet_context_free(p);
+        }
+    }
 
     #[test]
     fn keysyms_go_through_the_keymap() {

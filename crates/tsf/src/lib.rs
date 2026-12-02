@@ -14,7 +14,9 @@ mod edit;
 mod keys;
 mod langbar;
 mod mode_indicator;
+mod pixels;
 mod service;
+mod taskbar_menu;
 
 use std::ffi::c_void;
 use std::path::PathBuf;
@@ -87,6 +89,23 @@ pub(crate) fn converter() -> Option<&'static Converter> {
 /// Opens the settings app (`sweet-settings.exe` in the install root, or
 /// next to the DLL during development).
 pub(crate) fn launch_settings() {
+    launch_settings_page(None);
+}
+
+/// Opens the settings app on `page` (`about`, `dictionary`, ...). The page is
+/// left in a small file because the app is started through Explorer so an
+/// elevated host does not hand its administrator token to the settings app.
+pub(crate) fn launch_settings_page(page: Option<&str>) {
+    if let Some(page) = page
+        && let Some(path) = sweet_engine::paths::settings_page_file()
+    {
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Err(e) = std::fs::write(&path, page) {
+            debug_log!("settings page: {e}");
+        }
+    }
     let Some(dir) = dll_path().parent().map(|d| d.to_path_buf()) else {
         return;
     };
@@ -108,8 +127,17 @@ pub(crate) fn launch_settings() {
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
                 .spawn();
-            if let Err(e) = r {
-                debug_log!("launch settings: {e}");
+            match r {
+                // The running shell may start the settings app in another
+                // process whose id is not known here, so the grant cannot name
+                // it. Grant only once the launch has started; it ends with the
+                // next user input.
+                Ok(_) => unsafe {
+                    let _ = windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(
+                        windows::Win32::UI::WindowsAndMessaging::ASFW_ANY,
+                    );
+                },
+                Err(e) => debug_log!("launch settings: {e}"),
             }
         }
         None => debug_log!("sweet-settings.exe not found"),
