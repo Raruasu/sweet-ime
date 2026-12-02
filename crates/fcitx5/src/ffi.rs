@@ -142,7 +142,7 @@ pub unsafe extern "C" fn sweet_is_open(p: *mut SweetContext) -> bool {
     unsafe { ctx(p) }.open
 }
 
-/// Whether fcitx5 should show the input mode label ("あ"/"A").
+/// Whether fcitx5 should show the input mode popup ("あ"/"A") on a mode switch.
 ///
 /// # Safety
 /// `p` is a live context.

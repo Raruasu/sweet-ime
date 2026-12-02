@@ -891,7 +891,7 @@ impl App {
                     if cfg!(windows) {
                         "IME のオン/オフを切り替えたとき、文字カーソルの近くに「あ」「A」を表示します。"
                     } else {
-                        "IME のオン/オフを切り替えたとき、fcitx5 のモード表示に「あ」「A」を表示します。"
+                        "IME のオン/オフを切り替えたとき、入力位置の近くに「あ」「A」のポップアップを表示します。"
                     },
                     |ui| {
                         changed |= toggle(ui, &mut self.opts.mode_indicator).changed();

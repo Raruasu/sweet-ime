@@ -151,7 +151,11 @@ public:
         updateUI(ic, ctx);
         if (r & SWEET_RESULT_MODE_CHANGED) {
             ic->updateUserInterface(fcitx::UserInterfaceComponent::StatusArea);
-            instance_->showInputMethodInformation(ic);
+            // The "show input mode" setting controls this popup badge, like
+            // the caret badge on Windows. The panel label stays as it is.
+            if (sweet_mode_indicator(ctx)) {
+                instance_->showInputMethodInformation(ic);
+            }
         }
     }
 
@@ -191,14 +195,7 @@ public:
 
     std::string subModeLabelImpl(const fcitx::InputMethodEntry &, fcitx::InputContext &ic) override {
         auto *ctx = state(&ic)->ctx();
-        if (!ctx) return "";
-        if (!sweet_mode_indicator(ctx)) {
-            // fcitx5 falls back to the input method label when this is empty.
-            // A zero-width space hides only the dynamic mode label and keeps
-            // the label in the input method picker unchanged.
-            return "\xE2\x80\x8B";
-        }
-        return sweet_is_open(ctx) ? "あ" : "A";
+        return ctx && sweet_is_open(ctx) ? "あ" : "A";
     }
 
     const fcitx::Configuration *getConfig() const override { return &config_; }
