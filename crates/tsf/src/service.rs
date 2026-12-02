@@ -726,7 +726,7 @@ impl TextService_Impl {
                     if st.ctx.as_ref().is_some_and(|current| current != &destination) || st.session.preedit() != preedit {
                         return Ok(());
                     }
-                    st.session.commit_all();
+                    st.session.commit_all(crate::converter());
                     drop(st);
                     update_document(&this, ec, &destination)
                 });

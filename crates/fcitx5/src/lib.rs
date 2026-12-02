@@ -110,7 +110,8 @@ struct Notify {
 /// the frontend.
 #[derive(Default)]
 struct LiveShared {
-    result: Mutex<Option<(String, String)>>,
+    /// Reading, left context, and refined surface of the latest result.
+    result: Mutex<Option<(String, String, String)>>,
     cloud: Mutex<Option<simeji::Response>>,
     notify: Mutex<Option<Notify>>,
 }
@@ -273,7 +274,7 @@ impl SweetContext {
             Some(Input::Toggle(t)) => {
                 let new = t.unwrap_or(!self.open);
                 if !new && self.session.is_active() {
-                    self.session.commit_all();
+                    self.session.commit_all(converter());
                 }
                 let changed = new != self.open;
                 self.open = new;
@@ -319,11 +320,16 @@ impl SweetContext {
         };
         let shared = Arc::downgrade(&self.live);
         let debounce = std::time::Duration::from_millis(self.session.options.live_debounce_ms.into());
+        // Keep the left context with the result, so a late result from an
+        // earlier composition with the same reading is not applied after the
+        // cursor moved.
+        let requested_context = left_context.clone();
         LIVE.submit_with_debounce(conv, reading, left_context, debounce, move |reading, surface| {
             let Some(shared) = shared.upgrade() else {
                 return;
             };
-            *shared.result.lock().unwrap_or_else(|e| e.into_inner()) = Some((reading, surface));
+            *shared.result.lock().unwrap_or_else(|e| e.into_inner()) =
+                Some((reading, requested_context, surface));
             shared.notify_ready();
         });
     }
@@ -345,8 +351,10 @@ impl SweetContext {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .take();
-        if let Some((reading, surface)) = r
-            && self.session.apply_live(&reading, &surface)
+        if let Some((reading, left_context, surface)) = r
+            && self
+                .session
+                .apply_live_for(&reading, &left_context, &surface)
         {
             changed = true;
         }

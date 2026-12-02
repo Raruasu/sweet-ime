@@ -180,7 +180,23 @@ if [ -f "$SCRIPT_DIR/files/lib/fcitx5/sweetui.so" ]; then
     /usr/bin/install -Dm755 "$SCRIPT_DIR/files/lib/fcitx5/sweetui.so" "${ADDON_DIR}/sweetui.so"
 fi
 /bin/mkdir -p "${PREFIX}/share"
-/bin/cp -a "$SCRIPT_DIR/files/share/." "${PREFIX}/share/"
+# Install each file as a new root-owned inode. `cp -a` would keep the owner
+# recorded in the archive, and it would truncate system.dict in place while
+# running fcitx5 instances still have it mapped. Existing directories are
+# left as they are.
+share_src="$SCRIPT_DIR/files/share"
+/usr/bin/find "$share_src" -mindepth 1 \( -type d -o -type f \) -printf '%P\0' |
+    while IFS= read -r -d '' rel; do
+        src="$share_src/$rel"
+        dst="${PREFIX}/share/$rel"
+        if [ -d "$src" ]; then
+            [ -d "$dst" ] || /usr/bin/install -d -m755 "$dst"
+        elif [ -x "$src" ]; then
+            /usr/bin/install -m755 "$src" "$dst"
+        else
+            /usr/bin/install -m644 "$src" "$dst"
+        fi
+    done
 # The settings app reads this to update with the same locations. Create a new
 # file and rename it, so a symlink in a user-writable custom prefix is
 # replaced instead of followed as root.
@@ -199,5 +215,8 @@ echo "Restart fcitx5 (fcitx5 -r) and add Sweet IME in fcitx5-configtool."
 EOF
 chmod +x "$PKG_ROOT/install.sh"
 
-tar -C "$STAGE_DIR" -czf "$OUT" "$(basename "$PKG_ROOT")"
+# Record root ownership so a root-side extraction never hands the installed
+# files to the build machine's user ID.
+tar -C "$STAGE_DIR" --owner=0 --group=0 --numeric-owner \
+    -czf "$OUT" "$(basename "$PKG_ROOT")"
 ls -lh "$OUT"

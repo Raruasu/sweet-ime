@@ -36,7 +36,10 @@ fn sub_range(range: &ITfRange, ec: u32, start: i32, end: i32) -> Result<ITfRange
     }
 }
 
-/// Up to 40 characters of document text immediately before `range`.
+/// Up to 40 characters of document text immediately before `range`, or `None`
+/// if the document cannot be read. An empty string means there is no text
+/// before `range` (start of the document or a fresh field), so the caller
+/// clears the context left over from the previous composition.
 fn read_left_context(ec: u32, range: &ITfRange) -> Option<String> {
     unsafe {
         let r = range.Clone().ok()?;
@@ -52,9 +55,6 @@ fn read_left_context(ec: u32, range: &ITfRange) -> Option<String> {
         let mut buf = [0u16; 64];
         let mut n = 0u32;
         r.GetText(ec, 0, &mut buf, &mut n).ok()?;
-        if n == 0 {
-            return None;
-        }
         Some(String::from_utf16_lossy(&buf[..n as usize]))
     }
 }

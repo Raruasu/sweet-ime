@@ -801,7 +801,7 @@ trap '/bin/rm -rf "$dir"' EXIT
 /bin/cp -- "$archive" "$dir/update.tar.gz" || exit 1
 got=$(/usr/bin/sha256sum "$dir/update.tar.gz" | /usr/bin/cut -d' ' -f1)
 [ "$got" = "$want" ] || {{ echo "update archive hash mismatch" >&2; exit 1; }}
-/usr/bin/tar -xzf "$dir/update.tar.gz" -C "$dir" || exit 1
+/usr/bin/tar --no-same-owner -xzf "$dir/update.tar.gz" -C "$dir" || exit 1
 script="$dir/sweet-ime-linux-{arch}/install.sh"
 [ -f "$script" ] || {{ echo "update archive has no install.sh" >&2; exit 1; }}
 /bin/bash "$script" "$@"

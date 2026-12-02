@@ -946,6 +946,23 @@ fn transliterate_keys() {
 }
 
 #[test]
+fn expanding_the_list_keeps_a_transliteration_selected() {
+    let Some(c) = converter() else { return };
+    let mut s = plain();
+    type_str(&mut s, &c, "egao");
+    assert!(s.handle(&c, Key::Space));
+    assert!(s.handle(&c, Key::ToKatakana));
+    assert_eq!(s.preedit().text, "エガオ");
+    // Space inserts 😊 and other specials after the first candidate, then
+    // moves on by one; Up returns to the katakana.
+    assert!(s.handle(&c, Key::Space));
+    assert!(s.handle(&c, Key::Up));
+    assert_eq!(s.preedit().text, "エガオ");
+    assert!(s.handle(&c, Key::Enter));
+    assert_eq!(s.take_commit(), "エガオ");
+}
+
+#[test]
 fn learns_selected_candidate() {
     let Some(c) = converter() else { return };
     let mut s = plain();
@@ -1141,6 +1158,18 @@ fn bare_domains_keep_their_typed_spelling() {
     assert!(!s.handle_symbol(&c, '/'));
     s.handle(&c, Key::Enter);
     assert_eq!(s.take_commit(), "ありがとう。");
+    // A sentence typed on past a period passes through "desu.me" and the like,
+    // which spell a domain only in romaji. It stays Japanese.
+    for (typed, kana) in [
+        ("desu.mezurashii", "です。めずらしい"),
+        ("sou.aisatsu", "そう。あいさつ"),
+        ("ii.netto", "いい。ねっと"),
+    ] {
+        type_str(&mut s, &c, typed);
+        assert_eq!(s.preedit().text, kana);
+        s.handle(&c, Key::Enter);
+        assert_eq!(s.take_commit(), kana);
+    }
 }
 
 #[test]
@@ -1946,6 +1975,34 @@ fn special_readings_offer_dates_emoji_and_arithmetic() {
     assert!(!list("kyou", off).iter().any(|c| c.contains('/')));
     assert!(!list("egao", off).contains(&"😊".to_string()));
     assert_ne!(commit("1+2*3=", off), "7");
+}
+
+#[test]
+fn commit_all_resolves_pending_romaji_like_enter() {
+    let Some(c) = converter() else { return };
+    let plain_options = Options {
+        live_conversion: false,
+        suggestions: false,
+        ..Options::default()
+    };
+    for options in [plain_options, Options::default()] {
+        let mut s = Session::new();
+        s.options = options;
+        type_str(&mut s, &c, "nihon");
+        assert!(s.handle(&c, Key::Enter));
+        let enter = s.take_commit();
+        assert!(!enter.ends_with('n'), "{enter}");
+
+        type_str(&mut s, &c, "nihon");
+        s.commit_all(Some(&c));
+        assert_eq!(s.take_commit(), enter);
+        assert!(!s.is_active());
+    }
+    // Without a converter, the reading still resolves.
+    let mut s = plain();
+    type_str(&mut s, &c, "nihon");
+    s.commit_all(None);
+    assert_eq!(s.take_commit(), "にほん");
 }
 
 #[test]

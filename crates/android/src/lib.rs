@@ -358,7 +358,7 @@ impl Context {
         let listed = self.session.candidate_list_kind() == Some(ListKind::Conversion);
         if listed && matches!(key, Key::Char(c) if c.is_ascii_digit()) {
             // The commit text stays queued for the snapshot.
-            self.session.commit_all();
+            self.session.commit_all(Some(conv));
             self.session.handle(conv, key);
             return Some(self.snapshot());
         }
@@ -425,7 +425,8 @@ impl Context {
     }
 
     pub fn commit_all(&mut self) -> String {
-        self.session.commit_all();
+        let conv = converter();
+        self.session.commit_all(conv.as_deref());
         self.snapshot()
     }
 

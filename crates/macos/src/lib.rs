@@ -231,7 +231,7 @@ impl Context {
         self.live = None;
         self.cloud = None;
         if commit {
-            self.session.commit_all();
+            self.session.commit_all(Some(self.converter));
         } else {
             self.session.reset();
             self.session.take_commit();

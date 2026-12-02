@@ -495,11 +495,38 @@ impl Session {
         self.report = None;
     }
 
-    /// Commit whatever is shown (used when focus is lost).
-    pub fn commit_all(&mut self) {
-        let text = self.preedit().text;
+    /// Commits the composition as Enter would, or the conversion as shown
+    /// (used when focus is lost or the IME is turned off). Pending romaji
+    /// resolves to kana instead of staying as typed ("にほn" -> "にほん").
+    /// Without a converter, the reading is committed without converting the
+    /// resolved kana again.
+    pub fn commit_all(&mut self, conv: Option<&Converter>) {
+        let text = if self.conv.is_some() {
+            self.preedit().text
+        } else {
+            self.enter_text(conv)
+        };
         self.commit.push_str(&text);
         self.reset();
+    }
+
+    /// What Enter commits while composing: exactly what is shown, unless
+    /// pending romaji resolves to more kana, which is converted again.
+    fn enter_text(&self, conv: Option<&Converter>) -> String {
+        let kana = self.comp.live_kana();
+        match &self.comp.live {
+            Some(live)
+                if self.comp.live_english
+                    || self.comp.live_pending
+                    || self.comp.live_composer().pending().is_empty() =>
+            {
+                live.surface.clone()
+            }
+            Some(_) => conv
+                .and_then(|conv| conv.convert(&kana, &[], 1).first().map(|r| r.surface()))
+                .unwrap_or(kana),
+            None => kana,
+        }
     }
 
     pub fn preedit(&self) -> Preedit {
@@ -1031,6 +1058,12 @@ impl Session {
                     && (matches!(c, ':' | '.' | 'a'..='z')
                         || (c.is_ascii_digit() && self.comp.raw.contains(':')))
                     && url::recognizes(&self.comp.raw)
+                    // A bare domain spelled only in romaji ("desu.me" for
+                    // です。め) is more likely Japanese text, so it also needs
+                    // letters that did not become kana. A scheme, port, or
+                    // email address is evidence enough.
+                    && (self.comp.raw.contains([':', '@'])
+                        || self.comp.composer.kana().bytes().any(|b| b.is_ascii_alphabetic()))
                 {
                     self.comp.before = std::mem::take(&mut self.comp.raw);
                     self.comp.composer.clear();
@@ -1053,7 +1086,7 @@ impl Session {
                 self.handle_composing(conv, key)
             }
             Key::Space if self.comp.literal => {
-                self.commit_all();
+                self.commit_all(Some(conv));
                 self.commit.push(' ');
                 true
             }
@@ -1063,20 +1096,7 @@ impl Session {
                 true
             }
             Key::Enter => {
-                let kana = self.comp.live_kana();
-                let text = match &self.comp.live {
-                    // Commit exactly what is shown.
-                    Some(live)
-                        if self.comp.live_english
-                            || self.comp.live_pending
-                            || self.comp.live_composer().pending().is_empty() =>
-                    {
-                        live.surface.clone()
-                    }
-                    // Pending romaji resolves to more kana: convert again.
-                    Some(_) => conv.convert(&kana, &[], 1).first().map(|r| r.surface()).unwrap_or(kana),
-                    None => kana,
-                };
+                let text = self.enter_text(Some(conv));
                 self.commit.push_str(&text);
                 self.reset();
                 true

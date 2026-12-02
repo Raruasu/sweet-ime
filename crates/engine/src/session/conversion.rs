@@ -245,6 +245,11 @@ impl Session {
         let mut at = 1.min(s.cands.len());
         for c in special {
             if !s.cands.contains(&c) {
+                // Keep the selection on the same candidate: F6-F10 can select
+                // an appended transliteration before the list is expanded.
+                if at > 0 && s.selected >= at {
+                    s.selected += 1;
+                }
                 s.cands.insert(at, c);
                 at += 1;
             }
