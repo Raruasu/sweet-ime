@@ -35,8 +35,8 @@
 | Platform | Download | Highlights |
 |---|---|---|
 | **Windows** | `SweetIME-Setup.exe` | 64-bit & 32-bit TSF text service, Direct2D candidate window (follows Windows light/dark & accent color, transparent user themes, optional rainbow border), live "あ"/"A" badge, taskbar menu (input mode, private mode, settings), one hot-swap to a new core per running app (restart the app to apply further updates) |
-| **Linux (fcitx5)** | `SweetIME-Linux-{x86_64,aarch64}.tar.gz` / Nix Flake | fcitx5 addon for Wayland (`input-method-v2` native caret popup: niri, Sway, Hyprland, …) & X11, transparent classicui themes with blur, customizable font size / padding / vertical-horizontal layout |
-| **macOS** | `SweetIME-macOS.zip` | Universal (Apple Silicon & Intel) InputMethodKit IME for macOS 15+, compact candidate window, shared Settings app, in-app updates |
+| **Linux (fcitx5)** | `SweetIME-Linux-{x86_64,aarch64}.tar.gz` / Nix Flake | fcitx5 addon for Wayland (`input-method-v2` native caret popup: niri, Sway, Hyprland, …) & X11, transparent classicui themes with blur, customizable font size / padding / vertical-horizontal layout, tray menu (input mode, private mode, settings) |
+| **macOS** | `SweetIME-macOS.zip` | Universal (Apple Silicon & Intel) InputMethodKit IME for macOS 15+, compact candidate window, input menu (input mode, private mode, settings), shared Settings app, in-app updates |
 | **Android** | `SweetIME-Android.apk` | QWERTY & 12-key kana/alphanumeric flick keyboards, Material 3 / Expressive wallpaper colors, custom TTF/OTF fonts, on-device AI conversion (Android 10+) |
 
 ## System Requirements
@@ -151,9 +151,9 @@ Install `SweetIME-Android.apk`, open **Sweet IME** to enable the keyboard, and s
 
 ### AI Conversion Model (Optional)
 Because the zenz model is licensed under CC BY-SA 4.0, it is downloaded separately on demand:
-- **Windows / Linux / macOS**: Open **設定 → AI 変換** and click download (`zenz-v3.1-xsmall`, `small`, or `sweet-zenz-v1.2-small`). Each process loads the model once: on Windows, restart the apps you type in; on Linux, restart fcitx5 (`fcitx5 -r`); on macOS, log out and back in.
-- **Android**: Open **AI 変換** in the app (~100 MB for `xsmall`, ~380 MB for `small` and `sweet-zenz-v1.2-small`).
-- **sweet-zenz v1.2 small (alpha)**: [`zenz-v3.1-small` fine-tuned](https://huggingface.co/haruuuuu-1256/sweet-zenz-v1.2-small-gguf) for homophones and for VRChat, technical, and internet terms. It is downloaded as `ggml-model-Q8_0.gguf` and converted on the device. Its results may change in later releases.
+- **Windows / Linux / macOS**: Open **設定 → AI 変換** and click download (`zenz-v3.1-xsmall` or `sweet-zenz-v1.2-small`). An installed `zenz-v3.1-small` stays listed until you delete it. Each process loads the model once: on Windows, restart the apps you type in; on Linux, restart fcitx5 (`fcitx5 -r`); on macOS, log out and back in.
+- **Android**: Open **AI 変換** in the app (~100 MB for `xsmall`, ~380 MB for `sweet-zenz-v1.2-small`).
+- **sweet-zenz v1.2 small**: [`zenz-v3.1-small` fine-tuned](https://huggingface.co/haruuuuu-1256/sweet-zenz-v1.2-small-gguf) for homophones and for VRChat, technical, and internet terms. It is downloaded as `ggml-model-Q8_0.gguf` and converted on the device. It replaces `zenz-v3.1-small` in the download list.
 
 ### Verifying downloads
 Releases publish `SHA256SUMS`, its Ed25519 signature, a Sigstore bundle, and a GitHub attestation. The settings app checks the signed checksums before an update. See [SECURITY.md](SECURITY.md) for the public key and the `gh` / `cosign` commands.

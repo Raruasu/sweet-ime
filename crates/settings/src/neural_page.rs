@@ -4,11 +4,10 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
 
 use sweet_engine::paths;
-use sweet_ui::badge;
 use sweet_ui::eframe::egui::{self, Color32, Frame, RichText};
 use sweet_ui::{
     card_frame, card_group, section_header, setting_divider, setting_row, setting_row_custom,
-    toggle,
+    title_with_chips, toggle,
 };
 
 use super::App;
@@ -16,8 +15,10 @@ use super::App;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ModelKind {
     Xsmall,
+    /// zenz v3.1 small, replaced by sweet-zenz v1.2 small. Listed only while
+    /// installed.
     Small,
-    /// sweet-zenz v1.2 small: zenz v3.1 small fine-tuned for Sweet IME (alpha).
+    /// sweet-zenz v1.2 small: zenz v3.1 small fine-tuned for Sweet IME.
     SweetSmall,
     /// sweet-zenz v1 small, the earlier fine-tune. Listed only while installed.
     SweetSmallV1,
@@ -26,8 +27,8 @@ pub(super) enum ModelKind {
 impl ModelKind {
     const ALL: [Self; 4] = [
         Self::Xsmall,
-        Self::Small,
         Self::SweetSmall,
+        Self::Small,
         Self::SweetSmallV1,
     ];
 
@@ -69,9 +70,11 @@ impl ModelKind {
     const fn summary(self) -> &'static str {
         match self {
             Self::Xsmall => "軽量・高速（約 100 MB・平均 約 3.4 ms）— ライブ変換におすすめ",
-            Self::Small => "高精度（約 380 MB・平均 約 12.4 ms）— 長文や固有名詞に強い",
+            Self::Small => {
+                "sweet-zenz v1.2 small に置き換わったモデルです。このまま使うことも、削除することもできます。"
+            }
             Self::SweetSmall => {
-                "small を Sweet IME 向けに追加学習（約 380 MB・small と同程度の速さ）— 同音異義語、VRChat・技術用語、ネットの言葉に強い"
+                "zenz v3.1 small を Sweet IME 向けに追加学習（約 380 MB・zenz v3.1 small と同程度の速さ）— 同音異義語、VRChat・技術用語、ネットの言葉に強い"
             }
             Self::SweetSmallV1 => {
                 "以前のバージョンです。より精度の高い sweet-zenz v1.2 small をおすすめします。"
@@ -83,13 +86,9 @@ impl ModelKind {
         matches!(self, Self::Xsmall)
     }
 
-    const fn alpha(self) -> bool {
-        matches!(self, Self::SweetSmall | Self::SweetSmallV1)
-    }
-
     /// An older model that can be kept or removed but is no longer offered.
     const fn legacy(self) -> bool {
-        matches!(self, Self::SweetSmallV1)
+        matches!(self, Self::Small | Self::SweetSmallV1)
     }
 
     /// The model's name in `zenz-active.txt`.
@@ -1116,38 +1115,26 @@ impl App {
                     ("neural_model", kind.repo()),
                     |ui| {
                         ui.spacing_mut().item_spacing.y = 4.0;
-                        ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing.x = sweet_ui::metrics::S;
-                            ui.label(RichText::new(kind.name()).size(15.5).strong());
-                            match slot {
-                                ModelSlot::Active(_) => {
-                                    badge(
-                                        ui,
+                        title_with_chips(
+                            ui,
+                            RichText::new(kind.name()).size(15.5).strong(),
+                            |row| {
+                                match slot {
+                                    ModelSlot::Active(_) => row.badge(
                                         "使用中",
                                         sweet_ui::accent_button_fill(accent),
                                         Color32::WHITE,
-                                    );
+                                    ),
+                                    ModelSlot::Downloaded(_) => {
+                                        row.badge("ダウンロード済み", subtle_fill, subtle_ink)
+                                    }
+                                    ModelSlot::NotInstalled => row.note("未導入"),
                                 }
-                                ModelSlot::Downloaded(_) => {
-                                    badge(ui, "ダウンロード済み", subtle_fill, subtle_ink);
+                                if kind.recommended() {
+                                    row.badge("おすすめ", subtle_fill, subtle_ink);
                                 }
-                                ModelSlot::NotInstalled => {
-                                    ui.label(RichText::new("未導入").small().weak());
-                                }
-                            }
-                            if kind.recommended() {
-                                badge(ui, "おすすめ", subtle_fill, subtle_ink);
-                            }
-                            if kind.alpha() {
-                                let warn = ui.visuals().warn_fg_color;
-                                badge(
-                                    ui,
-                                    "アルファ版",
-                                    sweet_ui::accent_button_fill(warn),
-                                    Color32::WHITE,
-                                );
-                            }
-                        });
+                            },
+                        );
                         ui.label(RichText::new(kind.summary()).small().weak());
                         if let ModelSlot::Active(sz) | ModelSlot::Downloaded(sz) = slot {
                             ui.label(
@@ -1203,20 +1190,19 @@ impl App {
                     "neural_custom_model",
                     |ui| {
                         ui.spacing_mut().item_spacing.y = 4.0;
-                        ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing.x = sweet_ui::metrics::S;
-                            ui.label(
-                                RichText::new("カスタムモデル (zenz.swz)")
-                                    .size(15.5)
-                                    .strong(),
-                            );
-                            badge(
-                                ui,
-                                "使用中",
-                                sweet_ui::accent_button_fill(accent),
-                                Color32::WHITE,
-                            );
-                        });
+                        title_with_chips(
+                            ui,
+                            RichText::new("カスタムモデル (zenz.swz)")
+                                .size(15.5)
+                                .strong(),
+                            |row| {
+                                row.badge(
+                                    "使用中",
+                                    sweet_ui::accent_button_fill(accent),
+                                    Color32::WHITE,
+                                )
+                            },
+                        );
                         ui.label(
                             RichText::new(format!("ディスク使用量: {}", human_size(sz)))
                                 .small()
@@ -1395,7 +1381,7 @@ impl App {
         ui.add_space(4.0);
         ui.label(
             RichText::new(
-                "zenz モデル（作者: Miwa Keita、ライセンス: CC BY-SA 4.0）と、zenz v3.1 small を追加学習した sweet-zenz モデル（ライセンス: CC BY-SA 4.0）は Sweet IME には同梱されず、Hugging Face からダウンロードして変換します。sweet-zenz はアルファ版で、今後の更新で変換結果が変わることがあります。複数モデルを導入しておくと再ダウンロードなしで切り替えられます。",
+                "zenz モデル（作者: Miwa Keita、ライセンス: CC BY-SA 4.0）と、zenz v3.1 small を追加学習した sweet-zenz モデル（ライセンス: CC BY-SA 4.0）は Sweet IME には同梱されず、Hugging Face からダウンロードして変換します。複数モデルを導入しておくと再ダウンロードなしで切り替えられます。",
             )
             .small()
             .weak(),
@@ -1403,7 +1389,7 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             ui.hyperlink_to("xsmall モデルページ", ModelKind::Xsmall.url());
             ui.label(RichText::new("·").weak());
-            ui.hyperlink_to("small モデルページ", ModelKind::Small.url());
+            ui.hyperlink_to("zenz v3.1 small モデルページ", ModelKind::Small.url());
             ui.label(RichText::new("·").weak());
             ui.hyperlink_to("sweet-zenz モデルページ", ModelKind::SweetSmall.url());
         });

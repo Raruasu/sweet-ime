@@ -818,6 +818,8 @@ public final class SettingsActivity extends Activity {
     private String modelName() {
         try {
             String n = new String(Files.readAllBytes(zenzNameFile().toPath()), StandardCharsets.UTF_8).trim();
+            // Models downloaded before sweet-zenz left alpha recorded the label.
+            n = n.replace(" (アルファ版)", "");
             return n.isEmpty() ? "モデルあり" : n.substring(n.indexOf('/') + 1);
         } catch (IOException e) {
             return "モデルあり";
@@ -1412,11 +1414,9 @@ public final class SettingsActivity extends Activity {
     private static final String[][] MODELS = {
         {"Miwa-Keita/zenz-v3.1-xsmall", "xsmall(約 100 MB・速い)", "", "Miwa-Keita/zenz-v3.1-xsmall",
                 "a728931c8b4867a53ca33d1ff3fe7360b0f15cd5"},
-        {"Miwa-Keita/zenz-v3.1-small", "small(約 380 MB・高精度・遅い)", "", "Miwa-Keita/zenz-v3.1-small",
-                "344612e331bf3ba752a9bfef6633c93c6b933ebb"},
         {"haruuuuu-1256/sweet-zenz-v1.2-small-gguf",
-                "sweet-zenz v1.2 small【アルファ版】(約 380 MB・small を追加学習・同音異義語や VRChat・技術用語に強い)",
-                "ggml-model-Q8_0.gguf", "haruuuuu-1256/sweet-zenz-v1.2-small (アルファ版)",
+                "sweet-zenz v1.2 small(約 380 MB・高精度・zenz v3.1 small を追加学習・同音異義語や VRChat・技術用語に強い)",
+                "ggml-model-Q8_0.gguf", "haruuuuu-1256/sweet-zenz-v1.2-small",
                 "a95969b5333420bde1fc2d4a2a4afe4494575ad1"},
     };
 
@@ -1430,14 +1430,6 @@ public final class SettingsActivity extends Activity {
                 return "dde8cf4cc72f4d6eb7461a1c7dde6847916f0ad405395238aaf67501e2803ca7";
             case "Miwa-Keita/zenz-v3.1-xsmall:model.safetensors":
                 return "83d614498cd4cffead7c030539e37e802559db25843e8caf7a551e8549653210";
-            case "Miwa-Keita/zenz-v3.1-small:config.json":
-                return "1d8a326f5f6d20036467e37391239bf32d23e8a52c651242c6518bc5b85b17cd";
-            case "Miwa-Keita/zenz-v3.1-small:vocab.json":
-                return "67fd752abb091e649a9bb08bcb2b52b27cd6e3893ff5ee6e391e5555c0a90e0f";
-            case "Miwa-Keita/zenz-v3.1-small:merges.txt":
-                return "dde8cf4cc72f4d6eb7461a1c7dde6847916f0ad405395238aaf67501e2803ca7";
-            case "Miwa-Keita/zenz-v3.1-small:model.safetensors":
-                return "e167291de8e276ec30c5753a58fa5de39222a3829ff3ff433d347499f17b5e8f";
             case "haruuuuu-1256/sweet-zenz-v1.2-small-gguf:ggml-model-Q8_0.gguf":
                 return "1d2c4ce15ef2d097e7ede009457164d2173b74b4646c5141c1c48e720fe1776f";
             default:
@@ -1505,7 +1497,7 @@ public final class SettingsActivity extends Activity {
         });
         model.addView(aiRemove);
         model.addView(text("zenz モデル(作者: Miwa Keita、ライセンス: CC BY-SA 4.0)、または zenz を追加学習した"
-                + " sweet-zenz モデル(アルファ版、ライセンス: CC BY-SA 4.0)を Hugging Face から"
+                + " sweet-zenz モデル(ライセンス: CC BY-SA 4.0)を Hugging Face から"
                 + "ダウンロードして、この端末の中で変換します。モデルはアプリに含まれていません。"
                 + "変換が正確になる代わりに、電池と処理時間を使います。", 13, theme.subText));
         updateAi(null);

@@ -324,20 +324,70 @@ static void OnLiveReady(void *user) {
     if (sweet_macos_select(_context, row)) [self publishToClient:client];
 }
 
+// The input menu matches the Windows taskbar menu. InputMethodKit asks for
+// it each time the menu opens, so the check marks show the current state.
 - (NSMenu *)menu {
     NSMenu *menu = [[NSMenu alloc] initWithTitle:@"Sweet IME"];
-    NSMenuItem *settings = [menu addItemWithTitle:@"設定…" action:@selector(openSettings:) keyEquivalent:@""];
-    settings.target = self;
+    BOOL enabled = _context && sweet_macos_enabled(_context);
+    BOOL privateMode = _context && sweet_macos_private_mode(_context);
+    [self addMenuItem:@"ローマ字" action:@selector(selectRoman:) checked:enabled to:menu];
+    [self addMenuItem:@"直接入力" action:@selector(selectDirect:) checked:!enabled to:menu];
+    [menu addItem:[NSMenuItem separatorItem]];
+    [self addMenuItem:@"プライベートモード" action:@selector(togglePrivateMode:) checked:privateMode to:menu];
+    [menu addItem:[NSMenuItem separatorItem]];
+    [self addMenuItem:@"設定…" action:@selector(openSettings:) checked:NO to:menu];
+    [self addMenuItem:@"Sweet IME について" action:@selector(openAbout:) checked:NO to:menu];
     return menu;
 }
 
-- (void)openSettings:(id)sender {
-    NSURL *url = [[NSBundle mainBundle] URLForResource:@"Sweet IME Settings" withExtension:@"app"];
-    if (url) {
-        [[NSWorkspace sharedWorkspace] openApplicationAtURL:url
-                                            configuration:[NSWorkspaceOpenConfiguration configuration]
-                                        completionHandler:nil];
+- (void)addMenuItem:(NSString *)title action:(SEL)action checked:(BOOL)checked to:(NSMenu *)menu {
+    NSMenuItem *item = [menu addItemWithTitle:title action:action keyEquivalent:@""];
+    item.target = self;
+    item.state = checked ? NSControlStateValueOn : NSControlStateValueOff;
+}
+
+- (void)setEnabledFromMenu:(BOOL)enabled {
+    if (!_context || sweet_macos_enabled(_context) == enabled) return;
+    // During secure input the composition is dropped, as commitComposition
+    // does, instead of being inserted.
+    if (!enabled && IsSecureEventInputEnabled()) [self discardComposition];
+    // Turning the IME off commits the composition, as the toggle key does.
+    sweet_macos_set_enabled(_context, enabled);
+    if (!enabled && !IsSecureEventInputEnabled()) [self publishToClient:[self client]];
+}
+
+- (void)selectRoman:(id)sender {
+    [self setEnabledFromMenu:YES];
+}
+
+- (void)selectDirect:(id)sender {
+    [self setEnabledFromMenu:NO];
+}
+
+- (void)togglePrivateMode:(id)sender {
+    if (!_context) return;
+    if (!sweet_macos_set_private_mode(_context, !sweet_macos_private_mode(_context))) {
+        NSLog(@"Sweet IME could not save the private mode setting; it applies until the input method restarts");
     }
+}
+
+- (void)openSettingsPage:(NSString *)page {
+    NSURL *url = [[NSBundle mainBundle] URLForResource:@"Sweet IME Settings" withExtension:@"app"];
+    if (!url) return;
+    // A running Settings app is only activated and keeps its arguments, so
+    // it reads the page request from a file when it gets focus.
+    if (page) sweet_macos_request_settings_page(page.UTF8String);
+    [[NSWorkspace sharedWorkspace] openApplicationAtURL:url
+                                        configuration:[NSWorkspaceOpenConfiguration configuration]
+                                    completionHandler:nil];
+}
+
+- (void)openSettings:(id)sender {
+    [self openSettingsPage:nil];
+}
+
+- (void)openAbout:(id)sender {
+    [self openSettingsPage:@"about"];
 }
 
 @end

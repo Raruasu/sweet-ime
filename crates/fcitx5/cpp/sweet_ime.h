@@ -45,6 +45,10 @@ bool sweet_is_active(SweetContext *ctx);
 bool sweet_is_open(SweetContext *ctx);
 bool sweet_mode_indicator(SweetContext *ctx);
 void sweet_set_open(SweetContext *ctx, bool open);
+/* The private mode setting, shown and changed from the status area menu. */
+bool sweet_private_mode(SweetContext *ctx);
+/* Saves the private mode setting; returns false if only this context uses it. */
+bool sweet_set_private_mode(SweetContext *ctx, bool on);
 void sweet_set_left_context(SweetContext *ctx, const char *text);
 /* Whether the focused field may contribute Alpha feedback; call before each key press. */
 void sweet_set_feedback_field(SweetContext *ctx, bool eligible);

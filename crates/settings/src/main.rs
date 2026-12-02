@@ -25,6 +25,8 @@ mod single_instance;
 mod theme_page;
 mod update;
 mod update_ui;
+#[cfg(target_os = "linux")]
+mod wayland_blur;
 mod wheel;
 #[cfg(windows)]
 mod window_backdrop;
@@ -206,6 +208,8 @@ struct App {
     activation: single_instance::Activation,
     #[cfg(windows)]
     backdrop: window_backdrop::WindowBackdrop,
+    #[cfg(target_os = "linux")]
+    wayland_blur: wayland_blur::WindowBlur,
     clear_color: [f32; 4],
     opts: Options,
     user_theme: sweet_engine::UserTheme,
@@ -299,6 +303,8 @@ impl App {
             activation: single_instance::Activation::register(cc)?,
             #[cfg(windows)]
             backdrop,
+            #[cfg(target_os = "linux")]
+            wayland_blur: wayland_blur::WindowBlur::default(),
             clear_color,
             opts,
             user_theme,
@@ -393,6 +399,12 @@ impl eframe::App for App {
         let focused = ui.input(|i| i.viewport().focused).unwrap_or(false);
         if focused && !self.focused {
             self.opts = paths::load_options();
+            // macOS activates a running Settings app without new arguments,
+            // so the input menu leaves its page request in a file.
+            #[cfg(target_os = "macos")]
+            if let Some(page) = requested_page() {
+                self.select_page(Page::from_arg(Some(&page)));
+            }
         }
         self.focused = focused;
         #[cfg(windows)]
@@ -427,14 +439,15 @@ impl eframe::App for App {
             self.backdrop
                 .sync(desired, colors.dark, colors.bg, colors.border)
         };
-        // Linux has no cross-desktop blur API here: make the window
-        // transparent and let the compositor show (and optionally blur) the
-        // desktop behind it.
         #[cfg(target_os = "linux")]
-        let active_backdrop = if appearance::window_translucent(self.opts.theme, &self.user_theme) {
-            appearance::BackdropMode::PlainTransparent
-        } else {
-            appearance::BackdropMode::Opaque
+        let active_backdrop = {
+            let translucent = appearance::window_translucent(self.opts.theme, &self.user_theme);
+            self.wayland_blur.sync(_frame, translucent);
+            if translucent {
+                appearance::BackdropMode::PlainTransparent
+            } else {
+                appearance::BackdropMode::Opaque
+            }
         };
         #[cfg(not(any(windows, target_os = "linux")))]
         let active_backdrop = appearance::BackdropMode::Opaque;
@@ -471,15 +484,11 @@ impl eframe::App for App {
                                 ui.spacing_mut().interact_size.y = 0.0;
                                 // A long pre-release version wraps below the title
                                 // instead of widening the whole navigation column.
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 8.0;
-                                    ui.label(RichText::new("Sweet IME").size(18.5).strong());
-                                    sweet_ui::pill_chip(
-                                        ui,
-                                        concat!("v", env!("CARGO_PKG_VERSION")),
-                                        false,
-                                    );
-                                });
+                                sweet_ui::title_with_chips(
+                                    ui,
+                                    RichText::new("Sweet IME").size(18.5).strong(),
+                                    |row| row.pill(concat!("v", env!("CARGO_PKG_VERSION")), false),
+                                );
                             });
                         ui.add_space(sweet_ui::metrics::M);
                         ui.spacing_mut().item_spacing.y = 3.0;

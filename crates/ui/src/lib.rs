@@ -600,13 +600,20 @@ pub const PRIVATE_RED: Color32 = Color32::from_rgb(201, 93, 99);
 
 /// A small label such as a status, in `ink` on `fill`.
 pub fn badge(ui: &mut egui::Ui, text: &str, fill: Color32, ink: Color32) {
-    Frame::new()
-        .fill(fill)
-        .corner_radius(CornerRadius::same(RADIUS_PILL))
-        .inner_margin(margin(S, 2.0))
-        .show(ui, |ui| {
-            ui.label(RichText::new(text).size(11.5).strong().color(ink));
-        });
+    paint_chip(ui, text, &badge_style(fill, ink), None);
+}
+
+fn badge_style(fill: Color32, ink: Color32) -> ChipStyle {
+    ChipStyle {
+        font: egui::FontId::proportional(11.5),
+        strong: true,
+        fill,
+        border: Color32::TRANSPARENT,
+        ink,
+        pad: Vec2::new(7.0, 3.0),
+        radius: Some(RADIUS_PILL),
+        compact: true,
+    }
 }
 
 /// Subtle private-mode dot indicator (filled with halo when `active`, hollow ring when off).
@@ -628,32 +635,156 @@ pub fn private_dot(ui: &mut egui::Ui, active: bool) {
     }
 }
 
-fn paint_chip(
-    ui: &mut egui::Ui,
-    text: &str,
-    font_size: f32,
+struct ChipStyle {
+    font: egui::FontId,
+    strong: bool,
     fill: Color32,
     border: Color32,
     ink: Color32,
+    /// Space around the text.
     pad: Vec2,
+    /// Corner radius; `None` rounds the ends fully.
     radius: Option<u8>,
-) {
-    let galley =
-        ui.painter()
-            .layout_no_wrap(text.to_owned(), egui::FontId::proportional(font_size), ink);
-    let size = (galley.size() + pad * 2.0).ceil();
-    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-    let rounding =
-        CornerRadius::same(radius.unwrap_or_else(|| (rect.height() * 0.5).round() as u8));
+    /// Size the text box by the font size instead of the line height. The
+    /// Japanese fallback font's line is much taller than its letters.
+    compact: bool,
+}
+
+/// The title of a [`title_with_chips`] row: chips are centered on its letters.
+#[derive(Clone, Copy)]
+struct ChipLine {
+    height: f32,
+    ink_center: f32,
+}
+
+/// Bounds of the drawn glyphs, relative to the galley.
+fn ink_rect(galley: &egui::Galley) -> egui::Rect {
+    galley.rows.iter().fold(egui::Rect::NOTHING, |rect, row| {
+        rect.union(row.visuals.mesh_bounds.translate(row.pos.to_vec2()))
+    })
+}
+
+fn paint_chip(ui: &mut egui::Ui, text: &str, style: &ChipStyle, line: Option<ChipLine>) {
+    let mut rich = RichText::new(text)
+        .font(style.font.clone())
+        .color(style.ink);
+    if style.strong {
+        rich = rich.strong();
+    }
+    let galley = egui::WidgetText::from(rich).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Extend),
+        f32::INFINITY,
+        egui::TextStyle::Body,
+    );
+    let text_height = if style.compact {
+        style.font.size
+    } else {
+        galley.size().y
+    };
+    let size = (Vec2::new(galley.size().x, text_height) + style.pad * 2.0).ceil();
+    let allocated = Vec2::new(size.x, line.map_or(size.y, |l| l.height.max(size.y)));
+    let (slot, _) = ui.allocate_exact_size(allocated, egui::Sense::hover());
+    let center_y = line.map_or(slot.center().y, |l| slot.top() + l.ink_center);
+    let rect = egui::Rect::from_center_size(egui::pos2(slot.center().x, center_y), size);
+    let radius = style
+        .radius
+        .unwrap_or_else(|| (rect.height() * 0.5).round() as u8);
+    let rounding = CornerRadius::same(radius);
     let painter = ui.painter();
     painter.rect(
         rect,
         rounding,
-        fill,
-        Stroke::new(1.0, border),
+        style.fill,
+        Stroke::new(1.0, style.border),
         egui::StrokeKind::Inside,
     );
-    painter.galley(rect.center() - galley.size() * 0.5, galley, ink);
+    // Center the letters, not the line box, which sits higher or lower
+    // depending on which font supplied the glyphs.
+    let ink = ink_rect(&galley);
+    let ink_center = if ink.is_positive() {
+        ink.center()
+    } else {
+        (galley.size() * 0.5).to_pos2()
+    };
+    let pos = egui::emath::GuiRounding::round_to_pixels(
+        rect.center() - ink_center.to_vec2(),
+        painter.pixels_per_point(),
+    );
+    painter.galley(pos, galley, style.ink);
+}
+
+/// One wrapping row with `title` followed by chips ([`ChipRow::badge`],
+/// [`ChipRow::pill`], [`ChipRow::note`]) centered on the title's letters.
+/// Next to a plain label they would line up with its line box instead.
+pub fn title_with_chips<R>(
+    ui: &mut egui::Ui,
+    title: RichText,
+    chips: impl FnOnce(&mut ChipRow<'_>) -> R,
+) -> R {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = S;
+        // Lay the title out as a label would, wrapping within the column.
+        let (pos, galley, _) = egui::Label::new(title).selectable(false).layout_in_ui(ui);
+        // Chips follow the title's last row, so center them on it.
+        let line = match galley.rows.last() {
+            Some(row) => {
+                let rect = row.rect();
+                let ink = row.visuals.mesh_bounds.translate(row.pos.to_vec2());
+                ChipLine {
+                    height: rect.height(),
+                    ink_center: if ink.is_positive() {
+                        ink.center().y - rect.top()
+                    } else {
+                        rect.height() * 0.5
+                    },
+                }
+            }
+            None => ChipLine {
+                height: galley.size().y,
+                ink_center: galley.size().y * 0.5,
+            },
+        };
+        let color = ui.visuals().text_color();
+        ui.painter()
+            .add(egui::epaint::TextShape::new(pos, galley, color));
+        chips(&mut ChipRow { ui, line })
+    })
+    .inner
+}
+
+/// The chips after a [`title_with_chips`] title.
+pub struct ChipRow<'a> {
+    ui: &'a mut egui::Ui,
+    line: ChipLine,
+}
+
+impl ChipRow<'_> {
+    /// A [`badge`] centered on the title.
+    pub fn badge(&mut self, text: &str, fill: Color32, ink: Color32) {
+        paint_chip(self.ui, text, &badge_style(fill, ink), Some(self.line));
+    }
+
+    /// A [`pill_chip`] centered on the title.
+    pub fn pill(&mut self, text: &str, accented: bool) {
+        let style = pill_style(self.ui, accented);
+        paint_chip(self.ui, text, &style, Some(self.line));
+    }
+
+    /// Small, weak text centered on the title.
+    pub fn note(&mut self, text: &str) {
+        let style = ChipStyle {
+            font: egui::TextStyle::Small.resolve(self.ui.style()),
+            strong: false,
+            fill: Color32::TRANSPARENT,
+            border: Color32::TRANSPARENT,
+            ink: self.ui.visuals().weak_text_color(),
+            pad: Vec2::ZERO,
+            radius: Some(0),
+            compact: true,
+        };
+        paint_chip(self.ui, text, &style, Some(self.line));
+    }
 }
 
 /// Keycap-styled chip for key labels and short input shortcuts.
@@ -664,20 +795,26 @@ pub fn keycap(ui: &mut egui::Ui, text: &str) {
     } else {
         Color32::from_rgba_unmultiplied(15, 23, 42, 16)
     };
-    paint_chip(
-        ui,
-        text,
-        12.5,
+    let style = ChipStyle {
+        font: egui::FontId::proportional(12.5),
+        strong: false,
         fill,
-        visuals.widgets.inactive.bg_stroke.color,
-        visuals.strong_text_color(),
-        Vec2::new(7.0, 2.0),
-        Some(RADIUS_SMALL + 1),
-    );
+        border: visuals.widgets.inactive.bg_stroke.color,
+        ink: visuals.strong_text_color(),
+        pad: Vec2::new(7.0, 2.0),
+        radius: Some(RADIUS_SMALL + 1),
+        compact: false,
+    };
+    paint_chip(ui, text, &style, None);
 }
 
 /// Compact rounded metadata pill, optionally emphasized with the active theme accent.
 pub fn pill_chip(ui: &mut egui::Ui, text: &str, accented: bool) {
+    let style = pill_style(ui, accented);
+    paint_chip(ui, text, &style, None);
+}
+
+fn pill_style(ui: &egui::Ui, accented: bool) -> ChipStyle {
     let visuals = ui.visuals();
     let accent = visuals.selection.bg_fill;
     let (fill, border, ink) = if accented {
@@ -702,7 +839,16 @@ pub fn pill_chip(ui: &mut egui::Ui, text: &str, accented: bool) {
             visuals.weak_text_color(),
         )
     };
-    paint_chip(ui, text, 11.5, fill, border, ink, Vec2::new(7.0, 2.0), None);
+    ChipStyle {
+        font: egui::FontId::proportional(11.5),
+        strong: false,
+        fill,
+        border,
+        ink,
+        pad: Vec2::new(7.0, 2.0),
+        radius: None,
+        compact: false,
+    }
 }
 
 /// Right-aligned status pill shown in page headers while private mode is enabled.

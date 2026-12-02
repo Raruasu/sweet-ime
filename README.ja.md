@@ -35,8 +35,8 @@
 | 環境 | 配布ファイル | 特徴 |
 |---|---|---|
 | **Windows** | `SweetIME-Setup.exe` | 64bit / 32bit 対応 TSF、Windows のライト/ダーク・アクセントカラー追従 Direct2D 候補ウィンドウ、透過ユーザーテーマ、ゲーミング枠線、「あ」/「A」バッジ、タスクバーのメニュー（入力モード・プライベートモード・設定）、アプリ再起動不要のホットアップデート |
-| **Linux (fcitx5)** | `SweetIME-Linux-{x86_64,aarch64}.tar.gz` / Nix Flake | Wayland（`input-method-v2` ネイティブポップアップ: niri / Sway / Hyprland 等）・X11 対応 fcitx5 アドオン、透過＋ブラー対応 classicui テーマ、文字サイズ・余白・縦横切替対応 |
-| **macOS** | `SweetIME-macOS.zip` | Universal（Apple Silicon / Intel）InputMethodKit IME（macOS 15 以降）、コンパクト候補ウィンドウ、共通設定アプリ、アプリ内アップデート |
+| **Linux (fcitx5)** | `SweetIME-Linux-{x86_64,aarch64}.tar.gz` / Nix Flake | Wayland（`input-method-v2` ネイティブポップアップ: niri / Sway / Hyprland 等）・X11 対応 fcitx5 アドオン、透過＋ブラー対応 classicui テーマ、文字サイズ・余白・縦横切替対応、トレイのメニュー（入力モード・プライベートモード・設定） |
+| **macOS** | `SweetIME-macOS.zip` | Universal（Apple Silicon / Intel）InputMethodKit IME（macOS 15 以降）、コンパクト候補ウィンドウ、入力メニュー（入力モード・プライベートモード・設定）、共通設定アプリ、アプリ内アップデート |
 | **Android** | `SweetIME-Android.apk` | QWERTY & 12キーかな・英数フリックキーボード、Material 3 / Expressive 壁紙カラー、カスタム TTF/OTF フォント、端末内 AI 変換（Android 10 以上） |
 
 ## 動作要件
@@ -143,8 +143,8 @@ Niri で入力欄にフォーカスした直後、最初の文字が直接入力
 
 ### AI 変換モデル（任意）
 zenz モデルは CC BY-SA 4.0 ライセンスのため同梱していません。
-- **Windows / Linux / macOS**: **設定 → AI 変換** からワンクリックでダウンロードできます（`zenz-v3.1-xsmall` / `small`）。Linux ではダウンロード後に `fcitx5 -r` で再起動、macOS では再ログインすると反映されます。
-- **Android**: アプリ内の **AI 変換** からダウンロードできます（`xsmall` 約 100 MB、`small` 約 380 MB）。
+- **Windows / Linux / macOS**: **設定 → AI 変換** からワンクリックでダウンロードできます（`zenz-v3.1-xsmall` / `sweet-zenz-v1.2-small`）。導入済みの `zenz-v3.1-small` は、削除するまで一覧に残ります。Linux ではダウンロード後に `fcitx5 -r` で再起動、macOS では再ログインすると反映されます。
+- **Android**: アプリ内の **AI 変換** からダウンロードできます（`xsmall` 約 100 MB、`sweet-zenz-v1.2-small` 約 380 MB）。
 
 ### ダウンロードの検証
 リリースには `SHA256SUMS`、その Ed25519 署名、Sigstore バンドル、GitHub の attestation が含まれます。設定アプリは更新前に署名済みチェックサムを検証します。公開鍵と `gh` / `cosign` の確認方法は [SECURITY.md](SECURITY.md) を見てください。

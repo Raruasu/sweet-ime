@@ -407,6 +407,32 @@ pub fn save_options(o: &crate::Options) -> std::io::Result<()> {
     settings_saved()
 }
 
+/// Turns private mode on or off in the settings file, keeping the other
+/// settings as they are on disk. A settings file that exists but cannot be
+/// read is left as it is rather than replaced with the defaults.
+pub fn save_private_mode(on: bool) -> std::io::Result<()> {
+    let path = settings_read_path("config.txt")
+        .ok_or_else(|| std::io::Error::other("no settings directory"))?;
+    let mut options = match read_setting(&path) {
+        Ok(text) => crate::Options::parse(&text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => crate::Options::default(),
+        Err(e) => return Err(e),
+    };
+    options.private_mode = on;
+    save_options(&options)
+}
+
+/// Asks the settings app to open `page` (for example `about`), whether it
+/// starts now or is already running and gets focus.
+pub fn request_settings_page(page: &str) -> std::io::Result<()> {
+    let path =
+        settings_page_file().ok_or_else(|| std::io::Error::other("no settings directory"))?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(path, page)
+}
+
 /// Per-application modes (see [`crate::app_modes`]).
 pub fn apps_file() -> Option<PathBuf> {
     config_dir().map(|d| d.join("apps.txt"))
