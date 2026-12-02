@@ -1340,8 +1340,13 @@ impl Converter {
     /// Returns kana byte ranges `(start, end)` on the Viterbi best path where
     /// `connection(prev, node) + node.wcost >= min_step_cost`, indicating a
     /// likely typo-damaged region.
-    pub(crate) fn suspicious_kana_spans(&self, text: &str, min_step_cost: i32) -> Vec<(usize, usize)> {
-        self.convert_with_suspicious_spans(text, min_step_cost).1
+    pub(crate) fn suspicious_kana_spans(
+        &self,
+        text: &str,
+        min_step_cost: i32,
+    ) -> Vec<(usize, usize)> {
+        self.with_suspicious_path(text, min_step_cost, |_, _, spans| spans)
+            .unwrap_or_default()
     }
 
     /// Runs a single lattice + Viterbi pass to return both the best conversion
@@ -1351,15 +1356,32 @@ impl Converter {
         text: &str,
         min_step_cost: i32,
     ) -> (Option<Conversion>, Vec<(usize, usize)>) {
+        self.with_suspicious_path(text, min_step_cost, |lat, path, spans| {
+            let segments = self.segment(self.to_words(lat, text, path), &[]);
+            let conversion = Conversion {
+                segments,
+                cost: lat.nodes[EOS as usize].best,
+            };
+            (Some(conversion), spans)
+        })
+        .unwrap_or_default()
+    }
+
+    /// Finds the best path for `text` and the spans along it whose step
+    /// costs at least `min_step_cost`, and passes them to `f` with the lattice.
+    fn with_suspicious_path<R>(
+        &self,
+        text: &str,
+        min_step_cost: i32,
+        f: impl FnOnce(&Lattice<'_>, &[u32], Vec<(usize, usize)>) -> R,
+    ) -> Option<R> {
         if text.is_empty() {
-            return (None, Vec::new());
+            return None;
         }
         let extras = self.extras(text);
         let mut lat = self.build_lattice(text, &[], &extras);
         self.viterbi(&mut lat);
-        let Some(path) = self.best_path(&lat) else {
-            return (None, Vec::new());
-        };
+        let path = self.best_path(&lat)?;
         let mut spans = Vec::new();
         let mut prev_rid = lat.nodes[BOS as usize].rid;
         let mut prev_start = 0usize;
@@ -1376,12 +1398,7 @@ impl Converter {
         if eos_step >= min_step_cost {
             spans.push((prev_start, text.len()));
         }
-        let segments = self.segment(self.to_words(&lat, text, &path), &[]);
-        let conversion = Conversion {
-            segments,
-            cost: lat.nodes[EOS as usize].best,
-        };
-        (Some(conversion), spans)
+        Some(f(&lat, &path, spans))
     }
 
     /// Scores typo variants against the same history, checking its file once.
