@@ -70,20 +70,26 @@ fn invalidate_consent_cache() {
     }
 }
 
+/// The stored consent, cached briefly for frequent checks while typing.
 pub fn consent() -> Option<Consent> {
     endpoint()?;
-    let now = Instant::now();
     if let Ok(guard) = consent_cache().lock()
         && let Some(entry) = guard.as_ref()
-        && now.duration_since(entry.checked_at) < CONSENT_TTL
+        && entry.checked_at.elapsed() < CONSENT_TTL
     {
         return entry.value.clone();
     }
-    let path = consent_path()?;
-    let value = consent_at(&path);
+    fresh_consent()
+}
+
+/// The stored consent read from disk now. Another process can revoke
+/// consent without invalidating this process's cache, so sending uses this.
+fn fresh_consent() -> Option<Consent> {
+    endpoint()?;
+    let value = consent_path().and_then(|path| consent_at(&path));
     if let Ok(mut guard) = consent_cache().lock() {
         *guard = Some(ConsentCache {
-            checked_at: now,
+            checked_at: Instant::now(),
             value: value.clone(),
         });
     }
@@ -415,7 +421,7 @@ fn flush() {
             return;
         };
         drop(pending);
-        if batch.records.is_empty() || consent().as_ref() != Some(&batch.consent) {
+        if batch.records.is_empty() || fresh_consent().as_ref() != Some(&batch.consent) {
             return;
         }
         let Some(url) = endpoint() else { return };
