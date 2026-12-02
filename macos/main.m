@@ -348,9 +348,12 @@ static void OnLiveReady(void *user) {
 
 - (void)setEnabledFromMenu:(BOOL)enabled {
     if (!_context || sweet_macos_enabled(_context) == enabled) return;
+    // During secure input the composition is dropped, as commitComposition
+    // does, instead of being inserted.
+    if (!enabled && IsSecureEventInputEnabled()) [self discardComposition];
     // Turning the IME off commits the composition, as the toggle key does.
     sweet_macos_set_enabled(_context, enabled);
-    if (!enabled) [self publishToClient:[self client]];
+    if (!enabled && !IsSecureEventInputEnabled()) [self publishToClient:[self client]];
 }
 
 - (void)selectRoman:(id)sender {

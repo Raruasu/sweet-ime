@@ -499,6 +499,8 @@ mod tests {
             std::env::temp_dir().join(format!("sweet-ime-fcitx5-test-{}", std::process::id()));
         unsafe {
             std::env::set_var("SWEET_IME_DICT", dict);
+            // macOS keeps the settings under HOME.
+            std::env::set_var("HOME", &home);
             std::env::set_var("XDG_CONFIG_HOME", &home);
             std::env::set_var("XDG_DATA_HOME", &home);
             std::env::set_var("APPDATA", &home);
