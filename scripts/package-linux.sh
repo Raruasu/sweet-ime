@@ -187,15 +187,46 @@ fi
 /bin/mkdir -p "${PREFIX}/share"
 # Install each file as a new root-owned inode. `cp -a` would keep the owner
 # recorded in the archive, and it would truncate system.dict in place while
-# running fcitx5 instances still have it mapped. Existing directories are
-# left as they are.
+# running fcitx5 instances still have it mapped.
+#
+# An earlier archive install could leave directories owned by a non-root
+# user, who could then replace entries in them. When installing as root,
+# make Sweet IME's own directories root-owned, and in the default prefix also
+# take back shared directories that are not root's. A custom prefix may be a
+# user's home, so its shared directories are left as they are.
+own_dir() {
+    case "$1" in
+        sweet-ime|sweet-ime/*|fcitx5/themes/sweet-ime-*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+secure_dir() {
+    local rel="$1" dst="$2"
+    [ "$(/usr/bin/id -u)" -eq 0 ] || return 0
+    if own_dir "$rel"; then
+        /usr/bin/chown root:root "$dst"
+        /usr/bin/chmod 755 "$dst"
+    elif [ "$CUSTOM_PREFIX" -eq 0 ] && [ "$(/usr/bin/stat -c %u "$dst")" -ne 0 ]; then
+        /usr/bin/chown root:root "$dst"
+        /usr/bin/chmod go-w "$dst"
+    fi
+}
 share_src="$SCRIPT_DIR/files/share"
 /usr/bin/find "$share_src" -mindepth 1 \( -type d -o -type f \) -printf '%P\0' |
     while IFS= read -r -d '' rel; do
         src="$share_src/$rel"
         dst="${PREFIX}/share/$rel"
         if [ -d "$src" ]; then
-            [ -d "$dst" ] || /usr/bin/install -d -m755 "$dst"
+            # A symlink in place of one of our directories is replaced, not
+            # followed as root.
+            if own_dir "$rel" && [ -L "$dst" ]; then
+                /usr/bin/rm -f "$dst"
+            fi
+            if [ -d "$dst" ] && [ ! -L "$dst" ]; then
+                secure_dir "$rel" "$dst"
+            elif [ ! -e "$dst" ]; then
+                /usr/bin/install -d -m755 "$dst"
+            fi
         elif [ -x "$src" ]; then
             /usr/bin/install -m755 "$src" "$dst"
         else
