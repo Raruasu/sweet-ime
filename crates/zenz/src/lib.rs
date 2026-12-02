@@ -542,9 +542,9 @@ impl ZenzReranker {
         let cfg = &zenz.model.cfg;
         let (mix, generate_margin, generate_margin_long, generate_spelled_margin) =
             match (cfg.n_layer, cfg.n_embd, cfg.vocab_size) {
-                (12, 768, 6000) => (0.70, 2.2, 1.5, 1.5),
+                (12, 768, 6000) => (0.70, 1.0, 0.8, 0.8),
                 (6, 512, 6000) => (0.70, 3.0, 3.0, 2.0),
-                _ => (0.70, 2.2, 1.5, 1.5),
+                _ => (0.70, 1.0, 0.8, 0.8),
             };
         Self {
             zenz,
@@ -575,6 +575,22 @@ fn protected_spellings() -> &'static HashSet<(&'static str, &'static str)> {
             })
             .collect()
     })
+}
+
+/// Detects intentional homophone-repetition patterns (e.g. `きしゃのきしゃ…`)
+/// while ignoring natural noun repetition in long sentences (> 24 chars) where
+/// the same noun legitimately appears twice.
+fn repeated_homophone_in<'a>(
+    reading: &str,
+    conv: &'a sweet_engine::Conversion,
+) -> Option<(&'a str, usize)> {
+    const MAX_PAIR_REPETITION_CHARS: usize = 24;
+    let (r, count) = conv.repeated_kanji_reading()?;
+    if count >= 3 || reading.chars().count() <= MAX_PAIR_REPETITION_CHARS {
+        Some((r, count))
+    } else {
+        None
+    }
 }
 
 fn is_protected_word(w: &sweet_engine::Word) -> bool {
@@ -628,7 +644,7 @@ impl sweet_engine::Reranker for ZenzReranker {
         // Distant lattice paths are usually poor homophones. Left context
         // gives the model more evidence, so keep a wider window in that case.
         let best_cost = eligible.iter().map(|&i| cands[i].cost).min()?;
-        let repeated = first.repeated_kanji_reading().map(|(reading, count)| {
+        let repeated = repeated_homophone_in(reading, first).map(|(reading, count)| {
             (
                 reading,
                 count,
@@ -691,7 +707,14 @@ impl sweet_engine::Reranker for ZenzReranker {
                 - repetition_weight * repetitions(candidate) as f32
         };
         let best = (0..eligible.len()).max_by(|&a, &b| rank(a).total_cmp(&rank(b)))?;
-        if best != 0 && rank(best) < rank(0) + self.override_margin {
+        // When continuing mid-sentence, the lattice cannot see `left_context`,
+        // so let zenz break ties without requiring an extra override margin.
+        let effective_override = if mid_sentence {
+            0.0
+        } else {
+            self.override_margin
+        };
+        if best != 0 && rank(best) < rank(0) + effective_override {
             return Some(eligible[0]);
         }
         Some(eligible[best])
@@ -720,7 +743,7 @@ impl sweet_engine::Reranker for ZenzReranker {
         // it mostly replaces correct dictionary words.
         if !(self.generate_min_chars..=self.generate_max_chars).contains(&reading_chars)
             || reading.bytes().any(|b| b.is_ascii_alphabetic() || b.is_ascii_digit())
-            || best.repeated_kanji_reading().is_some()
+            || repeated_homophone_in(reading, best).is_some()
             || best
                 .segments
                 .iter()
