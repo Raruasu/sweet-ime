@@ -460,20 +460,27 @@ impl Dictionary {
     }
 
     /// Calls `f(reading_len_bytes, lid, rid, cost)` for every word whose
-    /// reading is a prefix of `text`, without decoding surface strings.
-    pub(crate) fn common_prefix_costs(&self, text: &str, mut f: impl FnMut(usize, u16, u16, i16)) {
+    /// reading is a prefix of `text` and longer than `skip` bytes, without
+    /// decoding surface strings. Returns how many bytes of `text` the search
+    /// read: no reading starts with `text[..n + 1]`, if `n < text.len()`.
+    pub(crate) fn common_prefix_costs_after(
+        &self,
+        text: &str,
+        skip: usize,
+        mut f: impl FnMut(usize, u16, u16, i16),
+    ) -> usize {
         let fst = self.fst.as_fst();
         let mut node = fst.root();
         let mut out = Output::zero();
         let b: &[u8] = &self.map;
         for (i, &byte) in text.as_bytes().iter().enumerate() {
             let Some(ti) = node.find_input(byte) else {
-                return;
+                return i;
             };
             let t = node.transition(ti);
             out = out.cat(t.out);
             node = fst.node(t.addr);
-            if node.is_final() && text.is_char_boundary(i + 1) {
+            if node.is_final() && i + 1 > skip && text.is_char_boundary(i + 1) {
                 let packed = out.cat(node.final_output()).value();
                 let len = i + 1;
                 for idx in self.entry_range(packed).into_iter().flatten() {
@@ -486,6 +493,7 @@ impl Dictionary {
                 }
             }
         }
+        text.len()
     }
 
     /// Calls `f(reading_len_bytes, entry)` for every word whose reading is a

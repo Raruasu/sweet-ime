@@ -143,6 +143,107 @@ impl CostLattice {
 const BOS: u32 = 0;
 const EOS: u32 = 1;
 
+/// Pushed cost of an extra word in `text`.
+fn extra_cost(text: &str, x: &Extra) -> i32 {
+    x.cost
+        + if x.origin == Origin::Learned {
+            standalone_penalty(text, &x.surface)
+        } else {
+            0
+        }
+}
+
+/// How `build_and_score_cost_lattice` uses a [`CostPrefix`].
+enum CostReuse<'a> {
+    None,
+    /// Save the scored text's state.
+    Record(&'a mut CostPrefix),
+    /// Start from a saved state shared for this many leading bytes.
+    From(&'a CostPrefix, usize),
+}
+
+/// Viterbi state of a scored all-kana text, kept so that texts sharing a
+/// prefix with it (typo variants) only score from where they differ.
+///
+/// The nodes that end at or before the shared prefix's end are the same in
+/// both texts: a dictionary match there only reads shared characters. So
+/// are their best costs, which only depend on nodes ending earlier. What a
+/// variant needs from that part is, for each position, the right ids and
+/// best costs of the nodes ending there.
+#[derive(Default)]
+struct CostPrefix {
+    text: String,
+    /// Extras as pushed (start, end, lid, rid, cost), sorted.
+    extras: Vec<(usize, usize, u16, u16, i32)>,
+    /// `preds[offsets[pos]..offsets[pos + 1]]`: (rid, best) of the nodes
+    /// ending at `pos`, one entry per right id.
+    offsets: Vec<u32>,
+    preds: Vec<(u16, i32)>,
+    /// For each position, where the dictionary search from there stopped
+    /// (see `Dictionary::common_prefix_costs_after`).
+    stops: Vec<u32>,
+}
+
+impl CostPrefix {
+    fn reset(&mut self, text: &str, extras: &[Extra]) {
+        self.text.clear();
+        self.text.push_str(text);
+        self.extras.clear();
+        self.extras.extend(
+            extras
+                .iter()
+                .map(|x| (x.start, x.end, x.lid, x.rid, extra_cost(text, x))),
+        );
+        self.extras.sort_unstable();
+        self.offsets.clear();
+        self.offsets.push(0);
+        self.preds.clear();
+        self.stops.clear();
+        self.stops.resize(text.len(), 0);
+    }
+
+    fn preds_at(&self, pos: usize) -> &[(u16, i32)] {
+        &self.preds[self.offsets[pos] as usize..self.offsets[pos + 1] as usize]
+    }
+
+    /// How many leading bytes of `text` can reuse this state (0 for none).
+    fn shared_len(
+        &self,
+        text: &str,
+        extras: &[Extra],
+        scratch: &mut Vec<(usize, usize, u16, u16, i32)>,
+    ) -> usize {
+        if self.offsets.len() != self.text.len() + 2 {
+            return 0;
+        }
+        let mut shared = 0;
+        for (a, b) in self.text.chars().zip(text.chars()) {
+            if a != b {
+                break;
+            }
+            shared += a.len_utf8();
+        }
+        // A run of other characters is one node up to the next kana, so it
+        // may reach past the shared part.
+        if shared == 0 || !self.text.chars().chain(text.chars()).all(is_kana) {
+            return 0;
+        }
+        scratch.clear();
+        scratch.extend(
+            extras
+                .iter()
+                .filter(|x| x.end <= shared)
+                .map(|x| (x.start, x.end, x.lid, x.rid, extra_cost(text, x))),
+        );
+        scratch.sort_unstable();
+        let mine = self.extras.iter().filter(|x| x.1 <= shared);
+        if !mine.eq(scratch.iter()) {
+            return 0;
+        }
+        shared
+    }
+}
+
 struct ViterbiScratch {
     incoming: Vec<(usize, i32)>,
     outgoing: Vec<(usize, usize)>,
@@ -825,8 +926,14 @@ impl Converter {
         extras: &[Extra],
         lat: &mut CostLattice,
         scratch: &mut ViterbiScratch,
+        mut prefix: CostReuse<'_>,
     ) -> i32 {
         let len = text.len();
+        // Nodes ending within the reused prefix are already scored there.
+        let shared = match prefix {
+            CostReuse::From(_, shared) => shared,
+            _ => 0,
+        };
         lat.reset(len);
         // BOS (0) and EOS (1)
         lat.nodes.push(CostNode {
@@ -866,26 +973,32 @@ impl Converter {
                 pos = e;
                 continue;
             }
-            self.dict.common_prefix_costs(rest, |l, lid, rid, cost| {
-                lat.push(pos, pos + l, lid, rid, i32::from(cost));
-            });
+            // Within the shared prefix only words reaching past it are new,
+            // and there are none where the saved search stopped short of it.
+            let searched = match &prefix {
+                CostReuse::From(base, _) if pos < shared => {
+                    (base.stops[pos] as usize >= shared).then_some(shared - pos)
+                }
+                _ => Some(0),
+            };
+            if let Some(skip) = searched {
+                let read = self
+                    .dict
+                    .common_prefix_costs_after(rest, skip, |l, lid, rid, cost| {
+                        lat.push(pos, pos + l, lid, rid, i32::from(cost));
+                    });
+                if let CostReuse::Record(record) = &mut prefix {
+                    record.stops[pos] = (pos + read) as u32;
+                }
+            }
             let cl = c.len_utf8();
-            lat.push(pos, pos + cl, unk, unk, UNKNOWN_CHAR_COST);
+            if pos + cl > shared {
+                lat.push(pos, pos + cl, unk, unk, UNKNOWN_CHAR_COST);
+            }
             pos += cl;
         }
-        for x in extras {
-            lat.push(
-                x.start,
-                x.end,
-                x.lid,
-                x.rid,
-                x.cost
-                    + if x.origin == Origin::Learned {
-                        standalone_penalty(text, &x.surface)
-                    } else {
-                        0
-                    },
-            );
+        for x in extras.iter().filter(|x| x.end > shared) {
+            lat.push(x.start, x.end, x.lid, x.rid, extra_cost(text, x));
         }
         lat.begin_next[EOS as usize] = lat.begin_head[len];
         lat.begin_head[len] = EOS;
@@ -898,28 +1011,39 @@ impl Converter {
             successors,
             ..
         } = scratch;
+        let recording = matches!(prefix, CostReuse::Record(_));
         for pos in 0..=len {
-            if lat.begin_head[pos] == NONE || lat.end_head[pos] == NONE {
+            if lat.begin_head[pos] == NONE && !recording {
                 continue;
             }
             let tag = first_tag + pos;
-            predecessors.clear();
-            let mut id = lat.end_head[pos];
-            while id != NONE {
-                let prev = &lat.nodes[id as usize];
-                if prev.best != i32::MAX {
-                    let entry = &mut outgoing[prev.rid as usize];
-                    if entry.0 == tag {
-                        let best = &mut predecessors[entry.1].1;
-                        *best = (*best).min(prev.best);
-                    } else {
-                        *entry = (tag, predecessors.len());
-                        predecessors.push((prev.rid, prev.best));
+            let preds: &[(u16, i32)] = match &mut prefix {
+                CostReuse::From(base, shared) if pos <= *shared => base.preds_at(pos),
+                prefix => {
+                    predecessors.clear();
+                    let mut id = lat.end_head[pos];
+                    while id != NONE {
+                        let prev = &lat.nodes[id as usize];
+                        if prev.best != i32::MAX {
+                            let entry = &mut outgoing[prev.rid as usize];
+                            if entry.0 == tag {
+                                let best = &mut predecessors[entry.1].1;
+                                *best = (*best).min(prev.best);
+                            } else {
+                                *entry = (tag, predecessors.len());
+                                predecessors.push((prev.rid, prev.best));
+                            }
+                        }
+                        id = lat.end_next[id as usize];
                     }
+                    if let CostReuse::Record(record) = prefix {
+                        record.preds.extend_from_slice(predecessors.as_slice());
+                        record.offsets.push(record.preds.len() as u32);
+                    }
+                    predecessors.as_slice()
                 }
-                id = lat.end_next[id as usize];
-            }
-            if predecessors.is_empty() {
+            };
+            if preds.is_empty() || lat.begin_head[pos] == NONE {
                 continue;
             }
             successors.clear();
@@ -933,7 +1057,7 @@ impl Converter {
                 }
                 id = lat.begin_next[id as usize];
             }
-            for &(rid, cost) in predecessors.iter() {
+            for &(rid, cost) in preds {
                 if let Some(row) = self.dict.connection_row_le(rid) {
                     for &lid in successors.iter() {
                         let c = cost + i32::from(row[lid as usize]);
@@ -1239,6 +1363,10 @@ impl Converter {
         }
         let mut extras = Vec::new();
         let mut hits = Vec::new();
+        // The first text scored (what was typed) is the base the variants
+        // share a prefix with.
+        let mut base: Option<CostPrefix> = None;
+        let mut keys = Vec::new();
         with_viterbi_scratch(|scratch| {
             let mut lat = std::mem::take(&mut scratch.cost_lattice);
             let res = evaluate(&mut |text| {
@@ -1247,7 +1375,18 @@ impl Converter {
                 } else {
                     extras.clear();
                 }
-                self.build_and_score_cost_lattice(text, &extras, &mut lat, scratch)
+                let reuse = match &mut base {
+                    Some(base) => match base.shared_len(text, &extras, &mut keys) {
+                        0 => CostReuse::None,
+                        shared => CostReuse::From(base, shared),
+                    },
+                    None => {
+                        let record = base.insert(CostPrefix::default());
+                        record.reset(text, &extras);
+                        CostReuse::Record(record)
+                    }
+                };
+                self.build_and_score_cost_lattice(text, &extras, &mut lat, scratch, reuse)
             });
             scratch.cost_lattice = lat;
             res
@@ -1497,5 +1636,47 @@ impl Converter {
             .map(|entry| entry.surface.to_owned())
             .collect();
         candidates.extend(missing);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn converter() -> Option<Converter> {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/system.dict");
+        crate::Dictionary::open(path).ok().map(Converter::new)
+    }
+
+    /// Typo variants scored from the typed text's saved prefix cost the
+    /// same as when each is scored on its own.
+    #[test]
+    fn typo_variants_reusing_the_typed_prefix_score_the_same() {
+        let Some(conv) = converter() else { return };
+        let unk = conv.dict.unknown_id();
+        let mut history = crate::UserHistory::new();
+        history.learn("てんき", "転機", unk, unk);
+        history.learn("ありが", "蟻が", unk, unk);
+        let conv = conv.with_history(history);
+        for raw in [
+            "kyouhaiitenkidesune",
+            "arigatougozaimasu",
+            "watashihadennshadeidousuru",
+            "kinounokaiginoshiryou",
+            "konnnitiha",
+            "ko-hi-wonomu",
+        ] {
+            let typed = crate::romaji::to_hiragana(raw);
+            let variants = crate::typo::variants(raw, 16);
+            assert!(!variants.is_empty(), "{raw}");
+            let reused: Vec<i32> = conv.score_typos(|cost| {
+                cost(&typed);
+                variants.iter().map(|(_, kana)| cost(kana)).collect()
+            });
+            for ((_, kana), reused) in variants.iter().zip(reused) {
+                let alone = conv.score_typos(|cost| cost(kana));
+                assert_eq!(reused, alone, "{raw}: {typed} -> {kana}");
+            }
+        }
     }
 }
