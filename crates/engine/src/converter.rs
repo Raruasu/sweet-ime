@@ -199,10 +199,11 @@ impl Converter {
         self
     }
 
-    /// The user dictionary, re-read if its file changed.
+    /// The user dictionary, re-read if its file changed (checked at most
+    /// every [`crate::user_file::RECHECK_AFTER`]).
     fn user_dict(&self) -> std::sync::MutexGuard<'_, UserDictionary> {
         let mut d = self.user_dict.lock().unwrap_or_else(|e| e.into_inner());
-        d.reload_if_changed();
+        d.reload_if_stale();
         d
     }
 

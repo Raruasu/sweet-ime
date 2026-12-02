@@ -849,7 +849,7 @@ impl Converter {
             return Vec::new();
         }
         let mut h = self.history();
-        h.reload_if_changed();
+        h.reload_if_stale();
         self.learned_extras_from(text, &h)
     }
 

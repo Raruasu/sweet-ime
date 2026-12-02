@@ -1359,7 +1359,7 @@ impl Converter {
     ) -> T {
         let mut history = self.learning_enabled().then(|| self.history());
         if let Some(h) = history.as_mut() {
-            h.reload_if_changed();
+            h.reload_if_stale();
         }
         let mut extras = Vec::new();
         let mut hits = Vec::new();

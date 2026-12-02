@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::fmt::Write;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 /// Maximum number of remembered entries (least recently used are dropped).
 const MAX_ENTRIES: usize = 20_000;
@@ -33,6 +33,8 @@ pub struct UserHistory {
     /// History that another version keeps elsewhere, merged in when it changes.
     legacy: Option<PathBuf>,
     legacy_mtime: Option<SystemTime>,
+    /// When the files were last checked for changes.
+    checked: Option<Instant>,
 }
 
 /// A history line: `reading \t surface \t lid \t rid \t count \t last`.
@@ -108,8 +110,21 @@ impl UserHistory {
 
     /// Re-reads the file if another process changed it.
     pub fn reload_if_changed(&mut self) {
+        self.checked = Some(Instant::now());
         self.reload_main();
         self.merge_legacy();
+    }
+
+    /// Like [`Self::reload_if_changed`], unless the files were checked
+    /// within [`crate::user_file::RECHECK_AFTER`]. For reading only: edits
+    /// check first so that they never save over newer changes.
+    pub fn reload_if_stale(&mut self) {
+        if self
+            .checked
+            .is_none_or(|t| t.elapsed() >= crate::user_file::RECHECK_AFTER)
+        {
+            self.reload_if_changed();
+        }
     }
 
     fn reload_main(&mut self) {

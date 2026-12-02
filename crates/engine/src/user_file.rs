@@ -17,6 +17,12 @@ use std::io::{self, Read, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+/// How long conversion trusts a user file's last check before it looks at
+/// the file's time again. A keystroke converts several times, and on Windows
+/// each check opens the file. Edits from other processes (another app's
+/// input method, the settings app) show up within this time.
+pub(crate) const RECHECK_AFTER: std::time::Duration = std::time::Duration::from_millis(500);
+
 const MAGIC: &[u8; 12] = b"SWEETIME\0ENC";
 const FORMAT: u8 = 1;
 #[cfg(any(windows, test))]

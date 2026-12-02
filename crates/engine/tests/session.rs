@@ -1655,10 +1655,11 @@ fn user_dictionary_words_convert_and_connect() {
     assert!(c.predict("すいあ", 5).contains(&"Sweet IME の設定".to_string()));
     assert_ne!(best("すいあい"), "Sweet IME の設定");
 
-    // Edits from another process (the settings app) are picked up.
+    // Edits from another process (the settings app) are picked up once
+    // conversion checks the file again, at most half a second later.
     let mut d = sweet_engine::UserDictionary::with_file(&path);
     d.remove(0).unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(20));
+    std::thread::sleep(std::time::Duration::from_millis(600));
     let _ = std::fs::OpenOptions::new().append(true).open(&path).and_then(|f| f.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(5)));
     assert_ne!(best("ぽむがきた"), "ぽむ太郎が来た");
     let _ = std::fs::remove_dir_all(&dir);
