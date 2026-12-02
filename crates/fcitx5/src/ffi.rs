@@ -153,6 +153,62 @@ pub unsafe extern "C" fn sweet_mode_indicator(p: *mut SweetContext) -> bool {
     c.session.options.mode_indicator
 }
 
+/// Handles a key an on-screen keyboard sends without a keysym
+/// (`SPECIAL_*`). Returns the same `RESULT_*` bits as `sweet_process_key`.
+///
+/// # Safety
+/// `p` is a live context.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sweet_process_special(
+    p: *mut SweetContext,
+    kind: u32,
+    allow_cloud: bool,
+) -> u32 {
+    let c = unsafe { ctx(p) };
+    guard(0, || c.process_special(kind, allow_cloud))
+}
+
+/// `STATE_*` bits for an on-screen keyboard.
+///
+/// # Safety
+/// `p` is a live context.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sweet_keyboard_state(p: *mut SweetContext) -> u32 {
+    let c = unsafe { ctx(p) };
+    guard(0, || c.keyboard_state())
+}
+
+/// The text the last commit inserted, while it can be taken back, or null.
+/// Valid until the next call on `p`.
+///
+/// # Safety
+/// `p` is a live context.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sweet_undoable_commit(p: *mut SweetContext) -> *const c_char {
+    let c = unsafe { ctx(p) };
+    guard(std::ptr::null(), || {
+        let text = c.undoable_commit().map(str::to_owned);
+        match text.and_then(|t| std::ffi::CString::new(t).ok()) {
+            Some(t) => {
+                c.snap.undoable = t;
+                c.snap.undoable.as_ptr()
+            }
+            None => std::ptr::null(),
+        }
+    })
+}
+
+/// Takes the last commit back into the reading. Delete the text that
+/// `sweet_undoable_commit` returned from the document first.
+///
+/// # Safety
+/// `p` is a live context.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sweet_undo_commit(p: *mut SweetContext) -> bool {
+    let c = unsafe { ctx(p) };
+    guard(false, || c.undo_commit())
+}
+
 /// Whether private mode is on, for the status area menu.
 ///
 /// # Safety

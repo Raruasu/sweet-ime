@@ -24,6 +24,19 @@ enum {
     SWEET_RESULT_MODE_CHANGED = 2,
 };
 
+/* Keys an on-screen keyboard sends without a keysym (sweet_process_special). */
+enum {
+    SWEET_SPECIAL_KANA_VARIANT = 1,
+    SWEET_SPECIAL_HALF_SPACE = 2,
+};
+
+/* sweet_keyboard_state bits. */
+enum {
+    SWEET_STATE_COMPOSING = 1,
+    SWEET_STATE_CONVERTING = 2,
+    SWEET_STATE_CAN_UNDO = 4,
+};
+
 enum {
     SWEET_SPAN_INPUT = 0,
     SWEET_SPAN_CONVERTED = 1,
@@ -37,6 +50,12 @@ void sweet_context_set_notify(SweetContext *ctx, SweetNotifyFn fn, void *user);
 
 uint32_t sweet_process_key(SweetContext *ctx, uint32_t sym, uint32_t unicode, uint32_t mods, bool allow_cloud);
 void sweet_reset_modifier_tap(SweetContext *ctx);
+uint32_t sweet_process_special(SweetContext *ctx, uint32_t kind, bool allow_cloud);
+uint32_t sweet_keyboard_state(SweetContext *ctx);
+/* The last commit's text while it can be taken back, or NULL. Valid until the next call. */
+const char *sweet_undoable_commit(SweetContext *ctx);
+/* Takes the last commit back into the reading; delete its text from the document first. */
+bool sweet_undo_commit(SweetContext *ctx);
 bool sweet_apply_live(SweetContext *ctx, bool allow_cloud);
 bool sweet_select_candidate(SweetContext *ctx, uint32_t index);
 void sweet_commit_all(SweetContext *ctx);

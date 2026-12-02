@@ -8,6 +8,8 @@
 #include <fcitx-config/configuration.h>
 #include <fcitx-config/iniparser.h>
 #include <fcitx-config/rawconfig.h>
+#include <fcitx-utils/dbus/bus.h>
+#include <fcitx-utils/dbus/objectvtable.h>
 #include <fcitx-utils/eventdispatcher.h>
 #include <fcitx-utils/key.h>
 #include <fcitx-utils/log.h>
@@ -35,8 +37,10 @@
 #include <dlfcn.h>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -62,6 +66,41 @@ FCITX_CONFIGURATION(
     fcitx::ExternalOption settings{this, "Settings", "Sweet IME の設定", SWEET_SETTINGS_PATH};);
 
 class SweetEngine;
+
+} // namespace
+
+// The dbus addon's public header declares this function. Some distributions
+// ship that header only in a separate development package, so declare it
+// here, as fcitx5's own addons see it. The macro opens namespace fcitx.
+FCITX_ADDON_DECLARE_FUNCTION(DBusModule, bus, fcitx::dbus::Bus *());
+
+namespace {
+
+/// io.github.sweetime.Keyboard1 at /sweetime/keyboard on fcitx5's bus
+/// connection: the keys and state an on-screen keyboard cannot get from
+/// keysyms or the virtual keyboard panel. Every call works on the most
+/// recent input context and does nothing unless Sweet IME is its input
+/// method.
+class SweetKeyboardService : public fcitx::dbus::ObjectVTable<SweetKeyboardService> {
+public:
+    explicit SweetKeyboardService(SweetEngine *engine) : engine_(engine) {}
+
+    bool kanaVariant();
+    bool halfSpace();
+    bool undo();
+    std::tuple<bool, bool, bool> getState();
+
+private:
+    SweetEngine *engine_;
+
+    FCITX_OBJECT_VTABLE_METHOD(kanaVariant, "KanaVariant", "", "b");
+    FCITX_OBJECT_VTABLE_METHOD(halfSpace, "HalfSpace", "", "b");
+    FCITX_OBJECT_VTABLE_METHOD(undo, "Undo", "", "b");
+    FCITX_OBJECT_VTABLE_METHOD(getState, "GetState", "", "bbb");
+
+public:
+    FCITX_OBJECT_VTABLE_SIGNAL(stateChanged, "StateChanged", "bbb");
+};
 
 /// An entry in the status area, which the tray icon's right-click menu
 /// lists. The entries match the Windows taskbar menu without its separators,
@@ -163,6 +202,14 @@ public:
         ui.registerAction("sweetime-private", &privateAction_);
         ui.registerAction("sweetime-settings", &settingsAction_);
         ui.registerAction("sweetime-about", &aboutAction_);
+        // The dbus addon is optional: without it there is no keyboard service.
+        if (auto *dbus = instance_->addonManager().addon("dbus", true)) {
+            auto *bus = dbus->call<fcitx::IDBusModule::bus>();
+            if (!bus || !bus->addObjectVTable("/sweetime/keyboard", "io.github.sweetime.Keyboard1",
+                                              keyboardService_)) {
+                SWEET_WARN() << "Could not register the on-screen keyboard service";
+            }
+        }
         dispatcher_.attach(&instance_->eventLoop());
         checkForUpdate();
     }
@@ -199,12 +246,8 @@ public:
         }
         const uint32_t sym = static_cast<uint32_t>(key.sym());
         const uint32_t unicode = fcitx::Key::keySymToUnicode(key.sym());
-        if (!event.isRelease() && !key.isModifier() && sweet_is_open(ctx)) {
-            if (!sweet_is_active(ctx)) {
-                setLeftContext(ic, ctx);
-            }
-            sweet_set_feedback_field(ctx, feedbackField(ic));
-            sweet_set_private(ctx, privateField(ic));
+        if (!event.isRelease() && !key.isModifier()) {
+            prepareKey(ic, ctx);
         }
         const uint32_t r = sweet_process_key(ctx, sym, unicode, mods, allowCloud(ic));
         if (!event.isRelease() &&
@@ -239,6 +282,7 @@ public:
             status.addAction(fcitx::StatusGroup::InputMethod, action);
         }
         ic->updateUserInterface(fcitx::UserInterfaceComponent::StatusArea);
+        notifyKeyboardState(ic, true);
     }
 
     void deactivate(const fcitx::InputMethodEntry &, fcitx::InputContextEvent &event) override {
@@ -252,6 +296,8 @@ public:
             sweet_commit_all(ctx);
             updateUI(ic, ctx);
         }
+        // Sweet IME no longer handles this context.
+        sendKeyboardState({false, false, false}, true);
     }
 
     void reset(const fcitx::InputMethodEntry &, fcitx::InputContextEvent &event) override {
@@ -263,6 +309,7 @@ public:
             sweet_commit_all(ctx);
             updateUI(ic, ctx);
         }
+        notifyKeyboardState(ic, true);
     }
 
     std::string subModeLabelImpl(const fcitx::InputMethodEntry &, fcitx::InputContext &ic) override {
@@ -283,6 +330,102 @@ public:
         }
         if (ctx && sweet_select_candidate(ctx, index)) {
             updateUI(ic, ctx);
+        }
+    }
+
+    // On-screen keyboard service (SweetKeyboardService).
+
+    /// The focused input context Sweet IME handles, or null.
+    fcitx::InputContext *keyboardTarget() {
+        auto *ic = instance_->mostRecentInputContext();
+        if (!ic || !ic->hasFocus() || instance_->inputMethodEngine(ic) != this) {
+            return nullptr;
+        }
+        return state(ic)->ctx() ? ic : nullptr;
+    }
+
+    bool keyboardSpecial(uint32_t kind) {
+        auto *ic = keyboardTarget();
+        if (!ic) {
+            return false;
+        }
+        auto *ctx = state(ic)->ctx();
+        prepareKey(ic, ctx);
+        const uint32_t r = sweet_process_special(ctx, kind, allowCloud(ic));
+        if (r & SWEET_RESULT_CONSUMED) {
+            updateUI(ic, ctx);
+            return true;
+        }
+        if (kind == SWEET_SPECIAL_HALF_SPACE) {
+            // Direct input: type the space itself.
+            ic->commitString(" ");
+            notifyKeyboardState(ic, false);
+            return true;
+        }
+        return false;
+    }
+
+    /// Takes the last commit back into the reading, once the document is
+    /// known to still have it right before the caret.
+    bool keyboardUndo() {
+        auto *ic = keyboardTarget();
+        if (!ic || !canVerifyUndo(ic)) {
+            return false;
+        }
+        auto *ctx = state(ic)->ctx();
+        const char *text = sweet_undoable_commit(ctx);
+        if (!text || !*text) {
+            return false;
+        }
+        const std::string commit(text);
+        const auto &surrounding = ic->surroundingText();
+        const std::string &document = surrounding.text();
+        const auto commitLength = fcitx::utf8::length(commit);
+        const auto documentLength = fcitx::utf8::length(document);
+        const auto cursor = surrounding.cursor();
+        if (commitLength == fcitx::utf8::INVALID_LENGTH || documentLength == fcitx::utf8::INVALID_LENGTH ||
+            surrounding.anchor() != cursor || cursor > documentLength || cursor < commitLength) {
+            return false;
+        }
+        const auto begin = fcitx::utf8::nextNChar(document.begin(), cursor - commitLength);
+        const auto end = fcitx::utf8::nextNChar(begin, commitLength);
+        if (std::string_view(&*begin, end - begin) != commit) {
+            return false;
+        }
+        if (!sweet_undo_commit(ctx)) {
+            return false;
+        }
+        ic->deleteSurroundingText(-static_cast<int>(commitLength), commitLength);
+        updateUI(ic, ctx);
+        return true;
+    }
+
+    std::tuple<bool, bool, bool> keyboardState() {
+        auto *ic = keyboardTarget();
+        if (!ic) {
+            return {false, false, false};
+        }
+        const uint32_t bits = sweet_keyboard_state(state(ic)->ctx());
+        return {(bits & SWEET_STATE_COMPOSING) != 0, (bits & SWEET_STATE_CONVERTING) != 0,
+                (bits & SWEET_STATE_CAN_UNDO) != 0 && canVerifyUndo(ic)};
+    }
+
+    /// Sends StateChanged for `ic` when its state differs from the last one
+    /// sent, or always with `force` (the focused context changed).
+    void notifyKeyboardState(fcitx::InputContext *ic, bool force) {
+        if (ic != instance_->mostRecentInputContext()) {
+            return;
+        }
+        sendKeyboardState(keyboardState(), force);
+    }
+
+    void sendKeyboardState(std::tuple<bool, bool, bool> state, bool force) {
+        if (!force && lastKeyboardState_ == state) {
+            return;
+        }
+        lastKeyboardState_ = state;
+        if (keyboardService_.isRegistered()) {
+            keyboardService_.stateChanged(std::get<0>(state), std::get<1>(state), std::get<2>(state));
         }
     }
 
@@ -437,6 +580,24 @@ private:
         }
     }
 
+    /// Only a document that reports the text around the caret can show
+    /// that the last commit is still there to take back.
+    static bool canVerifyUndo(fcitx::InputContext *ic) {
+        return ic->capabilityFlags().test(fcitx::CapabilityFlag::SurroundingText) &&
+               ic->surroundingText().isValid();
+    }
+
+    /// What keyEvent sets before the engine sees a key.
+    void prepareKey(fcitx::InputContext *ic, SweetContext *ctx) {
+        if (sweet_is_open(ctx)) {
+            if (!sweet_is_active(ctx)) {
+                setLeftContext(ic, ctx);
+            }
+            sweet_set_feedback_field(ctx, feedbackField(ic));
+            sweet_set_private(ctx, privateField(ic));
+        }
+    }
+
     void setLeftContext(fcitx::InputContext *ic, SweetContext *ctx) {
         std::string left;
         if (ic->capabilityFlags().test(fcitx::CapabilityFlag::SurroundingText) && ic->surroundingText().isValid()) {
@@ -477,6 +638,8 @@ private:
     SweetConfig config_;
     std::unique_ptr<fcitx::HandlerTableEntry<fcitx::EventHandler>> switchWatcher_;
     std::unique_ptr<fcitx::HandlerTableEntry<fcitx::EventHandler>> panelWatcher_;
+    SweetKeyboardService keyboardService_{this};
+    std::optional<std::tuple<bool, bool, bool>> lastKeyboardState_;
     SweetMenuAction romanAction_{
         "ローマ字", [this](fcitx::InputContext *ic) { setMode(ic, true); },
         [this](fcitx::InputContext *ic) { return isOpen(ic); }};
@@ -581,7 +744,16 @@ void SweetEngine::updateUI(fcitx::InputContext *ic, SweetContext *ctx) {
     }
     ic->updatePreedit();
     ic->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
+    notifyKeyboardState(ic, false);
 }
+
+bool SweetKeyboardService::kanaVariant() { return engine_->keyboardSpecial(SWEET_SPECIAL_KANA_VARIANT); }
+
+bool SweetKeyboardService::halfSpace() { return engine_->keyboardSpecial(SWEET_SPECIAL_HALF_SPACE); }
+
+bool SweetKeyboardService::undo() { return engine_->keyboardUndo(); }
+
+std::tuple<bool, bool, bool> SweetKeyboardService::getState() { return engine_->keyboardState(); }
 
 class SweetEngineFactory : public fcitx::AddonFactory {
 public:
