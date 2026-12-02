@@ -1,19 +1,17 @@
-<!-- 日本語版は PR 作成画面の URL に template=japanese.md を追加すると使えます。 -->
+## 変更内容
 
-## What changed
+<!-- 何を、なぜ変更しましたか？ 利用者から見た違いを書いてください。 -->
 
-<!-- Describe what you changed, why, and what users will notice. -->
+## 影響範囲
 
-## Affected areas
+<!-- Windows / Linux (fcitx5) / macOS / Android / 共通エンジン / ドキュメントなど -->
 
-<!-- Windows / Linux (fcitx5) / macOS / Android / shared engine / documentation -->
+## 確認したこと
 
-## How you tested it
+<!-- 実行したテストや手動確認の手順と結果を書いてください。未確認の項目があれば、その理由も添えてください。 -->
+<!-- UI の変更にはスクリーンショット、性能や変換順位の変更には変更前後の計測結果を添えてください。 -->
+<!-- AI を使った変更は自分で確認してください。外部素材は出典とライセンスを確認し、必要な著作権表示を添えてください。 -->
 
-<!-- List the tests or manual checks you ran and their results. Mention any checks you could not run and why. -->
-<!-- Include screenshots for UI changes and before-and-after measurements for performance or candidate ranking changes. -->
-<!-- Review AI-assisted changes yourself. For third-party material, verify the source and license and include any required attribution. -->
+## 関連 Issue
 
-## Related issues
-
-<!-- Link related issues. Use Closes #issue-number when the PR resolves an issue. -->
+<!-- 関連する Issue があればリンクしてください。解決する場合は Closes #番号 を使えます。 -->

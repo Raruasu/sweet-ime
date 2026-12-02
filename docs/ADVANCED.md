@@ -1,90 +1,88 @@
-# Advanced Guide
+# 詳細ドキュメント（上級者向け）
 
-[日本語](ADVANCED.ja.md)
+このページでは、内部仕様・ベンチマーク・設定ファイル・OS ごとの細かい注意点をまとめています。
 
-This page covers technical details, benchmarks, configuration files, and platform-specific notes for power users.
+## アーキテクチャと動作要件
 
-## Architecture & Performance
+- **辞書エンジン**: Mozc OSS 辞書＋SudachiDict 語彙のラティス探索（Viterbi / N-best、平均 約 0.13 ms）。
+- **オンデバイス AI 変換（`zenz` / `sweet-zenz`）**: Rust ネイティブの GPT-2 推論。INT8（Q8）量子化行列積、AVX2+FMA / NEON カーネル、プレフィックス KV キャッシュ、読みガード付きニューラル生成ハイブリッドを採用し、ライブ変換中はバックグラウンドで動作します。
+- **推奨 CPU**: 64bit CPU（`x86_64` / `aarch64`）全般で動作しますが、ライブ変換を低遅延で使うには 4 コア以上・**AVX2 + FMA**（Intel Haswell / AMD Excavator 以降）または **ARM64 NEON** 対応 CPU を推奨します。
+- **メモリ・ストレージ目安**: 辞書のみ空き約 100 MB、`xsmall` はメモリ約 250 MB / ストレージ約 200 MB、`sweet-zenz-v1.2-small` はメモリ空き 512 MB 以上 / ストレージ約 500 MB。
 
-- **Dictionary engine:** Lattice Viterbi & N-best search over the Mozc OSS dictionary + SudachiDict vocabulary (~0.13 ms average).
-- **On-device AI conversion (`zenz` / `sweet-zenz`):** Native Rust GPT-2 inference with per-column INT8 (Q8) quantized matmul, AVX2+FMA / NEON kernels, prompt prefix KV caching, and a reading-guarded neural generation hybrid. Runs on a background thread during live conversion.
-- **CPU recommendation:** Runs on any 64-bit CPU (`x86_64` or `aarch64`) via a portable fallback, but 4+ cores with **AVX2 + FMA** (Intel Haswell / AMD Excavator or newer) or **ARM64 NEON** is recommended for low-latency live conversion.
-- **Memory & storage:** ~100 MB RAM / storage (dictionary only), ~250 MB RAM / ~200 MB storage with `xsmall`, 512 MB+ free RAM / ~500 MB storage with `sweet-zenz-v1.2-small`.
+### 変換精度・速度ベンチマーク
 
-### Benchmarks
+Windows（`x86_64` AVX2+FMA 環境）での Q8 量子化 `zenz` 実測値:
 
-Measured on Windows (`x86_64` AVX2+FMA) with Q8 quantized `zenz` inference:
-
-| Configuration | `eval/everyday.tsv` (206 cases) | Mean latency | Max latency |
+| 構成 | `eval/everyday.tsv`（206 件） | 平均変換時間 | 最大変換時間 |
 |---|---|---|---|
-| Lattice only | 99.0% | ~0.13 ms | ~3.0 ms |
-| **+ zenz v3.1 xsmall (default)** | **97.6%** | **~4.6 ms** | **~19.2 ms** |
-| **+ sweet-zenz v1.2 small** | **99.0%** | **~14.2 ms** | **~81.5 ms** |
+| ラティスのみ | 99.0% | 約 0.13 ms | 約 3.0 ms |
+| **+ zenz v3.1 xsmall（既定）** | **97.6%** | **約 4.6 ms** | **約 19.2 ms** |
+| **+ sweet-zenz v1.2 small** | **99.0%** | **約 14.2 ms** | **約 81.5 ms** |
 
-On Mozc's `evaluation.tsv` (397 cases), Sweet IME scores **89.7%** Top-1 with `zenz` vs **76.8%** lattice-only (**74.6%** for Mozc OSS reference). You can also benchmark against [AJIMEE-Bench](https://github.com/azooKey/AJIMEE-Bench) with `sweet-cli data/system.dict eval-ajimee <evaluation_items.json>` (set `SWEET_ZENZ` to evaluate with a model).
+Mozc `evaluation.tsv`（397 件）では、ラティスのみ **76.8%** に対し `zenz` 併用で **89.7%**（参考: Mozc OSS **74.6%**）を達成しています。[AJIMEE-Bench](https://github.com/azooKey/AJIMEE-Bench) の評価も `sweet-cli data/system.dict eval-ajimee <evaluation_items.json>`（`SWEET_ZENZ` 指定可）で実行できます。
 
-## Platform Notes
+## プラットフォーム別の補足
 
 ### Windows
-- **Hot-swap updates:** The TSF shim supports one hot-swap to a new core per running application; restart the application to apply further updates.
-- **Installer preview:** Run `SweetIME-Setup.exe --preview` to preview the installer UI without making changes.
-- **Pre-release feedback:** Windows pre-release builds can offer [opt-in conversion feedback](../contrib/alpha-feedback/README.md).
+- **ホットスワップ更新**: 起動中のアプリごとに 1 回まで、アプリを再起動せずに新しいコアへ切り替えられます（それ以降の更新はアプリ再起動で反映）。
+- **インストーラーのプレビュー**: `SweetIME-Setup.exe --preview` でシステムを変更せずに画面を確認できます。
+- **プレリリース版フィードバック**: Windows のプレリリース版では[オプトインの変換フィードバック](../contrib/alpha-feedback/README.md)を利用できます。
 
 ### Linux (fcitx5)
-- **Installer options:** `install.sh` accepts `--prefix <dir>`, `--addon-dir <dir>`, and `--uninstall`.
-- **Automatic updates:** When fcitx5 starts, Sweet IME checks for a new release (at most once a day) and shows a desktop notification (`notify-send`). Clicking **更新する** downloads the archive, verifies its signed SHA-256 checksum, runs `install.sh` with the same locations through `pkexec` (polkit), and restarts fcitx5.
-- **Nix Flake / NixOS:** See the [README](../README.md#install) for the Flake and Cachix configuration. On non-NixOS with Nix, run `cachix use sweet-ime && nix build github:frost-1256/sweet-ime` to build into `./result`. Nix builds notify you of new releases but never update themselves.
+- **インストーラーのオプション**: `install.sh` は `--prefix <dir>`、`--addon-dir <dir>`、`--uninstall` に対応しています。
+- **自動更新**: fcitx5 の起動時に 1 日 1 回まで新しいリリースを確認し、デスクトップ通知（`notify-send`）で知らせます。通知または設定アプリの **更新する** を選ぶと、アーカイブをダウンロードして署名付き SHA-256 を検証し、`pkexec`（polkit）経由で同じ場所へ `install.sh` を実行して fcitx5 を再起動します。
+- **Nix Flake / NixOS**: Flake と Cachix の設定は [README](../README.md#インストール) を参照してください。NixOS 以外で Nix を使う場合は `cachix use sweet-ime && nix build github:frost-1256/sweet-ime` で `./result` にビルドできます。Nix ビルドはリリース通知のみ行い自動更新はしません。
 
-- **GNOME (Wayland):** GNOME does not support `wlr-layer-shell`, so the candidate window is rendered by the [Input Method Panel (KIMPanel)](https://extensions.gnome.org/extension/261/kimpanel/) GNOME Shell extension or fcitx5's classic UI instead of Sweet IME's own window; Sweet IME's candidate window themes do not apply there.
-- **Ubuntu (Snap Firefox):** The default Snap build of Firefox may show no preedit or commit text and place candidates at the window's top-left with any fcitx5 input method. Install the `.deb` build from [Mozilla's APT repository](https://support.mozilla.org/kb/install-firefox-linux) instead.
-- **Niri first-letter diagnostics:** If the first letter sometimes bypasses the IME after focusing a field on Niri, run `fcitx5 -r --verbose default=4,sweetime=5` and reproduce the issue. The `First letter after input-context activation` line reports the IME mode, modifier flags, and whether Sweet IME handled the event, without logging the letter itself.
+- **GNOME（Wayland）**: GNOME には `wlr-layer-shell` がないため、候補ウィンドウは Sweet IME 独自のものではなく [Input Method Panel (KIMPanel)](https://extensions.gnome.org/extension/261/kimpanel/) GNOME Shell 拡張機能または fcitx5 の classicui で表示されます。そのため Sweet IME の候補ウィンドウテーマは適用されません。
+- **Ubuntu（Snap 版 Firefox）**: 既定の Snap 版 Firefox では、どの fcitx5 IME でも変換中文字列や確定文字が出ない・候補がウィンドウ左上に寄る問題が起きることがあります。[Mozilla の APT リポジトリ](https://support.mozilla.org/kb/install-firefox-linux) から `.deb` 版を導入してください。
+- **Niri での最初の 1 文字の診断**: Niri で入力欄にフォーカスした直後、最初の文字が直接入力になる場合は、`fcitx5 -r --verbose default=4,sweetime=5` で起動してログを確認できます。`First letter after input-context activation` のログには入力モード・修飾キーの状態・Sweet IME がキーを処理したかが出ます（入力した文字自体は含まれません）。
 
 ### Android
-- **Simeji cloud conversion:** Optional (off by default, disabled in password/private fields; [Simeji privacy policy](https://simeji.me/privacy/)).
-- **Custom fonts:** Supports user-supplied TTF/OTF fonts.
-- **Flick layout:** See the [flick layout guide](../assets/android/flick-guide.png).
+- **Simeji クラウド変換**: 任意機能（既定オフ、パスワード欄・シークレット欄では無効。[Simeji プライバシーポリシー](https://simeji.me/privacy/)）。
+- **カスタムフォント**: 端末内の TTF / OTF フォントを指定できます。
+- **フリック配列**: [フリック配列ガイド](../assets/android/flick-guide.png)を参照してください。
 
-## Configuration Files & `config.txt`
+## 設定ファイル一覧・`config.txt` リファレンス
 
-| File | Windows (`%APPDATA%\SweetIME\`) | Linux (`$XDG_CONFIG_HOME/sweet-ime/`) | macOS (`~/Library/Application Support/SweetIME/`) |
+| ファイル | Windows (`%APPDATA%\SweetIME\`) | Linux (`$XDG_CONFIG_HOME/sweet-ime/`) | macOS (`~/Library/Application Support/SweetIME/`) |
 |---|---|---|---|
-| `config.txt` | General options | General options | General options |
-| `keymap.txt` | Key bindings | Key bindings | Key bindings |
-| `romaji.tsv` | Romaji table (Mozc compatible) | Romaji table | Romaji table |
-| `user_theme.txt` | Active custom user theme | Active custom user theme | — |
-| `user_themes.txt` | Saved named user themes | Saved named user themes | — |
-| `history.tsv` | Learned words | Learned words | Learned words |
-| `user_dict.tsv` | User dictionary (Mozc / MS IME compatible) | User dictionary | User dictionary |
-| `reports.tsv` | Conversion reports | Conversion reports | Conversion reports |
-| `apps.txt` | Per-app input modes | — | — |
+| `config.txt` | 一般設定 | 一般設定 | 一般設定 |
+| `keymap.txt` | キー割り当て | キー割り当て | キー割り当て |
+| `romaji.tsv` | ローマ字テーブル（Mozc 形式） | ローマ字テーブル | ローマ字テーブル |
+| `user_theme.txt` | 現在のユーザーテーマ | 現在のユーザーテーマ | — |
+| `user_themes.txt` | 名前付き保存ユーザーテーマ | 名前付き保存ユーザーテーマ | — |
+| `history.tsv` | 学習履歴 | 学習履歴 | 学習履歴 |
+| `user_dict.tsv` | ユーザー辞書（Mozc / MS IME 形式インポート対応） | ユーザー辞書 | ユーザー辞書 |
+| `reports.tsv` | 誤変換レポート | 誤変換レポート | 誤変換レポート |
+| `apps.txt` | アプリ別初期モード | — | — |
 | `zenz.swz` | `%LOCALAPPDATA%\SweetIME\` | `$XDG_DATA_HOME/sweet-ime/` | `~/Library/Application Support/SweetIME/` |
 
-Example `config.txt`:
+`config.txt` の例:
 
 ```ini
-live_conversion = on          # show converted text while typing
-live_debounce_ms = 0          # delay (ms, 0–500) before background neural live refinement
-suggestions = on              # show predictions while typing
-halfwidth_space = off         # insert ASCII space when Space is pressed while idle (on by default on Android)
-always_show_suggestions = off # show predictions even on 1-char readings
-simeji_cloud = off            # add Simeji kaomoji candidates on Space conversion (off in private mode/fields)
-show_typed_input = off        # show romaji beside the composition (Windows)
-neural = on                   # rerank with the zenz model when installed
-learning = on                 # learn from chosen candidates
-private_mode = off            # ignore learning and the user dictionary, store nothing typed
-mode_indicator = on           # show "あ" / "A" near the caret when switching input mode
+live_conversion = on          # ライブ変換
+live_debounce_ms = 0          # バックグラウンド AI ライブ変換の待機時間 (ms, 0〜500)
+suggestions = on              # 予測変換
+halfwidth_space = off         # 未入力時の Space で半角スペースを入力 (Android は既定 on)
+always_show_suggestions = off # 1 文字入力時などにも予測候補を表示
+simeji_cloud = off            # Space 変換に Simeji 顔文字候補を追加 (プライベート時は無効)
+show_typed_input = off        # 打ったローマ字を近くに表示 (Windows)
+neural = on                   # zenz モデルによる並べ替え
+learning = on                 # 選んだ候補の学習
+private_mode = off            # 学習・ユーザー辞書を使わず、入力内容を保存しない
+mode_indicator = on           # 入力モード切替時にカーソル付近へ「あ」/「A」を表示
 theme = default               # default, light, dark, sakura, matcha, midnight, lavender, dracula, adwaita, custom
-window_fade = on              # fade candidate window in/out and animate settings controls
+window_fade = on              # 候補ウィンドウのフェードと設定画面のアニメーション
 animation_speed = fast        # fast, normal, slow
-gaming_mode = off             # animated rainbow border (Windows / Linux)
-update_check = on             # check GitHub Releases
-dates = on                    # きょう / いま -> dates and times
-emoji = on                    # えがお -> 😊, かお -> kaomoji
+gaming_mode = off             # 虹色アニメーション枠線 (Windows / Linux)
+update_check = on             # GitHub Releases の更新確認
+dates = on                    # きょう / いま -> 日付・時刻候補
+emoji = on                    # えがお -> 😊, かお -> 顔文字
 calculator = on               # 1+2*3= -> 7
-undo_commit = on              # Ctrl+Backspace right after commit restores reading
-private_fields = on           # skip learning in password fields / private windows
-english_words = on            # convert common English words mid-sentence
-english_katakana = on         # prefer katakana loanword first (best -> ベスト)
-shift_one_word = on           # auto-end Shift-started English words when Japanese follows
-auto_low_load = on            # reduce CPU/memory usage automatically under heavy system load
+undo_commit = on              # 確定直後の Ctrl+Backspace で読みに戻す
+private_fields = on           # パスワード欄・シークレットウィンドウで学習しない
+english_words = on            # 文中の英単語変換
+english_katakana = on         # カタカナ語を優先表示 (best -> ベスト)
+shift_one_word = on           # Shift 英字入力を 1 単語で日本語へ戻す
+auto_low_load = on            # システム高負荷時に CPU・メモリ使用量を自動で抑える
 ```
