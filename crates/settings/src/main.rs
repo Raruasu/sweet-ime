@@ -242,6 +242,9 @@ impl App {
         page: Page,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         sweet_ui::setup(&cc.egui_ctx);
+        cc.egui_ctx.options_mut(|o| {
+            o.input_options.line_scroll_speed = appearance::wheel_scroll_points();
+        });
         paths::unprotect_user_files();
         #[cfg(windows)]
         if let Err(error) = paths::sync_app_container_settings() {

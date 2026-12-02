@@ -425,6 +425,39 @@ fn color(rgb: Rgb) -> Color32 {
     Color32::from_rgb(rgb.0, rgb.1, rgb.2)
 }
 
+/// Points scrolled per mouse wheel notch. egui scrolls 40 points per notch
+/// whatever the system says, which feels slow next to other apps. Scroll the
+/// system's lines per notch (3 by default) at 100/3 points each, the 100
+/// points per notch that browsers use.
+pub(super) fn wheel_scroll_points() -> f32 {
+    const POINTS_PER_LINE: f32 = 100.0 / 3.0;
+    wheel_scroll_lines() as f32 * POINTS_PER_LINE
+}
+
+fn wheel_scroll_lines() -> u32 {
+    #[cfg(windows)]
+    {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            SPI_GETWHEELSCROLLLINES, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
+        };
+        let mut lines = 0u32;
+        let read = unsafe {
+            SystemParametersInfoW(
+                SPI_GETWHEELSCROLLLINES,
+                0,
+                Some((&raw mut lines).cast()),
+                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+            )
+        };
+        // WHEEL_PAGESCROLL (u32::MAX) asks for a screen per notch; a
+        // generous line count is close enough for these short pages.
+        if read.is_ok() && lines > 0 {
+            return lines.min(12);
+        }
+    }
+    3
+}
+
 /// System accent color, using the Windows accent palette when available.
 pub(crate) fn system_accent(dark: bool) -> Color32 {
     #[cfg(windows)]
