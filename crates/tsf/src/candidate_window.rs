@@ -458,6 +458,17 @@ impl State {
             || self.anim_start.elapsed().as_secs_f32() * 1000.0 < SLIDE_MS
             || (self.fade_enabled && self.shown_at.elapsed().as_secs_f32() * 1000.0 < FADE_MS)
     }
+
+    /// Whether the visible window still has an intermediate size, which
+    /// happens when the resize ends between sampling and applying it.
+    fn pending_size(&self) -> bool {
+        let target_w = (self.size_to.0 * self.scale).round().max(1.0) as i32;
+        let target_h = (self.size_to.1 * self.scale).round().max(1.0) as i32;
+        self.visible
+            && self
+                .last_rect
+                .is_some_and(|(_, _, w, h)| w != target_w || h != target_h)
+    }
 }
 
 fn interpolate_size(from: (f32, f32), to: (f32, f32), elapsed_ms: f32) -> (f32, f32) {
@@ -1191,7 +1202,7 @@ impl CandidateWindow {
             }
             // The paint below draws a still window; frames are only needed
             // while something moves.
-            if with_state(self.hwnd, |st| st.animating()).unwrap_or(true) {
+            if with_state(self.hwnd, |st| st.animating() || st.pending_size()).unwrap_or(true) {
                 SetTimer(Some(self.hwnd), TIMER_ID, 8, None);
             }
             let _ = InvalidateRect(Some(self.hwnd), None, false);
@@ -1973,13 +1984,7 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
                     position_backdrop(hwnd, (x, y, w, h));
                 }
                 let animating = with_state(hwnd, |st| {
-                    let target_w = (st.size_to.0 * st.scale).round().max(1.0) as i32;
-                    let target_h = (st.size_to.1 * st.scale).round().max(1.0) as i32;
-                    let pending_size = st.visible
-                        && st
-                            .last_rect
-                            .is_some_and(|(_, _, w, h)| w != target_w || h != target_h);
-                    (st.visible || st.fading_out.is_some()) && (st.animating() || pending_size)
+                    (st.visible || st.fading_out.is_some()) && (st.animating() || st.pending_size())
                 })
                 .unwrap_or(false);
                 if !animating {
