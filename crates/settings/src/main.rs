@@ -24,6 +24,7 @@ mod single_instance;
 mod theme_page;
 mod update;
 mod update_ui;
+mod wheel;
 #[cfg(windows)]
 mod window_backdrop;
 
@@ -232,6 +233,7 @@ struct App {
     dict: dict_page::DictPage,
     reports: reports_page::ReportsSection,
     updater: update::Updater,
+    wheel: wheel::WheelEase,
     #[cfg(not(any(windows, target_os = "macos")))]
     notify_debug: update_ui::NotifyDebug,
 }
@@ -323,6 +325,7 @@ impl App {
             dict: dict_page::DictPage::new(),
             reports: reports_page::ReportsSection::new(),
             updater,
+            wheel: wheel::WheelEase::default(),
             #[cfg(not(any(windows, target_os = "macos")))]
             notify_debug: Default::default(),
         };
@@ -375,6 +378,10 @@ fn open_folder(dir: &std::path::Path) {
 }
 
 impl eframe::App for App {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        self.wheel.process(ctx, raw_input);
+    }
+
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         self.clear_color
     }
@@ -396,6 +403,9 @@ impl eframe::App for App {
         #[cfg(windows)]
         if let Some(page) = self.activation.take_page() {
             self.select_page(page);
+        }
+        if self.wheel.pending() {
+            ui.ctx().request_repaint();
         }
         self.updater.poll(ui.ctx());
         #[cfg(windows)]
