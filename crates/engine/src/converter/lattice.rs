@@ -1434,10 +1434,13 @@ impl Converter {
             {
                 class = PosClass::Functional;
             }
-            // A katakana word read as several pieces (テ, ー, ブ, ル) stays
-            // one word.
-            let continues_katakana = !w.surface.is_empty()
-                && w.surface.chars().all(katakana_char)
+            // A katakana word read as one-character pieces (テ, ー, ブ, ル)
+            // stays one word; whole katakana words (ビール, ワーイ) do not join.
+            let mut chars = w.surface.chars();
+            let continues_katakana = chars.next().is_some_and(katakana_char)
+                && chars.next().is_none()
+                && !w.learned
+                && !w.user
                 && prev_surface.ends_with(katakana_char);
             let start_new = if boundaries.contains(&pos) {
                 true
