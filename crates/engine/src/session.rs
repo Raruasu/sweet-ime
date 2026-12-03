@@ -304,6 +304,14 @@ impl Composing {
             && self.raw.ends_with(|ch: char| ch.is_ascii_alphabetic())
             && self.raw_spells(&self.kana())
         {
+            // ん typed as nn goes with both keys: deleting it from とーkん
+            // leaves the k waiting for a vowel, not a lone n.
+            if self.composer.pending().is_empty()
+                && self.composer.kana().ends_with('ん')
+                && self.raw.ends_with("nn")
+            {
+                self.raw.pop();
+            }
             self.raw.pop();
             self.composer.clear();
             self.composer.push_str(&self.raw);
