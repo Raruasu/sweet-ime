@@ -462,6 +462,9 @@ public final class SettingsActivity extends Activity {
         layout.addView(prefToggle("キーの記号",
                 "QWERTY 配列の文字キーに記号を表示し、長押しで入力します。数字の段がオンのときは q〜p にも記号が付きます。",
                 Prefs.KEY_SYMBOLS, false));
+        layout.addView(prefToggle("数字の欄はテンキー",
+                "電話番号や認証コードなど数字の入力欄では、テンキーで開きます。",
+                Prefs.NUMBER_PAD, true));
         layout.addView(choice("キーの高さ", new String[] {"低め", "標準", "高め"}, Prefs.KEY_HEIGHT, 1));
         layout.addView(choice("QWERTY の句読点キーの幅", new String[] {"細め", "標準", "広め"}, Prefs.PUNCTUATION_WIDTH, 1));
         LinearLayout feedback = card("押したときの反応");

@@ -95,6 +95,8 @@ public final class SweetIme extends InputMethodService implements KeyboardView.L
     private boolean fieldEnglish;
     private boolean fieldUrl;
     private boolean fieldPassword;
+    /** A number, phone, or date field: the keyboard can open on the number pad. */
+    private boolean fieldNumeric;
     private boolean composing;
     private int selectedCandidate = -1;
     private int composingLength;
@@ -609,6 +611,8 @@ public final class SweetIme extends InputMethodService implements KeyboardView.L
         if (clipboardPanel != null) clipboardPanel.setInputActive(false, privateField);
         clipboardOpen = false;
         emojiOpen = false;
+        fieldNumeric = cls == EditorInfo.TYPE_CLASS_NUMBER || cls == EditorInfo.TYPE_CLASS_PHONE
+                || cls == EditorInfo.TYPE_CLASS_DATETIME;
         fieldUrl = cls == EditorInfo.TYPE_CLASS_TEXT && variation == EditorInfo.TYPE_TEXT_VARIATION_URI;
         boolean address = fieldUrl || variation == EditorInfo.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
                 || variation == EditorInfo.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS;
@@ -664,7 +668,13 @@ public final class SweetIme extends InputMethodService implements KeyboardView.L
             keyboard.setEnglish(english);
             // A Shift tapped in the previous editor must not carry over.
             if (!restarting) keyboard.clearShift();
-            keyboard.showLetters();
+            // Apps restart the same editor while it is typed in (one-time
+            // codes, search boxes): keep the page the user switched to.
+            if (!restarting && fieldNumeric && Prefs.flag(this, Prefs.NUMBER_PAD, true)) {
+                keyboard.showNumbers();
+            } else if (!restarting) {
+                keyboard.showLetters();
+            }
         }
         updateKeys();
     }

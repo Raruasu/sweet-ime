@@ -431,10 +431,19 @@ final class KeyboardView extends View {
         }
     }
 
-    /** Back to the letters (after typing a symbol). */
+    /** Back to the letters (a new editor). */
     void showLetters() {
-        if (page != 0) {
-            page = 0;
+        showPage(0);
+    }
+
+    /** The number pad (a number, phone, or date field). */
+    void showNumbers() {
+        showPage(3);
+    }
+
+    private void showPage(int p) {
+        if (page != p) {
+            page = p;
             build();
             invalidate();
         }
