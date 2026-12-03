@@ -56,6 +56,8 @@ final class Updater {
     private static final int JOB_ID = 1;
     /** The release version in the update notification's extras. */
     private static final String EXTRA_VERSION = "io.github.sweetime.version";
+    /** Orders posting the update notification with withdrawing it on a skip. */
+    private static final Object NOTIFICATION_LOCK = new Object();
     private static final String CHANNEL = "update";
     private static final long CHECK_EVERY_MS = 20L * 3600 * 1000;
     /** A release APK is currently about 76 MB; refuse anything far larger. */
@@ -301,10 +303,14 @@ final class Updater {
         state(c).edit().putString("skip", version).apply();
         NotificationManager nm = c.getSystemService(NotificationManager.class);
         if (nm == null) return;
-        for (StatusBarNotification n : nm.getActiveNotifications()) {
-            if (n.getId() == JOB_ID
-                    && version.equals(n.getNotification().extras.getString(EXTRA_VERSION))) {
-                nm.cancel(JOB_ID);
+        // A newer release posted between the check and the cancel would
+        // be withdrawn too.
+        synchronized (NOTIFICATION_LOCK) {
+            for (StatusBarNotification n : nm.getActiveNotifications()) {
+                if (n.getId() == JOB_ID
+                        && version.equals(n.getNotification().extras.getString(EXTRA_VERSION))) {
+                    nm.cancel(JOB_ID);
+                }
             }
         }
     }
@@ -358,7 +364,7 @@ final class Updater {
         extras.putString(EXTRA_VERSION, r.version);
         PendingIntent skipIntent = PendingIntent.getBroadcast(c, 0, skip,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-        nm.notify(JOB_ID, new Notification.Builder(c, CHANNEL)
+        Notification n = new Notification.Builder(c, CHANNEL)
                 .setSmallIcon(android.R.drawable.stat_sys_download_done)
                 .setContentTitle("Sweet IME " + r.version + " があります")
                 .setContentText("タップして更新します")
@@ -368,7 +374,10 @@ final class Updater {
                         Icon.createWithResource(c, android.R.drawable.ic_menu_close_clear_cancel),
                         "このバージョンをスキップ", skipIntent).build())
                 .setAutoCancel(true)
-                .build());
+                .build();
+        synchronized (NOTIFICATION_LOCK) {
+            nm.notify(JOB_ID, n);
+        }
     }
 
     // ---- Download and install ----
