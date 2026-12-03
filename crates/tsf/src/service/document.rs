@@ -108,7 +108,8 @@ pub(super) fn update_document(
 
 /// Removes `text` just before the caret, if it is there (the commit being
 /// taken back). Returns whether it was.
-fn delete_before_caret(ctx: &ITfContext, ec: u32, text: &str) -> Result<bool> {
+/// The range of `text` right before the caret, if the document has it there.
+fn range_before_caret(ctx: &ITfContext, ec: u32, text: &str) -> Result<Option<ITfRange>> {
     let want: Vec<u16> = text.encode_utf16().collect();
     unsafe {
         let ins: ITfInsertAtSelection = ctx.cast()?;
@@ -119,9 +120,37 @@ fn delete_before_caret(ctx: &ITfContext, ec: u32, text: &str) -> Result<bool> {
         let mut buf = vec![0u16; want.len() + 1];
         let mut n = 0u32;
         range.GetText(ec, 0, &mut buf, &mut n)?;
-        if buf[..n as usize] != want[..] {
-            return Ok(false);
+        Ok((buf[..n as usize] == want[..]).then_some(range))
+    }
+}
+
+/// Whether the document has `text` right before the caret, with nothing
+/// selected (Backspace then deletes the selection).
+pub(super) fn commit_before_caret(ctx: &ITfContext, ec: u32, text: &str) -> bool {
+    selection_empty(ctx, ec) && range_before_caret(ctx, ec, text).ok().flatten().is_some()
+}
+
+fn selection_empty(ctx: &ITfContext, ec: u32) -> bool {
+    unsafe {
+        let mut sel = [TF_SELECTION::default()];
+        let mut fetched = 0u32;
+        if ctx
+            .GetSelection(ec, TF_DEFAULT_SELECTION, &mut sel, &mut fetched)
+            .is_err()
+            || fetched == 0
+        {
+            return false;
         }
+        std::mem::ManuallyDrop::into_inner(std::mem::take(&mut sel[0].range))
+            .is_some_and(|range| range.IsEmpty(ec).is_ok_and(|empty| empty.as_bool()))
+    }
+}
+
+fn delete_before_caret(ctx: &ITfContext, ec: u32, text: &str) -> Result<bool> {
+    let Some(range) = range_before_caret(ctx, ec, text)? else {
+        return Ok(false);
+    };
+    unsafe {
         range.SetText(ec, 0, &[])?;
         range.Collapse(ec, TF_ANCHOR_END)?;
         set_selection(ctx, ec, &range)?;

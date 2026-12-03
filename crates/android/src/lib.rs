@@ -432,11 +432,29 @@ impl Context {
 
     /// Restores an idle composition after the editor verified the commit.
     pub fn undo_commit(&mut self, text: &str) -> Option<String> {
+        self.take_back(text, Key::UndoCommit)
+    }
+
+    /// Whether Backspace should take back the last commit and delete its
+    /// last key (とーkん typed as to-kn): see `Session::backspace_reopens`.
+    pub fn backspace_reopens(&self) -> bool {
+        !self.private_field && self.session.backspace_reopens()
+    }
+
+    /// Backspace on such a commit, after the editor verified it.
+    pub fn reopen_commit(&mut self, text: &str) -> Option<String> {
+        if !self.backspace_reopens() {
+            return None;
+        }
+        self.take_back(text, Key::ReopenCommit)
+    }
+
+    fn take_back(&mut self, text: &str, key: Key) -> Option<String> {
         if self.private_field || self.session.undoable_commit() != Some(text) {
             return None;
         }
         let conv = converter()?;
-        if !self.session.handle(&conv, Key::UndoCommit) {
+        if !self.session.handle(&conv, key) {
             return None;
         }
         self.session.take_undo();
@@ -858,6 +876,18 @@ mod tests {
             ["", "かな", "2"]
         );
         assert!(c.undo_commit("かな").is_none());
+        c.reset();
+        // Backspace right after committing とーkん (トークン typed as to-kn)
+        // edits the reading again without its last key.
+        for ch in "to-kn".chars() {
+            c.key(ch as i32);
+        }
+        c.key(KEY_ENTER);
+        assert!(c.backspace_reopens());
+        let reopened = c.reopen_commit("とーkん").unwrap();
+        assert_eq!(reopened.split(FIELD).nth(1), Some("とーk"));
+        let completed = c.key('u' as i32).unwrap();
+        assert_eq!(completed.split(FIELD).nth(1), Some("とーく"));
         c.reset();
         // Space converts and shows the candidates at once; a digit then
         // commits and types the digit.

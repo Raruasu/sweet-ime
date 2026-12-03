@@ -56,6 +56,11 @@ uint32_t sweet_keyboard_state(SweetContext *ctx);
 const char *sweet_undoable_commit(SweetContext *ctx);
 /* Takes the last commit back into the reading; delete its text from the document first. */
 bool sweet_undo_commit(SweetContext *ctx);
+/* Whether Backspace should take back the last commit without its last key (a reading committed with
+   letters left in it, like とーkん). Verify that the text from sweet_undoable_commit is before the
+   caret, call sweet_reopen_commit, and delete that text only when it returns true. */
+bool sweet_backspace_reopens(SweetContext *ctx);
+bool sweet_reopen_commit(SweetContext *ctx);
 bool sweet_apply_live(SweetContext *ctx, bool allow_cloud);
 bool sweet_select_candidate(SweetContext *ctx, uint32_t index);
 void sweet_commit_all(SweetContext *ctx);
