@@ -543,6 +543,10 @@ impl TextService_Impl {
         if !self.allows_key(key) {
             return Ok(BOOL(0));
         }
+        if key == sweet_engine::Key::ReopenCommit && !self.commit_before_caret(pic.as_ref()) {
+            // The caret moved since the commit: Backspace is the application's.
+            return Ok(BOOL(0));
+        }
         let Some(conv) = crate::converter() else {
             return Ok(BOOL(0));
         };
@@ -600,6 +604,28 @@ impl TextService_Impl {
                 | sweet_engine::Key::Space
                 | sweet_engine::Key::HalfSpace
         )
+    }
+
+    /// Whether the document still has the last commit right before the caret.
+    fn commit_before_caret(&self, ctx: Option<&ITfContext>) -> bool {
+        let text = self
+            .st
+            .borrow()
+            .session
+            .undoable_commit()
+            .map(str::to_owned);
+        let (Some(ctx), Some(text)) = (ctx.cloned(), text) else {
+            return false;
+        };
+        let tid = self.st.borrow().tid;
+        let found = std::rc::Rc::new(std::cell::Cell::new(false));
+        let seen = found.clone();
+        let target = ctx.clone();
+        let read = edit::request(&ctx, tid, move |ec| {
+            seen.set(document::commit_before_caret(&target, ec, &text));
+            Ok(())
+        });
+        read.is_ok() && found.get()
     }
 
     /// Starts refining the live conversion in the background (reranker only).

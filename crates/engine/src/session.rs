@@ -751,21 +751,21 @@ impl Session {
     }
 
     /// Whether Backspace now should send [`Key::ReopenCommit`]: the last
-    /// commit can be taken back and is its reading as typed, with letters
-    /// left between kana. A converted commit (VRChatで) is not reopened.
+    /// commit can be taken back and keeps the letters that romaji left in its
+    /// reading, as typed, next to Japanese (とーkん, 今日wq). A commit that
+    /// spells a word in those letters (VRChatで for vrちゃtで) is not reopened.
     pub fn backspace_reopens(&self) -> bool {
+        let letters = |s: &str| -> String { s.chars().filter(char::is_ascii_alphabetic).collect() };
         self.last_commit
             .as_ref()
             .filter(|_| self.can_undo())
             .is_some_and(|last| {
+                let left = letters(&last.kana);
                 !last.literal
-                    && last.text == last.kana
+                    && !left.is_empty()
+                    && letters(&last.text) == left
+                    && !last.text.is_ascii()
                     && romaji::to_hiragana(&last.raw) == last.kana
-                    && last.kana.bytes().any(|b| b.is_ascii_alphabetic())
-                    && last
-                        .kana
-                        .chars()
-                        .any(|c| matches!(c, 'ぁ'..='ゖ' | 'ァ'..='ヺ'))
             })
     }
 

@@ -2704,8 +2704,22 @@ fn backspace_reopens_a_commit_with_letters_left_between_kana() {
     type_str(&mut s, &c, "unn");
     assert_eq!(s.preedit().text, "トークン");
 
-    // Converted or fully romaji commits stay as they are.
-    for input in ["konnnitiha", "github"] {
+    // The letters can follow converted text: 今日wq for こんにちわ.
+    s.reset();
+    type_str(&mut s, &c, "konnnitiwq");
+    assert!(s.handle(&c, Key::Enter));
+    let committed = s.take_commit();
+    assert!(committed.ends_with("wq"), "{committed}");
+    assert!(s.backspace_reopens());
+    assert!(s.handle(&c, Key::ReopenCommit));
+    assert_eq!(s.take_undo().as_deref(), Some(committed.as_str()));
+    assert!(s.preedit().text.ends_with('w'), "{}", s.preedit().text);
+    type_str(&mut s, &c, "a");
+    assert!(s.typed_input().ends_with("wa"), "{}", s.typed_input());
+
+    // Converted or fully romaji commits stay as they are, as does a word
+    // spelled in the letters (VRChatで).
+    for input in ["konnnitiha", "github", "vrchatde"] {
         s.reset();
         type_str(&mut s, &c, input);
         assert!(s.handle(&c, Key::Enter));

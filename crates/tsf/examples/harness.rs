@@ -1040,6 +1040,14 @@ fn main() -> Result<()> {
         h.key(0x1B);
         h.key(0x1B);
         h.clear();
+        // The caret moved since the commit: the application gets Backspace.
+        h.type_str("to-kn");
+        h.key(0x0D);
+        h.store.sel.set((3, 3));
+        let eaten = h.key(0x08);
+        check("backspace after the caret moved", format!("{eaten}"), "false", &mut fails);
+        check("backspace after the caret moved keeps the text", h.text(), "とーkん", &mut fails);
+        h.clear();
         // After an ordinary commit, the application gets Backspace.
         h.type_str("kyou");
         h.key(0x0D);
