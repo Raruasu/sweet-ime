@@ -215,7 +215,8 @@ pub unsafe extern "C" fn sweet_undo_commit(p: *mut SweetContext) -> bool {
 /// Whether Backspace should take back the last commit and delete its last
 /// key (a reading committed with letters left in it, like とーkん). The
 /// frontend then verifies the text from `sweet_undoable_commit` is before
-/// the caret, deletes it and calls `sweet_reopen_commit`.
+/// the caret, calls `sweet_reopen_commit`, and deletes the text when that
+/// succeeds.
 ///
 /// # Safety
 /// `p` is a live context.
@@ -228,7 +229,8 @@ pub unsafe extern "C" fn sweet_backspace_reopens(p: *mut SweetContext) -> bool {
     })
 }
 
-/// Takes the last commit back into the reading without its last key.
+/// Takes the last commit back into the reading without its last key. On
+/// success, the frontend deletes the text from `sweet_undoable_commit`.
 ///
 /// # Safety
 /// `p` is a live context.
