@@ -292,6 +292,10 @@ keyboard_states = []
 bus.add_signal_receiver(lambda *a: keyboard_states.append(tuple(bool(x) for x in a)),
                         signal_name="StateChanged", dbus_interface="io.github.sweetime.Keyboard1",
                         path="/sweetime/keyboard")
+keyboard_modes = []
+bus.add_signal_receiver(lambda japanese: keyboard_modes.append(bool(japanese)),
+                        signal_name="ModeChanged", dbus_interface="io.github.sweetime.Keyboard1",
+                        path="/sweetime/keyboard")
 deleted = []
 ic.connect_to_signal("DeleteSurroundingText", lambda offset, n: deleted.append((int(offset), int(n))))
 
@@ -344,9 +348,38 @@ check("undo refuses a changed document", bool(keyboard.Undo()), False)
 check("half space handled", bool(keyboard.HalfSpace()), True)
 pump()
 check("half space commits a space", state["commit"].endswith(" "), True)
+check("keyboard mode is Japanese", bool(keyboard.GetMode()), True)
+keyboard_modes.clear()
+check("set mode to direct input", bool(keyboard.SetMode(False)), True)
+pump()
+check("keyboard mode after SetMode(false)", bool(keyboard.GetMode()), False)
+check("ModeChanged after SetMode(false)", keyboard_modes[-1:], [False])
+check("direct input passes keys through", key("a"), False)
+check("set mode to Japanese", bool(keyboard.SetMode(True)), True)
+pump()
+check("ModeChanged after SetMode(true)", keyboard_modes[-1:], [True])
+check("set mode to the current mode", bool(keyboard.SetMode(True)), True)
+keyboard_modes.clear()
+# Keys Sweet IME handles itself (the harness keymap: LeftAlt off, RightAlt on).
+key_event("Alt_L")
+key_event("Alt_L", ALT, released=True)
+pump()
+check("ModeChanged after the off key", keyboard_modes[-1:], [False])
+check("keyboard mode after the off key", bool(keyboard.GetMode()), False)
+key_event("Alt_R")
+key_event("Alt_R", ALT, released=True)
+pump()
+check("ModeChanged after the on key", keyboard_modes[-1:], [True])
+# fcitx5 takes Zenkaku_Hankaku as its trigger key and switches input methods.
+key("Zenkaku_Hankaku")
+check("ModeChanged when fcitx5 switches away", keyboard_modes[-1:], [False])
+key("Zenkaku_Hankaku")
+check("ModeChanged when fcitx5 switches back", keyboard_modes[-1:], [True])
 controller.SetCurrentIM("keyboard-us")
 pump()
 check("keyboard state with another input method", keyboard_state(), (False, False, False))
+check("keyboard mode with another input method", bool(keyboard.GetMode()), False)
+check("set mode with another input method", bool(keyboard.SetMode(True)), False)
 check("kana variant with another input method", bool(keyboard.KanaVariant()), False)
 check("half space with another input method", bool(keyboard.HalfSpace()), False)
 check("undo with another input method", bool(keyboard.Undo()), False)

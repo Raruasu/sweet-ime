@@ -89,6 +89,8 @@ public:
     bool halfSpace();
     bool undo();
     std::tuple<bool, bool, bool> getState();
+    bool getMode();
+    bool setMode(bool japanese);
 
 private:
     SweetEngine *engine_;
@@ -97,9 +99,13 @@ private:
     FCITX_OBJECT_VTABLE_METHOD(halfSpace, "HalfSpace", "", "b");
     FCITX_OBJECT_VTABLE_METHOD(undo, "Undo", "", "b");
     FCITX_OBJECT_VTABLE_METHOD(getState, "GetState", "", "bbb");
+    FCITX_OBJECT_VTABLE_METHOD(getMode, "GetMode", "", "b");
+    FCITX_OBJECT_VTABLE_METHOD(setMode, "SetMode", "b", "b");
 
 public:
     FCITX_OBJECT_VTABLE_SIGNAL(stateChanged, "StateChanged", "bbb");
+    // Japanese input (true) or direct input (false).
+    FCITX_OBJECT_VTABLE_SIGNAL(modeChanged, "ModeChanged", "b");
 };
 
 /// An entry in the status area, which the tray icon's right-click menu
@@ -283,6 +289,7 @@ public:
         }
         ic->updateUserInterface(fcitx::UserInterfaceComponent::StatusArea);
         notifyKeyboardState(ic, true);
+        notifyKeyboardMode(ic, true);
     }
 
     void deactivate(const fcitx::InputMethodEntry &, fcitx::InputContextEvent &event) override {
@@ -298,6 +305,7 @@ public:
         }
         // Sweet IME no longer handles this context.
         sendKeyboardState({false, false, false}, true);
+        sendKeyboardMode(false, true);
     }
 
     void reset(const fcitx::InputMethodEntry &, fcitx::InputContextEvent &event) override {
@@ -310,6 +318,7 @@ public:
             updateUI(ic, ctx);
         }
         notifyKeyboardState(ic, true);
+        notifyKeyboardMode(ic, true);
     }
 
     std::string subModeLabelImpl(const fcitx::InputMethodEntry &, fcitx::InputContext &ic) override {
@@ -400,6 +409,40 @@ public:
         return true;
     }
 
+    bool keyboardMode() {
+        auto *ic = keyboardTarget();
+        return ic && sweet_is_open(state(ic)->ctx());
+    }
+
+    bool keyboardSetMode(bool japanese) {
+        auto *ic = keyboardTarget();
+        if (!ic) {
+            return false;
+        }
+        // As the status area menu's ローマ字 and 直接入力 do.
+        setMode(ic, japanese);
+        return sweet_is_open(state(ic)->ctx()) == japanese;
+    }
+
+    /// Sends ModeChanged for `ic` when its mode differs from the last one
+    /// sent, or always with `force` (the focused context changed).
+    void notifyKeyboardMode(fcitx::InputContext *ic, bool force) {
+        if (ic != instance_->mostRecentInputContext()) {
+            return;
+        }
+        sendKeyboardMode(keyboardMode(), force);
+    }
+
+    void sendKeyboardMode(bool japanese, bool force) {
+        if (!force && lastKeyboardMode_ == japanese) {
+            return;
+        }
+        lastKeyboardMode_ = japanese;
+        if (keyboardService_.isRegistered()) {
+            keyboardService_.modeChanged(japanese);
+        }
+    }
+
     std::tuple<bool, bool, bool> keyboardState() {
         auto *ic = keyboardTarget();
         if (!ic) {
@@ -467,6 +510,7 @@ private:
     void modeChanged(fcitx::InputContext *ic, SweetContext *ctx) {
         ic->updateUserInterface(fcitx::UserInterfaceComponent::StatusArea);
         updateMenu(ic);
+        notifyKeyboardMode(ic, false);
         // The "show input mode" setting controls this popup badge, like
         // the caret badge on Windows. The panel label stays as it is.
         if (sweet_mode_indicator(ctx)) {
@@ -640,6 +684,7 @@ private:
     std::unique_ptr<fcitx::HandlerTableEntry<fcitx::EventHandler>> panelWatcher_;
     SweetKeyboardService keyboardService_{this};
     std::optional<std::tuple<bool, bool, bool>> lastKeyboardState_;
+    std::optional<bool> lastKeyboardMode_;
     SweetMenuAction romanAction_{
         "ローマ字", [this](fcitx::InputContext *ic) { setMode(ic, true); },
         [this](fcitx::InputContext *ic) { return isOpen(ic); }};
@@ -754,6 +799,10 @@ bool SweetKeyboardService::halfSpace() { return engine_->keyboardSpecial(SWEET_S
 bool SweetKeyboardService::undo() { return engine_->keyboardUndo(); }
 
 std::tuple<bool, bool, bool> SweetKeyboardService::getState() { return engine_->keyboardState(); }
+
+bool SweetKeyboardService::getMode() { return engine_->keyboardMode(); }
+
+bool SweetKeyboardService::setMode(bool japanese) { return engine_->keyboardSetMode(japanese); }
 
 class SweetEngineFactory : public fcitx::AddonFactory {
 public:
