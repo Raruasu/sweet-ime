@@ -614,12 +614,12 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Require the tagged commit to be the current main commit
+      - name: Require the tagged commit to be in main history
         env:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          if [[ "$GITHUB_SHA" != "$(git rev-parse origin/main)" ]]; then
-            echo "::error::$RELEASE_TAG must point to the current main commit."
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::$RELEASE_TAG must point to a commit in main history."
             exit 1
           fi
 
