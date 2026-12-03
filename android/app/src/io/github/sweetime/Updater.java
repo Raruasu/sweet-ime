@@ -54,8 +54,6 @@ final class Updater {
     static final String EXTRA_INSTALL_TOKEN = "io.github.sweetime.INSTALL_TOKEN";
 
     private static final int JOB_ID = 1;
-    /** The release version in the update notification's extras. */
-    private static final String EXTRA_VERSION = "io.github.sweetime.version";
     /** Orders posting the update notification with withdrawing it on a skip. */
     private static final Object NOTIFICATION_LOCK = new Object();
     private static final String CHANNEL = "update";
@@ -298,20 +296,16 @@ final class Updater {
         return state(c).getString("skip", "");
     }
 
-    /** Skips `version` and withdraws its notification (not a newer one's). */
+    /**
+     * Skips `version` and withdraws its notification, which is tagged with
+     * its version: a newer release's stays, and one still being posted goes.
+     */
     static void skip(Context c, String version) {
         state(c).edit().putString("skip", version).apply();
         NotificationManager nm = c.getSystemService(NotificationManager.class);
         if (nm == null) return;
-        // A newer release posted between the check and the cancel would
-        // be withdrawn too.
         synchronized (NOTIFICATION_LOCK) {
-            for (StatusBarNotification n : nm.getActiveNotifications()) {
-                if (n.getId() == JOB_ID
-                        && version.equals(n.getNotification().extras.getString(EXTRA_VERSION))) {
-                    nm.cancel(JOB_ID);
-                }
-            }
+            nm.cancel(version, JOB_ID);
         }
     }
 
@@ -360,8 +354,6 @@ final class Updater {
         Intent skip = new Intent(c, UpdateSkipReceiver.class)
                 .setData(Uri.fromParts("version", r.version, null))
                 .putExtra(UpdateSkipReceiver.EXTRA_VERSION, r.version);
-        android.os.Bundle extras = new android.os.Bundle();
-        extras.putString(EXTRA_VERSION, r.version);
         PendingIntent skipIntent = PendingIntent.getBroadcast(c, 0, skip,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         Notification n = new Notification.Builder(c, CHANNEL)
@@ -369,7 +361,6 @@ final class Updater {
                 .setContentTitle("Sweet IME " + r.version + " があります")
                 .setContentText("タップして更新します")
                 .setContentIntent(pi)
-                .addExtras(extras)
                 .addAction(new Notification.Action.Builder(
                         Icon.createWithResource(c, android.R.drawable.ic_menu_close_clear_cancel),
                         "このバージョンをスキップ", skipIntent).build())
@@ -378,7 +369,13 @@ final class Updater {
         synchronized (NOTIFICATION_LOCK) {
             // Skipped while the check ran.
             if (r.version.equals(skipped(c))) return;
-            nm.notify(JOB_ID, n);
+            // One update notification: an older release's gives way.
+            for (StatusBarNotification old : nm.getActiveNotifications()) {
+                if (old.getId() == JOB_ID && !r.version.equals(old.getTag())) {
+                    nm.cancel(old.getTag(), JOB_ID);
+                }
+            }
+            nm.notify(r.version, JOB_ID, n);
         }
     }
 
