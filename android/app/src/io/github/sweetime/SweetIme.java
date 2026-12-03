@@ -95,7 +95,7 @@ public final class SweetIme extends InputMethodService implements KeyboardView.L
     private boolean fieldEnglish;
     private boolean fieldUrl;
     private boolean fieldPassword;
-    /** A number, phone, or date field: the keyboard opens on the number pad. */
+    /** A number, phone, or date field: the keyboard can open on the number pad. */
     private boolean fieldNumeric;
     private boolean composing;
     private int selectedCandidate = -1;
@@ -670,7 +670,7 @@ public final class SweetIme extends InputMethodService implements KeyboardView.L
             if (!restarting) keyboard.clearShift();
             // Apps restart the same editor while it is typed in (one-time
             // codes, search boxes): keep the page the user switched to.
-            if (fieldNumeric) {
+            if (fieldNumeric && Prefs.flag(this, Prefs.NUMBER_PAD, true)) {
                 keyboard.showNumbers();
             } else if (!restarting) {
                 keyboard.showLetters();
