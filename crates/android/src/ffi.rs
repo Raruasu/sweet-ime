@@ -50,6 +50,23 @@ pub extern "system" fn Java_io_github_sweetime_Native_init(
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_sweetime_Native_resolveEngineOptions(
+    mut env: JNIEnv,
+    _: JClass,
+    path: JString,
+) -> jstring {
+    let path = to_string(&mut env, &path);
+    let resolved = guard(None, || {
+        Some(
+            sweet_engine::paths::read_options(Path::new(&path))
+                .unwrap_or_default()
+                .to_text(),
+        )
+    });
+    to_java(&mut env, resolved)
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_io_github_sweetime_Native_create(_: JNIEnv, _: JClass) -> jlong {
     guard(0, || Box::into_raw(Box::new(Context::new())) as jlong)
 }

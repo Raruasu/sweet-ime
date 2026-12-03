@@ -38,6 +38,9 @@ final class Native {
     /** Loads the dictionary; per-user files go under filesDir. */
     static native boolean init(String dictPath, String filesDir);
 
+    /** Resolves config.txt values using the engine defaults. */
+    static native String resolveEngineOptions(String path);
+
     static native long create();
 
     static native void free(long ctx);

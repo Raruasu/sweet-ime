@@ -394,12 +394,41 @@ pub struct Session {
     undo: Option<String>,
     /// A commit just reported (see [`Session::take_report`]).
     report: Option<crate::reports::Report>,
-    /// First-candidate text captured after a pick changed the selection.
-    /// `Some(None)` means the pick explicitly cleared it.
-    pending_original: Option<Option<String>>,
-    /// Feedback eligibility captured after a pick changed the selection.
-    pending_feedback_eligible: Option<bool>,
+    /// Feedback to use in place of the pre-key snapshot after a candidate pick.
+    pending_feedback: Option<CommitFeedback>,
     simeji_request: Option<u64>,
+}
+
+struct CommitSnapshot {
+    kana: String,
+    raw: String,
+    literal: bool,
+    commit_start: usize,
+    restricted: bool,
+    feedback: CommitFeedback,
+}
+
+enum CommitFeedback {
+    Ineligible,
+    Eligible { original_candidate: Option<String> },
+}
+
+impl CommitFeedback {
+    fn capture(allowed: bool, conversion: Option<&Converting>) -> Self {
+        if !allowed
+            || conversion.is_some_and(|cv| {
+                cv.segs
+                    .iter()
+                    .any(|seg| seg.predicted || seg.cloud.contains(&seg.selected))
+            })
+        {
+            return Self::Ineligible;
+        }
+        let original_candidate = conversion
+            .filter(|cv| cv.segs.iter().any(|seg| seg.selected != 0))
+            .map(|cv| cv.segs.iter().map(|seg| seg.cands[0].as_str()).collect());
+        Self::Eligible { original_candidate }
+    }
 }
 
 /// What a commit replaced, to restore it.
@@ -411,8 +440,7 @@ struct LastCommit {
     reportable: bool,
     /// The composition was typed under restriction (see `Composing::private`).
     private: bool,
-    feedback_eligible: bool,
-    original_candidate: Option<String>,
+    feedback: CommitFeedback,
 }
 
 impl Default for Session {
@@ -435,8 +463,7 @@ impl Session {
             last_commit: None,
             undo: None,
             report: None,
-            pending_original: None,
-            pending_feedback_eligible: None,
+            pending_feedback: None,
             simeji_request: None,
         }
     }
@@ -614,7 +641,7 @@ impl Session {
     /// (e.g. a mouse click). Returns whether anything changed.
     pub fn select_candidate(&mut self, conv: &Converter, index: usize) -> bool {
         self.cancel_simeji();
-        let before = self.commit_state();
+        let before = self.commit_snapshot();
         let changed = if self.conv.is_none() {
             // Suggestion list: commit the prediction directly.
             match self.comp.suggestions.get(index).cloned() {
@@ -624,7 +651,7 @@ impl Session {
                     self.reset();
                     // A prediction/suggestion pick is not a confirmed
                     // conversion; do not report it as feedback.
-                    self.pending_feedback_eligible = Some(false);
+                    self.pending_feedback = Some(CommitFeedback::Ineligible);
                     true
                 }
                 None => false,
@@ -643,7 +670,7 @@ impl Session {
 
     /// Commits the frontend's choice of surface for the current reading.
     pub fn commit_as(&mut self, text: &str) {
-        let before = self.commit_state();
+        let before = self.commit_snapshot();
         self.commit.push_str(text);
         self.reset();
         self.remember_commit(before);
@@ -663,7 +690,7 @@ impl Session {
     /// Selects candidate `idx` of the focused segment, closes the window and
     /// moves on (committing after the last segment).
     fn choose(&mut self, conv: &Converter, idx: usize) -> bool {
-        let restricted = self.is_restricted();
+        let feedback_allowed = self.capture_feedback && !self.is_restricted();
         let cv = self.conv.as_mut().unwrap();
         let s = &mut cv.segs[cv.focus];
         if idx >= s.cands.len() {
@@ -671,25 +698,12 @@ impl Session {
         }
         s.selected = idx;
         cv.window = false;
-        // The pick has changed the selection, so the first-candidate snapshot
-        // taken before this call is stale. Capture it now, while the
-        // conversion still exists, for the commit this call is about to make.
-        let predicted = cv
-            .segs
-            .iter()
-            .any(|seg| seg.predicted || seg.cloud.contains(&seg.selected));
-        self.pending_original = Some(
-            (self.capture_feedback
-                && !restricted
-                && !predicted
-                && cv.segs.iter().any(|seg| seg.selected != 0))
-            .then(|| cv.segs.iter().map(|seg| seg.cands[0].as_str()).collect()),
-        );
-        self.pending_feedback_eligible =
-            Some(self.capture_feedback && !restricted && !predicted);
         if cv.focus + 1 < cv.segs.len() {
             cv.focus += 1;
         } else {
+            // Capture feedback after changing the selection and before the
+            // commit clears the conversion.
+            self.pending_feedback = Some(CommitFeedback::capture(feedback_allowed, Some(cv)));
             self.commit_conversion(conv);
         }
         true
@@ -757,10 +771,15 @@ impl Session {
     /// when the user chose an alternative.
     pub fn conversion_feedback(&self, committed: &str) -> Option<(&str, &str, Option<&str>)> {
         let last = self.last_commit.as_ref()?;
-        (self.capture_feedback && last.feedback_eligible && last.reportable && !last.literal
+        let CommitFeedback::Eligible { original_candidate } = &last.feedback else {
+            return None;
+        };
+        (self.capture_feedback
+            && last.reportable
+            && !last.literal
             && last.text == committed
-            && (last.text != last.kana || last.original_candidate.is_some()))
-        .then_some((&last.kana, &last.text, last.original_candidate.as_deref()))
+            && (last.text != last.kana || original_candidate.is_some()))
+        .then_some((&last.kana, &last.text, original_candidate.as_deref()))
     }
 
     /// Text to remove before the caret: the commit that
@@ -821,7 +840,7 @@ impl Session {
         {
             return self.handle_key(conv, key);
         }
-        let before = self.commit_state();
+        let before = self.commit_snapshot();
         let consumed = self.handle_key(conv, key);
         self.remember_commit(before);
         // The key may have committed the old composition and started a new one.
@@ -829,54 +848,34 @@ impl Session {
         consumed
     }
 
-    fn commit_state(&self) -> (String, String, bool, usize, Option<String>, bool, bool) {
-        let predicted = self.conv.as_ref().is_some_and(|cv| {
-            cv.segs
-                .iter()
-                .any(|seg| seg.predicted || seg.cloud.contains(&seg.selected))
-        });
-        let original_candidate = self.conv.as_ref().filter(|cv| {
-            self.capture_feedback
-                && !self.is_restricted()
-                && !cv.segs.iter().any(|seg| seg.predicted || seg.cloud.contains(&seg.selected))
-                && cv.segs.iter().any(|seg| seg.selected != 0)
-        }).map(|cv| cv.segs.iter().map(|seg| seg.cands[0].as_str()).collect());
-        (
+    fn commit_snapshot(&self) -> CommitSnapshot {
+        // Committing ends the composition and its restriction.
+        let restricted = self.is_restricted();
+        CommitSnapshot {
             // A live typo correction commits the corrected reading, so use
             // that reading for feedback rather than the raw composition.
-            self.comp.live_kana(),
-            self.comp.raw.clone(),
-            self.comp.literal,
-            self.commit.len(),
-            original_candidate,
-            self.capture_feedback && !self.is_restricted() && !predicted,
-            // Committing ends the composition, and with it its restriction.
-            self.is_restricted(),
-        )
+            kana: self.comp.live_kana(),
+            raw: self.comp.raw.clone(),
+            literal: self.comp.literal,
+            commit_start: self.commit.len(),
+            restricted,
+            feedback: CommitFeedback::capture(
+                self.capture_feedback && !restricted,
+                self.conv.as_ref(),
+            ),
+        }
     }
 
-    fn remember_commit(
-        &mut self,
-        (kana, raw, literal, commit_start, mut original_candidate, state_eligible, restricted): (
-            String,
-            String,
-            bool,
-            usize,
-            Option<String>,
-            bool,
-            bool,
-        ),
-    ) {
-        // A click or number-key pick captured the first candidates and the
-        // final eligibility after changing the selection; it supersedes the
-        // pre-key snapshot. `Some(None)` explicitly clears an earlier value.
-        if let Some(pending) = self.pending_original.take() {
-            original_candidate = pending;
-        }
-        let feedback_eligible = self
-            .pending_feedback_eligible
-            .take()
-            .unwrap_or(state_eligible);
+    fn remember_commit(&mut self, before: CommitSnapshot) {
+        let CommitSnapshot {
+            kana,
+            raw,
+            literal,
+            commit_start,
+            restricted,
+            feedback,
+        } = before;
+        let feedback = self.pending_feedback.take().unwrap_or(feedback);
         if self.commit.len() > commit_start && !self.is_active() && !kana.is_empty() {
             self.last_commit = Some(LastCommit {
                 text: self.commit[commit_start..].to_string(),
@@ -885,8 +884,7 @@ impl Session {
                 literal,
                 reportable: !restricted,
                 private: restricted,
-                feedback_eligible,
-                original_candidate,
+                feedback,
             });
         }
     }

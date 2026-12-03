@@ -108,6 +108,7 @@ pub(super) fn casual_phrases(
         ("もうそろ", "そろそろ"),
         ("あーね", "ああ"),
         ("りょ", "ああ"),
+        ("うん", "うん"),
     ]
     .into_iter()
     .find(|(reading, _)| {

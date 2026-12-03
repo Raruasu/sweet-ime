@@ -392,9 +392,13 @@ pub fn zenz_file() -> Option<PathBuf> {
 /// Reads the settings file; defaults when missing or unreadable.
 pub fn load_options() -> crate::Options {
     settings_read_path("config.txt")
-        .and_then(|p| read_setting(&p).ok())
-        .map(|t| crate::Options::parse(&t))
+        .and_then(|p| read_options(&p).ok())
         .unwrap_or_default()
+}
+
+/// Reads engine options from an explicit settings file.
+pub fn read_options(path: &std::path::Path) -> std::io::Result<crate::Options> {
+    read_setting(path).map(|text| crate::Options::parse(&text))
 }
 
 /// Writes the settings file.
