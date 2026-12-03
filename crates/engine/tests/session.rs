@@ -2701,15 +2701,3 @@ fn backspace_after_a_stray_letter_deletes_the_last_character_shown() {
         assert_eq!(s.preedit().text, "トークン");
     }
 }
-
-#[test]
-fn probe_bs() {
-    let Some(c) = converter() else { return };
-    for (input, n) in [("githyb", 2), ("anthorpic", 5), ("saisiylono,", 4)] {
-        let mut s = Session::new();
-        type_str(&mut s, &c, input);
-        let mut seq = vec![s.preedit().text];
-        for _ in 0..n { s.handle(&c, Key::Backspace); seq.push(s.preedit().text); }
-        println!("{input}: {seq:?} typed={}", s.typed_input());
-    }
-}
