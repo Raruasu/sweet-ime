@@ -1,12 +1,15 @@
 //! Words from the SudachiDict lexicon sources (Apache-2.0), added to the Mozc
-//! dictionary where it has no such word: newer words (リスキリング, 線状降水帯)
-//! and names of works and products (呪術廻戦, ちいかわ).
+//! dictionary where it has no such word: newer words (リスキリング, 線状降水帯),
+//! names of works and products (呪術廻戦, ちいかわ), full names of people
+//! (浜辺美波, 久保建英), and place names.
 //!
 //! Sudachi's costs are for morphological analysis and do not follow how
 //! often a word is used, so each added word gets a fixed cost by the lexicon
-//! it comes from. Person and place names, spelling variants, lowercase
-//! English words, other readings of words Mozc already has, and words in
-//! older kanji spellings (昼御飯 for 昼ご飯, 彼方側 for あちら側) are left out.
+//! it comes from. Family and given names alone, which add rare readings of
+//! common words (一豹 for いっぴょう), spelling variants, lowercase English
+//! words, names in English letters (mostly bands), addresses (あきる野市牛沼),
+//! other readings of words Mozc already has, and words in older kanji
+//! spellings (昼御飯 for 昼ご飯, 彼方側 for あちら側) are left out.
 
 use anyhow::{Context, Result};
 use std::collections::HashSet;
@@ -23,18 +26,43 @@ const LEXICONS: [(&str, i16); 3] = [
     ("notcore_lex.csv", 8100),
 ];
 
-/// Sudachi parts of speech (POS1, POS2, POS3) and the Mozc feature used for
+/// Sudachi parts of speech (POS1 to POS4) and the Mozc feature used for
 /// them.
-const PARTS: [(&str, &str); 8] = [
-    ("名詞,普通名詞,一般", "名詞,一般,*,*,*,*,*"),
-    ("名詞,普通名詞,サ変可能", "名詞,サ変接続,*,*,*,*,*"),
-    ("名詞,普通名詞,サ変形状詞可能", "名詞,サ変接続,*,*,*,*,*"),
-    ("名詞,普通名詞,形状詞可能", "名詞,形容動詞語幹,*,*,*,*,*"),
-    ("名詞,普通名詞,副詞可能", "名詞,副詞可能,*,*,*,*,*"),
-    ("名詞,普通名詞,助数詞可能", "名詞,一般,*,*,*,*,*"),
-    ("名詞,固有名詞,一般", "名詞,固有名詞,一般,*,*,*,*"),
-    ("感動詞,一般,*", "感動詞,*,*,*,*,*,*"),
+const PARTS: [(&str, &str); 11] = [
+    ("名詞,普通名詞,一般,*", "名詞,一般,*,*,*,*,*"),
+    ("名詞,普通名詞,サ変可能,*", "名詞,サ変接続,*,*,*,*,*"),
+    ("名詞,普通名詞,サ変形状詞可能,*", "名詞,サ変接続,*,*,*,*,*"),
+    ("名詞,普通名詞,形状詞可能,*", "名詞,形容動詞語幹,*,*,*,*,*"),
+    ("名詞,普通名詞,副詞可能,*", "名詞,副詞可能,*,*,*,*,*"),
+    ("名詞,普通名詞,助数詞可能,*", "名詞,一般,*,*,*,*,*"),
+    ("名詞,固有名詞,一般,*", "名詞,固有名詞,一般,*,*,*,*"),
+    ("感動詞,一般,*,*", "感動詞,*,*,*,*,*,*"),
+    ("名詞,固有名詞,人名,一般", "名詞,固有名詞,人名,一般,*,*,*"),
+    ("名詞,固有名詞,地名,一般", "名詞,固有名詞,地域,一般,*,*,*"),
+    ("名詞,固有名詞,地名,国", "名詞,固有名詞,地域,国,*,*,*"),
 ];
+
+/// A full name (浜辺美波): its long reading rarely spells other words, so it
+/// costs this much less than the lexicon's words to come before the family
+/// and given names read separately (浜辺みなみ). Twice as much puts names in
+/// front of ordinary words (ジロット for じろっと).
+const FULL_NAME_BONUS: i16 = 1000;
+
+/// Whether a part of speech names a person or a place.
+fn is_name(pos: &str) -> bool {
+    pos.starts_with("名詞,固有名詞,人名") || pos.starts_with("名詞,固有名詞,地名")
+}
+
+/// Whether a place name is an address: a place inside a prefecture, city,
+/// ward, town, village or county (あきる野市牛沼), which is not typed as one
+/// word.
+fn is_address(surface: &str) -> bool {
+    let chars: Vec<char> = surface.chars().collect();
+    chars.len() > 2
+        && chars[1..chars.len() - 1]
+            .iter()
+            .any(|c| "都道府県市区町村郡".contains(*c))
+}
 
 /// Kanji spellings that are now written in kana (御飯 for ご飯, 此方 for
 /// こちら); Mozc has the words in the usual spelling.
@@ -71,7 +99,7 @@ pub fn words(dir: &Path, features: &[String], entries: &[SourceEntry]) -> Result
             if f.len() < 13 || f[1] == "-1" {
                 continue;
             }
-            let pos = format!("{},{},{}", f[5], f[6], f[7]);
+            let pos = format!("{},{},{},{}", f[5], f[6], f[7], f[8]);
             let Some(&(_, id)) = ids.iter().find(|(p, _)| *p == pos) else {
                 continue;
             };
@@ -86,12 +114,15 @@ pub fn words(dir: &Path, features: &[String], entries: &[SourceEntry]) -> Result
             };
             if reading.chars().count() < MIN_READING
                 || !usable(&surface)
+                || (is_name(&pos) && surface.is_ascii())
+                || (pos.starts_with("名詞,固有名詞,地名") && is_address(&surface))
                 || OLD_SPELLINGS.iter().any(|old| surface.contains(old))
                 || surfaces.contains(surface.as_str())
                 || !seen.insert((reading.clone(), surface.clone()))
             {
                 continue;
             }
+            let cost = if pos == "名詞,固有名詞,人名,一般" { cost - FULL_NAME_BONUS } else { cost };
             out.push(SourceEntry {
                 reading,
                 lid: id,
@@ -192,6 +223,15 @@ mod tests {
         assert_eq!(f.len(), 13);
         assert_eq!(f[11], "ボーリング");
         assert_eq!(f[12], "ボーリング,名詞,普通名詞");
+    }
+
+    #[test]
+    fn tells_addresses_from_place_names() {
+        assert!(is_address("あきる野市牛沼"));
+        assert!(is_address("いすみ市岬町東小高"));
+        assert!(!is_address("軽井沢"));
+        assert!(!is_address("あきる野市"));
+        assert!(!is_address("荒川"));
     }
 
     #[test]
