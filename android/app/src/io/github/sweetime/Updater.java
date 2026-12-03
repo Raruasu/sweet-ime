@@ -376,6 +376,8 @@ final class Updater {
                 .setAutoCancel(true)
                 .build();
         synchronized (NOTIFICATION_LOCK) {
+            // Skipped while the check ran.
+            if (r.version.equals(skipped(c))) return;
             nm.notify(JOB_ID, n);
         }
     }
