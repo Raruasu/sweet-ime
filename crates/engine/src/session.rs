@@ -258,9 +258,10 @@ impl Composing {
         if !self.raw.bytes().all(|b| b.is_ascii_alphabetic()) {
             return None;
         }
-        // Japanese followed by laughter (くさwww), not one word.
+        // Japanese followed by laughter (くさwww), not one word. One w
+        // ends English words (show reads しょw).
         let body = reading.trim_end_matches('w');
-        if body.len() < reading.len()
+        if reading.len() - body.len() >= 2
             && !body.is_empty()
             && !body.bytes().any(|b| b.is_ascii_alphabetic())
         {

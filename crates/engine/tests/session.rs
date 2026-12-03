@@ -2677,4 +2677,11 @@ fn repeated_w_stays_laughter_after_japanese() {
         s.handle(&c, Key::Enter);
         assert_eq!(s.take_commit(), expected);
     }
+    // One w ends English words.
+    for word in ["show", "window", "know"] {
+        let mut s = Session::new();
+        type_str(&mut s, &c, word);
+        s.handle(&c, Key::Enter);
+        assert_eq!(s.take_commit(), word);
+    }
 }
