@@ -374,6 +374,7 @@ final class EmojiPanel extends LinearLayout {
             // hides the candidate bar's back button); space and delete are
             // custom actions.
             setFocusable(true);
+            setClickable(true);
             setContentDescription("キーボードに戻る");
             setAccessibilityDelegate(new AccessibilityDelegate() {
                 @Override
