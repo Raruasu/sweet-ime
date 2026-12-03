@@ -1293,7 +1293,8 @@ impl Converter {
 
     /// Group words into bunsetsu. If `boundaries` is non-empty the segments
     /// are exactly the given spans.
-    fn segment(&self, words: Vec<Word>, boundaries: &[usize]) -> Vec<Segment> {
+    fn segment(&self, mut words: Vec<Word>, boundaries: &[usize]) -> Vec<Segment> {
+        ascii_hyphens(&mut words);
         let mut segs: Vec<Segment> = Vec::new();
         let mut prev_class = PosClass::Boundary;
         let mut pos = 0usize;
@@ -1685,6 +1686,20 @@ impl Converter {
             .map(|entry| entry.surface.to_owned())
             .collect();
         candidates.extend(missing);
+    }
+}
+
+/// Writes a ー typed after English letters or digits as a hyphen, which
+/// joins them to what follows (text-input-v3, gtk-4) rather than lengthening
+/// a vowel.
+fn ascii_hyphens(words: &mut [Word]) {
+    for i in 1..words.len() {
+        if words[i].surface == "ー"
+            && words[i].reading == "ー"
+            && words[i - 1].surface.ends_with(|c: char| c.is_ascii_alphanumeric())
+        {
+            words[i].surface = "-".to_owned();
+        }
     }
 }
 
