@@ -112,9 +112,11 @@ pub fn default_rules() -> Vec<Rule> {
     // A lone n is ん when nothing can follow it (end of input, digits).
     rules.push(Rule::new("n", "ん", ""));
     // Doubled consonants -> っ + consonant.
-    for c in "bcdfghjklmpqrstvwxyz".chars() {
+    for c in "bcdfghjklmpqrstvxyz".chars() {
         rules.push(Rule::new(&format!("{c}{c}"), "っ", &c.to_string()));
     }
+    // Repeated w is laughter (wwww), not っ + わ, which no word starts with.
+    rules.push(Rule::new("ww", "w", "w"));
     // n + consonant -> ん + consonant.
     for c in "bcdfghjklmpqrstvwxz".chars() {
         rules.push(Rule::new(&format!("n{c}"), "ん", &c.to_string()));
@@ -584,6 +586,9 @@ mod tests {
         assert_eq!(t.to_hiragana("n1"), "ん1");
         assert_eq!(t.to_hiragana("ky"), "ky");
         assert_eq!(t.to_hiragana("xk"), "xk");
+        assert_eq!(t.to_hiragana("kusawwwww"), "くさwwwww");
+        assert_eq!(t.to_hiragana("wwa"), "wわ");
+        assert_eq!(t.to_hiragana("kitte"), "きって");
     }
 
     #[test]
