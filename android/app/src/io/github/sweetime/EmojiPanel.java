@@ -228,9 +228,12 @@ final class EmojiPanel extends LinearLayout {
         @Override
         protected void onMeasure(int ws, int hs) {
             int w = MeasureSpec.getSize(ws);
-            cols = Math.max(6, (int) (w / (float) dp(46)));
+            // Smaller than the letters: the panel has the keyboard's height
+            // for tabs, grid and keys, so bigger cells showed little more
+            // than one row at a time.
+            cols = Math.max(8, (int) (w / (float) dp(40)));
             cell = w / (float) cols;
-            titleH = dp(30);
+            titleH = dp(24);
             float y = 0;
             for (Section s : sections) {
                 s.top = y;
@@ -258,7 +261,7 @@ final class EmojiPanel extends LinearLayout {
                 if (!hasClip || s.top + titleH >= clip.top) {
                     paint.setColor(theme.subText);
                     paint.setTextSize(dp(13));
-                    c.drawText(s.title, dp(12), s.top + titleH - dp(9), paint);
+                    c.drawText(s.title, dp(12), s.top + titleH - dp(7), paint);
                 }
                 if (s.items.isEmpty()) {
                     paint.setTextSize(dp(13));
