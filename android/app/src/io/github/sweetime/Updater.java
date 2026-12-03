@@ -13,6 +13,7 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageInstaller;
 import android.content.pm.PackageManager;
+import android.graphics.drawable.Icon;
 import android.os.Build;
 
 import org.json.JSONArray;
@@ -291,8 +292,11 @@ final class Updater {
         return state(c).getString("skip", "");
     }
 
+    /** Skips `version` and withdraws its notification. */
     static void skip(Context c, String version) {
         state(c).edit().putString("skip", version).apply();
+        NotificationManager nm = c.getSystemService(NotificationManager.class);
+        if (nm != null) nm.cancel(JOB_ID);
     }
 
     /** Whether `r` is worth offering: newer, and not skipped. */
@@ -336,11 +340,18 @@ final class Updater {
         Intent open = new Intent(c, SettingsActivity.class).putExtra("page", "about");
         PendingIntent pi = PendingIntent.getActivity(c, 0, open,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        Intent skip = new Intent(c, UpdateSkipReceiver.class)
+                .putExtra(UpdateSkipReceiver.EXTRA_VERSION, r.version);
+        PendingIntent skipIntent = PendingIntent.getBroadcast(c, 0, skip,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         nm.notify(JOB_ID, new Notification.Builder(c, CHANNEL)
                 .setSmallIcon(android.R.drawable.stat_sys_download_done)
                 .setContentTitle("Sweet IME " + r.version + " があります")
                 .setContentText("タップして更新します")
                 .setContentIntent(pi)
+                .addAction(new Notification.Action.Builder(
+                        Icon.createWithResource(c, android.R.drawable.ic_menu_close_clear_cancel),
+                        "このバージョンをスキップ", skipIntent).build())
                 .setAutoCancel(true)
                 .build());
     }

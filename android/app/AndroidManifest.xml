@@ -36,6 +36,11 @@
             android:exported="false"
             android:grantUriPermissions="true" />
 
+        <!-- The Skip action of the update notification. -->
+        <receiver
+            android:name=".UpdateSkipReceiver"
+            android:exported="false" />
+
         <service
             android:name=".UpdateJob"
             android:permission="android.permission.BIND_JOB_SERVICE"
