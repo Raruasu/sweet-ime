@@ -370,6 +370,36 @@ fn exposes_exact_homophones_beyond_the_ranked_candidates() {
 }
 
 #[test]
+fn lists_the_typed_romaji_after_the_conversion_candidates() {
+    let Some(c) = converter() else { return };
+    let romaji = [
+        "konnnitiwa",
+        "KONNNITIWA",
+        "Konnnitiwa",
+        "ｋｏｎｎｎｉｔｉｗａ",
+        "ＫＯＮＮＮＩＴＩＷＡ",
+        "Ｋｏｎｎｎｉｔｉｗａ",
+    ];
+
+    let mut s = plain();
+    type_str(&mut s, &c, "konnnitiwa");
+    assert!(s.expand_predictions(&c));
+    let items = s.candidates().unwrap().items;
+    assert!(items.iter().any(|item| item == "こんにちわ"));
+    assert_eq!(&items[items.len() - romaji.len()..], romaji);
+    s.reset();
+
+    // A segment shorter than the composition has no romaji of its own.
+    type_str(&mut s, &c, "watasihagakusei");
+    s.handle(&c, Key::Space);
+    if s.preedit().spans.len() > 1 {
+        assert!(s.open_candidates(&c));
+        let items = s.candidates().unwrap().items;
+        assert!(!items.iter().any(|item| item.is_ascii()));
+    }
+}
+
+#[test]
 fn shift_starts_english_until_space_or_enter() {
     let Some(c) = converter() else { return };
     let mut s = Session::new();

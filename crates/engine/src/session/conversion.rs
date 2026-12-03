@@ -235,6 +235,10 @@ impl Session {
             let cv = self.conv.as_ref().unwrap();
             self.special_candidates(&cv.segs[cv.focus].reading)
         };
+        let romaji = {
+            let cv = self.conv.as_ref().unwrap();
+            self.romaji_candidates(&cv.segs[cv.focus].reading)
+        };
         let page_size = self.page_size.max(1);
         let cv = self.conv.as_mut().unwrap();
         let s = &mut cv.segs[cv.focus];
@@ -265,6 +269,11 @@ impl Session {
             }
         }
         conv.append_exact_candidates(&s.reading, &mut s.cands);
+        for c in romaji {
+            if !s.cands.contains(&c) {
+                s.cands.push(c);
+            }
+        }
         // Keep the plain reading reachable on page 1 even when many homophones
         // or special candidates precede it.
         if !s.reading.is_empty() {
@@ -290,6 +299,36 @@ impl Session {
                 _ => {}
             }
         }
+    }
+
+    /// The typed keys as written, in upper case and capitalized, then the
+    /// same in full width (konnnitiwa, KONNNITIWA, Konnnitiwa, ｋｏｎｎｎｉｔｉｗａ,
+    /// ...), when `reading` is the whole composition and the keys spell it.
+    fn romaji_candidates(&self, reading: &str) -> Vec<String> {
+        let raw = &self.comp.raw;
+        if !self.comp.raw_spells(reading)
+            || !raw.bytes().all(|b| b.is_ascii_graphic())
+            || !raw.bytes().any(|b| b.is_ascii_alphabetic())
+        {
+            return Vec::new();
+        }
+        let mut capitalized = raw.to_ascii_lowercase();
+        if let Some(first) = capitalized.get_mut(..1) {
+            first.make_ascii_uppercase();
+        }
+        let half = [
+            raw.to_ascii_lowercase(),
+            raw.to_ascii_uppercase(),
+            capitalized,
+        ];
+        let full = half.clone().map(|s| width::to_full_ascii(&s));
+        let mut out: Vec<String> = Vec::new();
+        for s in half.into_iter().chain(full) {
+            if !out.contains(&s) {
+                out.push(s);
+            }
+        }
+        out
     }
 
     pub(super) fn commit_conversion(&mut self, conv: &Converter) {
