@@ -412,13 +412,17 @@ impl Converter {
                     segments,
                     cost: best.cost,
                 };
-                // Dictionary words can show the surface another way
-                // (textー as text-), as a candidate already listed.
-                let shown = generated.surface();
-                if !super::negative_adverb::lacks_negation(text, &generated)
-                    && !res.iter().any(|c| c.surface() == shown)
-                {
-                    res.insert(0, generated);
+                if !super::negative_adverb::lacks_negation(text, &generated) {
+                    // Dictionary words can show the surface another way
+                    // (textー as text-): pick that listed candidate instead.
+                    let shown = generated.surface();
+                    match res.iter().position(|c| c.surface() == shown) {
+                        Some(i) => {
+                            let listed = res.remove(i);
+                            res.insert(0, listed);
+                        }
+                        None => res.insert(0, generated),
+                    }
                 }
             }
         }
