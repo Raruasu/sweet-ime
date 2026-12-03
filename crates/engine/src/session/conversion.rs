@@ -317,6 +317,7 @@ impl Session {
             first.make_ascii_uppercase();
         }
         let half = [
+            raw.clone(),
             raw.to_ascii_lowercase(),
             raw.to_ascii_uppercase(),
             capitalized,
