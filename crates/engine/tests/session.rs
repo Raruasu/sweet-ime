@@ -2687,6 +2687,22 @@ fn repeated_w_stays_laughter_after_japanese() {
 }
 
 #[test]
+fn backspace_after_a_stray_letter_deletes_the_last_character_shown() {
+    let Some(c) = converter() else { return };
+    // トークン typed as to-knn shows とーkん. Deleting ん leaves the k
+    // waiting for its vowel.
+    for live in [false, true] {
+        let mut s = if live { Session::new() } else { plain() };
+        type_str(&mut s, &c, "to-knn");
+        assert!(s.handle(&c, Key::Backspace));
+        assert_eq!(s.preedit().text, "とーk");
+        type_str(&mut s, &c, "unn");
+        s.handle(&c, Key::Space);
+        assert_eq!(s.preedit().text, "トークン");
+    }
+}
+
+#[test]
 fn hyphen_after_english_letters_stays_ascii() {
     let Some(c) = converter() else { return };
     for (input, expected) in [
