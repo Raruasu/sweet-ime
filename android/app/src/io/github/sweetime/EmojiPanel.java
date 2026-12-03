@@ -10,6 +10,7 @@ import android.os.Looper;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 
@@ -228,9 +229,12 @@ final class EmojiPanel extends LinearLayout {
         @Override
         protected void onMeasure(int ws, int hs) {
             int w = MeasureSpec.getSize(ws);
-            cols = Math.max(6, (int) (w / (float) dp(46)));
+            // Smaller than the letters: the panel has the keyboard's height
+            // for tabs, grid and keys, so bigger cells showed little more
+            // than one row at a time.
+            cols = Math.max(8, (int) (w / (float) dp(40)));
             cell = w / (float) cols;
-            titleH = dp(30);
+            titleH = dp(24);
             float y = 0;
             for (Section s : sections) {
                 s.top = y;
@@ -258,7 +262,7 @@ final class EmojiPanel extends LinearLayout {
                 if (!hasClip || s.top + titleH >= clip.top) {
                     paint.setColor(theme.subText);
                     paint.setTextSize(dp(13));
-                    c.drawText(s.title, dp(12), s.top + titleH - dp(9), paint);
+                    c.drawText(s.title, dp(12), s.top + titleH - dp(7), paint);
                 }
                 if (s.items.isEmpty()) {
                     paint.setTextSize(dp(13));
@@ -350,6 +354,8 @@ final class EmojiPanel extends LinearLayout {
 
     /** Back to the letters, space, and delete (repeating while held). */
     private final class Bar extends View {
+        private static final int ACTION_SPACE = 0x7f0b0001;
+        private static final int ACTION_DELETE = 0x7f0b0002;
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final RectF r = new RectF();
         private int pressedKey = -1;
@@ -364,6 +370,33 @@ final class EmojiPanel extends LinearLayout {
         Bar(Context c) {
             super(c);
             paint.setTextAlign(Paint.Align.CENTER);
+            // Accessibility: a click goes back to the letters (the panel
+            // hides the candidate bar's back button); space and delete are
+            // custom actions.
+            setFocusable(true);
+            setClickable(true);
+            setContentDescription("キーボードに戻る");
+            setAccessibilityDelegate(new AccessibilityDelegate() {
+                @Override
+                public void onInitializeAccessibilityNodeInfo(View host, AccessibilityNodeInfo info) {
+                    super.onInitializeAccessibilityNodeInfo(host, info);
+                    info.addAction(new AccessibilityNodeInfo.AccessibilityAction(ACTION_SPACE, "空白"));
+                    info.addAction(new AccessibilityNodeInfo.AccessibilityAction(ACTION_DELETE, "削除"));
+                }
+
+                @Override
+                public boolean performAccessibilityAction(View host, int action, android.os.Bundle args) {
+                    if (action == ACTION_SPACE) {
+                        listener.onSpace();
+                        return true;
+                    }
+                    if (action == ACTION_DELETE) {
+                        listener.onBackspace();
+                        return true;
+                    }
+                    return super.performAccessibilityAction(host, action, args);
+                }
+            });
         }
 
         /** Key `i` (0 letters, 1 space, 2 delete) into `r`. */
@@ -411,9 +444,8 @@ final class EmojiPanel extends LinearLayout {
             } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
                 handler.removeCallbacks(repeat);
                 if (action == MotionEvent.ACTION_UP) {
-                    if (pressedKey == 0) listener.onClose();
+                    if (pressedKey == 0) performClick();
                     else if (pressedKey == 1) listener.onSpace();
-                    if (pressedKey >= 0) performClick();
                 }
                 pressedKey = -1;
                 invalidate();
@@ -423,7 +455,9 @@ final class EmojiPanel extends LinearLayout {
 
         @Override
         public boolean performClick() {
-            return super.performClick();
+            super.performClick();
+            listener.onClose();
+            return true;
         }
     }
 }
