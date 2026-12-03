@@ -2666,3 +2666,15 @@ fn converting_typed_brackets_offers_lenticular_brackets() {
         assert!(items.iter().any(|item| item == bracket), "{input}: {items:?}");
     }
 }
+
+#[test]
+fn repeated_w_stays_laughter_after_japanese() {
+    let Some(c) = converter() else { return };
+    for (input, expected) in [("wwwww", "wwwww"), ("gawwwwwww", "がwwwwwww")] {
+        let mut s = Session::new();
+        type_str(&mut s, &c, input);
+        assert_eq!(s.preedit().text, expected);
+        s.handle(&c, Key::Enter);
+        assert_eq!(s.take_commit(), expected);
+    }
+}

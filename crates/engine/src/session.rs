@@ -258,6 +258,14 @@ impl Composing {
         if !self.raw.bytes().all(|b| b.is_ascii_alphabetic()) {
             return None;
         }
+        // Japanese followed by laughter (くさwww), not one word.
+        let body = reading.trim_end_matches('w');
+        if body.len() < reading.len()
+            && !body.is_empty()
+            && !body.bytes().any(|b| b.is_ascii_alphabetic())
+        {
+            return None;
+        }
         if let Some(c) = self.bundled_candidates(reading) {
             return c.into_iter().next();
         }
