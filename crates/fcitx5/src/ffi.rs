@@ -2,7 +2,7 @@
 
 use std::ffi::{CStr, c_char, c_void};
 
-use super::{Notify, NotifyFn, SweetContext, converter};
+use super::{Notify, NotifyFn, SweetContext, converter, settings_stamp};
 
 unsafe fn ctx<'a>(p: *mut SweetContext) -> &'a mut SweetContext {
     unsafe { &mut *p }
@@ -187,6 +187,9 @@ pub unsafe extern "C" fn sweet_keyboard_state(p: *mut SweetContext) -> u32 {
 pub unsafe extern "C" fn sweet_undoable_commit(p: *mut SweetContext) -> *const c_char {
     let c = unsafe { ctx(p) };
     guard(std::ptr::null(), || {
+        if settings_stamp() != c.stamp {
+            c.reload_settings();
+        }
         let text = c.undoable_commit().map(str::to_owned);
         match text.and_then(|t| std::ffi::CString::new(t).ok()) {
             Some(t) => {
@@ -198,8 +201,8 @@ pub unsafe extern "C" fn sweet_undoable_commit(p: *mut SweetContext) -> *const c
     })
 }
 
-/// Takes the last commit back into the reading. Delete the text that
-/// `sweet_undoable_commit` returned from the document first.
+/// Takes the last commit back into the reading. On success, the frontend
+/// requests deletion of the text returned by `sweet_undoable_commit`.
 ///
 /// # Safety
 /// `p` is a live context.

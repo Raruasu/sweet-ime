@@ -17,6 +17,7 @@ import dbus.service
 from gi.repository import GLib
 
 PREEDIT = 1 << 1
+PASSWORD = 1 << 3
 FORMATTED_PREEDIT = 1 << 4
 SURROUNDING_TEXT = 1 << 6
 CLIENT_SIDE_INPUT_PANEL = 1 << 39
@@ -317,7 +318,8 @@ def set_surrounding(text):
 settings.write_text("live_conversion = off\nsuggestions = off\n", encoding="utf-8")
 pump(0.6)
 controller.SetCurrentIM("sweetime")
-ic.SetCapability(dbus.UInt64(PREEDIT | FORMATTED_PREEDIT | CLIENT_SIDE_INPUT_PANEL | SURROUNDING_TEXT))
+capabilities = PREEDIT | FORMATTED_PREEDIT | CLIENT_SIDE_INPUT_PANEL | SURROUNDING_TEXT
+ic.SetCapability(dbus.UInt64(capabilities))
 set_surrounding("あいう")
 key("Escape")
 clear()
@@ -333,6 +335,12 @@ key("Return")
 committed = state["commit"]
 check("keyboard state after commit", last_keyboard_state(), (False, False, True))
 set_surrounding("あいう" + committed)
+ic.SetCapability(dbus.UInt64(capabilities | PASSWORD))
+check("undo refuses a newly private field", bool(keyboard.Undo()), False)
+ic.SetCapability(dbus.UInt64(capabilities))
+settings.write_text("live_conversion = off\nsuggestions = off\nundo_commit = off\n", encoding="utf-8")
+check("undo honors the changed setting without a key event", bool(keyboard.Undo()), False)
+settings.write_text("live_conversion = off\nsuggestions = off\n", encoding="utf-8")
 check("undo handled", bool(keyboard.Undo()), True)
 pump()
 check("undo deletes the commit", deleted[-1:], [(-len(committed), len(committed))])

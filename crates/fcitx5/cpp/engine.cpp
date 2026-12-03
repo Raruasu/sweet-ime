@@ -384,6 +384,7 @@ public:
             return false;
         }
         auto *ctx = state(ic)->ctx();
+        sweet_set_private(ctx, privateField(ic));
         const char *text = sweet_undoable_commit(ctx);
         if (!text || !*text) {
             return false;

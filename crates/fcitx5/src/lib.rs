@@ -422,13 +422,13 @@ impl SweetContext {
     /// that the document still has it before the caret. Nothing typed in a
     /// password or other private field can be taken back.
     fn undoable_commit(&self) -> Option<&str> {
-        (self.open && !self.session.private)
+        (self.open && !self.session.private && !self.session.options.private_mode)
             .then(|| self.session.undoable_commit())
             .flatten()
     }
 
-    /// Takes the last commit back into the reading. The frontend deletes
-    /// the committed text from the document first.
+    /// Takes the last commit back into the reading after the frontend has
+    /// verified the committed text is still before the caret.
     fn undo_commit(&mut self) -> bool {
         let Some(conv) = converter() else {
             return false;
@@ -436,7 +436,7 @@ impl SweetContext {
         if self.undoable_commit().is_none() || !self.session.handle(conv, Key::UndoCommit) {
             return false;
         }
-        // The frontend already removed the text the engine hands back.
+        // The frontend already owns the text to delete.
         self.session.take_undo();
         self.snapshot();
         true
