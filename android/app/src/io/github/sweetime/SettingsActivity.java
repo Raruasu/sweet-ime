@@ -87,107 +87,10 @@ public final class SettingsActivity extends Activity {
     private Object backCallback;
     private boolean fontImporting;
 
-    /**
-     * Process-wide update state so in-flight checks, downloads, and
-     * PackageInstaller confirmation sessions survive Activity recreation
-     * (rotation, theme switch, etc.). The session ID and random token are also
-     * saved in SharedPreferences to survive process death while the system
-     * installer dialog is open.
-     */
-    private static final class UpdateState {
-        private static final String PREF_SESSION = "update_installing_session";
-        private static final String PREF_TOKEN = "update_install_token";
-        final android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
-        Updater.Release release;
-        boolean checking;
-        boolean updating;
-        boolean restoredInstall;
-        String progress;
-        String error;
-        volatile int installingSession = -1;
-        volatile String installToken;
-        SettingsActivity active;
-
-        /**
-         * Restores an install that a previous process started. The token and
-         * id are restored whenever they were saved, so a result that arrives
-         * after the installer has dropped the session is still accepted. The
-         * busy state is restored only for a committed session the installer
-         * still holds. The user can cancel a restored session if the system
-         * confirmation was lost.
-         * A session that was never committed belongs to a process that died
-         * while staging; nothing will report its result, so it is abandoned.
-         */
-        void loadPendingSession(Context ctx) {
-            // This process is staging or already tracks an install.
-            if (updating || (installingSession != -1 && installToken != null)) return;
-            android.content.SharedPreferences p = Prefs.keyboard(ctx);
-            int savedSession = p.getInt(PREF_SESSION, -1);
-            String savedToken = p.getString(PREF_TOKEN, null);
-            if (savedToken == null || savedToken.isEmpty()) return;
-            android.content.pm.PackageInstaller.SessionInfo info = null;
-            if (savedSession != -1) {
-                try {
-                    info = ctx.getPackageManager().getPackageInstaller().getSessionInfo(savedSession);
-                } catch (RuntimeException e) {
-                    info = null;
-                }
-            }
-            if (savedSession == -1 || (info != null && !info.isCommitted())) {
-                if (info != null) {
-                    try {
-                        ctx.getPackageManager().getPackageInstaller().abandonSession(savedSession);
-                    } catch (RuntimeException e) {
-                        // Already gone.
-                    }
-                }
-                clearInstallSession(ctx);
-                return;
-            }
-            installingSession = savedSession;
-            installToken = savedToken;
-            if (info != null) {
-                updating = true;
-                restoredInstall = true;
-                progress = "インストールの確認を待っています…";
-            }
-        }
-
-        String beginInstallSession(Context ctx) {
-            String token = java.util.UUID.randomUUID().toString();
-            installToken = token;
-            installingSession = -1;
-            Prefs.keyboard(ctx).edit()
-                    .putString(PREF_TOKEN, token)
-                    .putInt(PREF_SESSION, -1)
-                    .apply();
-            return token;
-        }
-
-        void setInstallingSession(Context ctx, int id) {
-            installingSession = id;
-            Prefs.keyboard(ctx).edit().putInt(PREF_SESSION, id).apply();
-        }
-
-        void clearInstallSession(Context ctx) {
-            restoredInstall = false;
-            installingSession = -1;
-            installToken = null;
-            Prefs.keyboard(ctx).edit()
-                    .remove(PREF_SESSION)
-                    .remove(PREF_TOKEN)
-                    .apply();
-        }
-
-        void notifyUi() {
-            SettingsActivity a = active;
-            if (a != null && !a.isFinishing() && !a.isDestroyed()) {
-                a.updateUpdate();
-            }
-        }
-    }
-
-    private static final UpdateState updateState = new UpdateState();
+    private static final UpdateController updates = new UpdateController();
+    private final Runnable updateListener = () -> {
+        if (!isFinishing() && !isDestroyed()) updateUpdate();
+    };
 
     @Override
     protected void onCreate(Bundle saved) {
@@ -225,8 +128,6 @@ public final class SettingsActivity extends Activity {
         getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN
                 | android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         setContentView(scroll);
-        updateState.active = this;
-        updateState.loadPendingSession(this);
         // The update notification opens the about page.
         String start = saved != null ? saved.getString("page", HOME) : getIntent().getStringExtra("page");
         show(start != null ? start : HOME);
@@ -234,14 +135,14 @@ public final class SettingsActivity extends Activity {
         handleInstallStatus(getIntent());
         if (saved == null) {
             askNotificationsOnce();
-            if (Updater.autoCheck(this) && Updater.due(this)) checkUpdate(true);
+            if (Updater.autoCheck(this) && Updater.due(this)) updates.check(this, true);
         }
     }
 
     @Override
-    protected void onDestroy() {
-        if (updateState.active == this) updateState.active = null;
-        super.onDestroy();
+    protected void onPause() {
+        updates.detach(updateListener);
+        super.onPause();
     }
 
     @Override
@@ -263,6 +164,8 @@ public final class SettingsActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        updates.attach(this, updateListener);
+        updateUpdate();
         updateStatus();
         updateLearned();
         updateSummaries();
@@ -383,7 +286,7 @@ public final class SettingsActivity extends Activity {
         });
         homeBanner.addView(update);
         Button skip = tonalButton("このバージョンをスキップ");
-        skip.setOnClickListener(v -> skipRelease());
+        skip.setOnClickListener(v -> updates.skipRelease(this));
         homeBanner.addView(skip);
 
         LinearLayout setup = card(null);
@@ -536,7 +439,7 @@ public final class SettingsActivity extends Activity {
     private void learningPage() {
         header("学習とプライバシー");
         LinearLayout privacy = card("プライバシー");
-        engineToggle(privacy, "private_mode", false);
+        engineToggle(privacy, "private_mode");
         LinearLayout learn = card("学習");
         engineToggle(learn, "learning");
         engineToggle(learn, "private_fields");
@@ -847,7 +750,7 @@ public final class SettingsActivity extends Activity {
         updateButton = button("");
         c.addView(updateButton);
         updateSkip = tonalButton("このバージョンをスキップ");
-        updateSkip.setOnClickListener(v -> skipRelease());
+        updateSkip.setOnClickListener(v -> updates.skipRelease(this));
         c.addView(updateSkip);
         c.addView(toggle("アップデートを自動で確認",
                 "1 日に 1 回 GitHub で新しいバージョンを確認し、見つかったら通知します。",
@@ -858,105 +761,57 @@ public final class SettingsActivity extends Activity {
                     return true;
                 }));
         c.addView(choice("受け取るバージョン", new String[] {"正式版", "ベータ版", "アルファ版"},
-                Updater.UPDATE_CHANNEL, Updater.channel(this), () -> checkUpdate(true)));
+                Updater.UPDATE_CHANNEL, Updater.channel(this), () -> updates.channelChanged(this)));
         TextView channelNote = text("ベータ版を選ぶと、正式版より前に公開するベータ版も知らせます。"
                 + "アルファ版を選ぶと、さらに早い試験版も知らせます。早い版ほど不具合が残っていることがあります。",
                 13, theme.subText);
         c.addView(channelNote);
     }
 
-    private boolean newer() {
-        return updateState.release != null && updateState.release.apkUrl != null
-                && Updater.isNewer(updateState.release.version, Updater.current(this));
-    }
-
     /** Shows the update state on the about card and the home banner. */
     private void updateUpdate() {
         String current = Updater.current(this);
-        boolean newer = newer();
-        Updater.Release rel = updateState.release;
+        UpdateController.ViewState state = updates.viewState(this);
+        boolean newer = updates.newer(this);
+        Updater.Release rel = state.release();
         if (updateText != null) {
-            updateText.setText(updateState.updating ? updateState.progress
-                    : updateState.checking ? "確認しています…"
-                    : updateState.error != null ? updateState.error
+            updateText.setText(state.updating() ? state.progress()
+                    : state.checking() ? "確認しています…"
+                    : state.error() != null ? state.error()
                     : newer ? "新しいバージョン " + rel.version + " があります(今は " + current + ")"
                     : rel != null ? "最新版です(" + current + ")"
                     : "今のバージョン: " + current);
-            String notes = newer && !updateState.updating ? rel.notes : "";
+            String notes = newer && !state.updating() ? rel.notes : "";
             if (notes.length() > 800) notes = notes.substring(0, 800) + "…";
             updateNotes.setText(notes);
             updateNotes.setVisibility(notes.isEmpty() ? View.GONE : View.VISIBLE);
-            updateButton.setText(updateState.restoredInstall ? "保留中の更新を取り消す"
+            updateButton.setText(state.restoredInstall() ? "保留中の更新を取り消す"
                     : newer ? "ダウンロードして更新" : "アップデートを確認");
-            boolean canAct = !updateState.checking && (!updateState.updating || updateState.restoredInstall);
+            boolean canAct = state.restoredInstall() || (!state.checking() && !state.updating());
             updateButton.setEnabled(canAct);
             updateButton.setAlpha(canAct ? 1f : 0.5f);
             updateButton.setOnClickListener(v -> {
-                if (updateState.restoredInstall) cancelRestoredInstall();
-                else if (newer()) startUpdate();
-                else checkUpdate(false);
+                if (updates.viewState(this).restoredInstall()) {
+                    if (!updates.cancelRestoredInstall(this)) {
+                        Toast.makeText(this, "保留中の更新を取り消せませんでした", Toast.LENGTH_SHORT).show();
+                    }
+                } else if (updates.newer(this)) {
+                    startUpdate();
+                } else {
+                    updates.check(this, false);
+                }
             });
-            updateSkip.setVisibility(newer && !updateState.updating && !rel.version.equals(Updater.skipped(this))
+            updateSkip.setVisibility(newer && !state.updating() && !rel.version.equals(Updater.skipped(this))
                     ? View.VISIBLE : View.GONE);
         }
         if (homeBanner != null) {
-            boolean offer = rel != null && Updater.offer(this, rel) && !updateState.updating;
+            boolean offer = rel != null && Updater.offer(this, rel) && !state.updating();
             homeBanner.setVisibility(offer ? View.VISIBLE : View.GONE);
             if (offer) homeBannerText.setText("Sweet IME " + rel.version + " が出ています");
         }
     }
 
-    private void cancelRestoredInstall() {
-        android.content.pm.PackageInstaller installer = getPackageManager().getPackageInstaller();
-        int id = updateState.installingSession;
-        try {
-            if (installer.getSessionInfo(id) != null) installer.abandonSession(id);
-        } catch (RuntimeException e) {
-            Toast.makeText(this, "保留中の更新を取り消せませんでした", Toast.LENGTH_SHORT).show();
-            return;
-        }
-        updateState.updating = false;
-        updateState.clearInstallSession(this);
-        updateState.error = null;
-        updateUpdate();
-    }
-
-    /** Asks GitHub for the latest release; `quiet` keeps failures to itself. */
-    private void checkUpdate(boolean quiet) {
-        if (updateState.checking || updateState.updating) return;
-        updateState.checking = true;
-        if (!quiet) updateState.error = null;
-        updateUpdate();
-        Context app = getApplicationContext();
-        new Thread(() -> {
-            Updater.Release found = null;
-            String error = null;
-            try {
-                found = Updater.fetchLatest(Updater.channel(app));
-                Updater.checked(app);
-            } catch (Exception e) {
-                error = Updater.describe(e);
-            }
-            final Updater.Release r = found;
-            final String failed = error;
-            updateState.main.post(() -> {
-                updateState.checking = false;
-                if (r != null) updateState.release = r;
-                if (!quiet && failed != null) updateState.error = "確認できませんでした: " + failed;
-                updateState.notifyUi();
-            });
-        }, "sweet-ime-update-check").start();
-    }
-
-    private void skipRelease() {
-        if (updateState.release == null) return;
-        Updater.skip(this, updateState.release.version);
-        updateUpdate();
-    }
-
-    /** Downloads the new APK and hands it to the system installer. */
     private void startUpdate() {
-        if (updateState.release == null || updateState.release.apkUrl == null || updateState.updating) return;
         if (!getPackageManager().canRequestPackageInstalls()) {
             new android.app.AlertDialog.Builder(this)
                     .setTitle("インストールの許可が必要です")
@@ -968,109 +823,18 @@ public final class SettingsActivity extends Activity {
                     .show();
             return;
         }
-        Updater.Release r = updateState.release;
-        updateState.updating = true;
-        updateState.error = null;
-        updateState.progress = "ダウンロードを準備しています…";
-        updateUpdate();
-        Context app = getApplicationContext();
-        String token = updateState.beginInstallSession(app);
-        new Thread(() -> {
-            String error = null;
-            try {
-                long[] shownMb = {-1};
-                File apk = Updater.download(app, r, (done, total) -> {
-                    long mb = done >> 20;
-                    if (mb == shownMb[0]) return;
-                    shownMb[0] = mb;
-                    String t = "ダウンロード中… " + mb + (total > 0 ? " / " + (total >> 20) : "") + " MB";
-                    updateState.main.post(() -> {
-                        updateState.progress = t;
-                        updateState.notifyUi();
-                    });
-                });
-                updateState.main.post(() -> {
-                    updateState.progress = "インストールしています…";
-                    updateState.notifyUi();
-                });
-                // The id is recorded before commit. Writing it again here could
-                // follow a result that already cleared the record.
-                Updater.install(app, apk, token, id -> updateState.setInstallingSession(app, id));
-            } catch (Exception e) {
-                error = Updater.describe(e);
-            }
-            final String failed = error;
-            updateState.main.post(() -> {
-                if (failed != null) {
-                    updateState.updating = false;
-                    updateState.clearInstallSession(app);
-                    updateState.error = "更新できませんでした: " + failed;
-                }
-                updateState.notifyUi();
-            });
-        }, "sweet-ime-update").start();
+        updates.start(this);
     }
 
-    /** Handles the installer's answer; returns whether `intent` was one. */
-    @SuppressWarnings("deprecation")
     private boolean handleInstallStatus(Intent intent) {
-        if (intent == null || !Updater.ACTION_INSTALL_STATUS.equals(intent.getAction())) return false;
-        updateState.loadPendingSession(this);
-        // The activity is exported for the launcher, so any app can send this
-        // action. The random token is only in the PendingIntent this app gave
-        // the installer; the session id alone is predictable.
-        String expectedToken = updateState.installToken;
-        if (expectedToken == null || !expectedToken.equals(intent.getStringExtra(Updater.EXTRA_INSTALL_TOKEN))) {
-            return false;
-        }
-        // Only accept the result of a session this app started.
-        int session = intent.getIntExtra(android.content.pm.PackageInstaller.EXTRA_SESSION_ID, -1);
-        if (updateState.installingSession == -1 || session != updateState.installingSession) return false;
-        // Not again when the activity is recreated.
+        UpdateController.InstallResult result = updates.handleInstallStatus(this, intent, this::startActivity);
+        if (result == UpdateController.InstallResult.IGNORED) return false;
+        // Consume the status so it is handled only once across recreation.
         setIntent(new Intent(this, SettingsActivity.class));
-        int s = intent.getIntExtra(android.content.pm.PackageInstaller.EXTRA_STATUS,
-                android.content.pm.PackageInstaller.STATUS_FAILURE);
-        if (s == android.content.pm.PackageInstaller.STATUS_PENDING_USER_ACTION) {
-            Intent confirm = intent.getParcelableExtra(Intent.EXTRA_INTENT);
-            if (confirm == null) {
-                updateState.updating = false;
-                updateState.clearInstallSession(this);
-                updateState.error = "インストールの確認を開けませんでした";
-            } else {
-                updateState.updating = true;
-                updateState.progress = "インストールの確認を待っています…";
-                try {
-                    startActivity(confirm);
-                } catch (RuntimeException e) {
-                    updateState.updating = false;
-                    updateState.clearInstallSession(this);
-                    updateState.error = "インストールの確認を開けませんでした: " + e.getMessage();
-                }
-            }
-            updateUpdate();
-            return true;
+        if (result == UpdateController.InstallResult.SUCCEEDED) {
+            Toast.makeText(this, "更新しました", Toast.LENGTH_SHORT).show();
         }
-        updateState.updating = false;
-        updateState.clearInstallSession(this);
-        String msg = intent.getStringExtra(android.content.pm.PackageInstaller.EXTRA_STATUS_MESSAGE);
-        switch (s) {
-            case android.content.pm.PackageInstaller.STATUS_SUCCESS:
-                updateState.error = null;
-                Toast.makeText(this, "更新しました", Toast.LENGTH_SHORT).show();
-                break;
-            case android.content.pm.PackageInstaller.STATUS_FAILURE_ABORTED:
-                updateState.error = "更新をキャンセルしました";
-                break;
-            case android.content.pm.PackageInstaller.STATUS_FAILURE_CONFLICT:
-            case android.content.pm.PackageInstaller.STATUS_FAILURE_INCOMPATIBLE:
-                updateState.error = "インストール済みのアプリと署名が違うため、更新できませんでした。"
-                        + "GitHub のリリースから入れ直してください。";
-                break;
-            default:
-                updateState.error = "更新できませんでした" + (msg != null ? ": " + msg : "");
-                break;
-        }
-        if (!page.equals(ABOUT)) show(ABOUT);
+        if (result != UpdateController.InstallResult.PENDING && !page.equals(ABOUT)) show(ABOUT);
         else updateUpdate();
         return true;
     }
@@ -1787,14 +1551,9 @@ public final class SettingsActivity extends Activity {
 
     /** A switch for engine option `key`, described in Prefs.Engine.SWITCHES. */
     private void engineToggle(LinearLayout parent, String key) {
-        engineToggle(parent, key, true);
-    }
-
-    /** As above, for a switch whose default is off (private mode). */
-    private void engineToggle(LinearLayout parent, String key, boolean fallback) {
         for (String[] sw : Prefs.Engine.SWITCHES) {
             if (!sw[0].equals(key)) continue;
-            parent.addView(toggle(sw[1], sw[2], engine.get(key, fallback), on -> saveEngine(key, on)));
+            parent.addView(toggle(sw[1], sw[2], engine.get(key), on -> saveEngine(key, on)));
             return;
         }
         throw new IllegalArgumentException("no engine switch " + key);
@@ -1802,13 +1561,10 @@ public final class SettingsActivity extends Activity {
 
     /** Saves an engine switch, keeping the old value if the file cannot be written. */
     private boolean saveEngine(String key, boolean on) {
-        engine.set(key, on);
         try {
-            engine.save();
+            engine.save(key, on);
             return true;
         } catch (IOException e) {
-            // The keyboard reads the file, so keep showing what it will use.
-            engine.set(key, !on);
             Toast.makeText(this, "保存できませんでした: " + e.getMessage(), Toast.LENGTH_LONG).show();
             return false;
         }

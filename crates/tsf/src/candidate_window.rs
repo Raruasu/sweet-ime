@@ -389,6 +389,32 @@ pub fn post_result(hwnd: isize, result: BackgroundResult) {
     }
 }
 
+struct CandidateRows {
+    top: f32,
+    bottom: f32,
+}
+
+impl CandidateRows {
+    fn new(top: f32, padding: f32, client_height: f32) -> Self {
+        Self {
+            top,
+            bottom: (client_height - padding - FOOTER_H).max(top),
+        }
+    }
+
+    fn row_top(&self, row: f32) -> f32 {
+        self.top + row * ROW_H
+    }
+
+    fn hit_test(&self, y: f32, len: usize) -> Option<usize> {
+        if y < self.top || y >= self.bottom {
+            return None;
+        }
+        let row = ((y - self.top) / ROW_H) as usize;
+        (row < len).then_some(row)
+    }
+}
+
 impl State {
     fn padding(&self) -> f32 {
         PAD + if self.gaming_mode { GAMING_PAD } else { 0.0 }
@@ -403,6 +429,10 @@ impl State {
 
     fn rows_top(&self) -> f32 {
         self.padding() + if self.input.is_some() { INPUT_H } else { 0.0 }
+    }
+
+    fn candidate_rows(&self, client_height: f32) -> CandidateRows {
+        CandidateRows::new(self.rows_top(), self.padding(), client_height)
     }
 
     fn target_height(&self) -> f32 {
@@ -1646,7 +1676,7 @@ fn render(hwnd: HWND, st: &mut State) -> Result<()> {
         let pad = st.padding();
         let width = size.width as f32 / st.scale;
         let height = size.height as f32 / st.scale;
-        let rows_top = st.rows_top();
+        let rows = st.candidate_rows(height);
         let highlight_row = st.highlight_row();
         if st.page_len > 0 {
             let footer_key = (st.suggest, st.selected, st.total);
@@ -1723,14 +1753,13 @@ fn render(hwnd: HWND, st: &mut State) -> Result<()> {
         }
 
         // Clip candidate rows above the footer so shrinking smoothly never overlaps it.
-        let rows_bottom = (height - pad - FOOTER_H).max(rows_top);
         if st.page_len > 0 {
             rt.PushAxisAlignedClip(
                 &D2D_RECT_F {
                     left: pad,
-                    top: rows_top,
+                    top: rows.top,
                     right: (width - pad).max(pad),
-                    bottom: rows_bottom,
+                    bottom: rows.bottom,
                 },
                 D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
             );
@@ -1738,7 +1767,7 @@ fn render(hwnd: HWND, st: &mut State) -> Result<()> {
 
         // Selection pill + accent bar (animated).
         if st.page_len > 0 && !st.suggest {
-            let top = rows_top + highlight_row * ROW_H;
+            let top = rows.row_top(highlight_row);
             let pill = D2D1_ROUNDED_RECT {
                 rect: D2D_RECT_F {
                     left: pad,
@@ -1764,7 +1793,7 @@ fn render(hwnd: HWND, st: &mut State) -> Result<()> {
         }
 
         for (i, row) in st.rows.iter().enumerate() {
-            let y = rows_top + i as f32 * ROW_H;
+            let y = rows.row_top(i as f32);
             // Digits are typed as text while composing, so suggestions
             // are not numbered.
             if !st.suggest
@@ -1796,7 +1825,7 @@ fn render(hwnd: HWND, st: &mut State) -> Result<()> {
         if st.page_len > 0
             && let Some((_, l, fw, fh)) = &st.footer_cache
         {
-            let y = rows_bottom;
+            let y = rows.bottom;
             let origin = windows_numerics::Vector2 {
                 X: (width - pad - 10.0 - fw).max(pad),
                 Y: y + (FOOTER_H - fh) / 2.0 - 2.0,
@@ -1875,23 +1904,16 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
                 // Look up the row and handler, then release the state borrow
                 // before calling out (the handler updates this window).
                 let hit = with_state(hwnd, |st| {
-                    let y_dip = y / st.scale;
-                    let cur_h = st
-                        .last_rect
-                        .map_or_else(|| st.animated_size().1, |(_, _, _, h)| h as f32 / st.scale);
-                    let rows_top = st.rows_top();
-                    let rows_bottom = (cur_h - st.padding() - FOOTER_H).max(rows_top);
-                    if !st.visible || y_dip < rows_top || y_dip >= rows_bottom {
+                    if !st.visible {
                         return None;
                     }
-                    let row = ((y_dip - rows_top) / ROW_H).floor();
-                    if row >= 0.0 && (row as usize) < st.page_len {
-                        st.on_click
-                            .clone()
-                            .map(|f| (f, st.page_start + row as usize))
-                    } else {
-                        None
-                    }
+                    let mut rect = RECT::default();
+                    windows::Win32::UI::WindowsAndMessaging::GetClientRect(hwnd, &mut rect).ok()?;
+                    let height = (rect.bottom - rect.top) as f32 / st.scale;
+                    let row = st
+                        .candidate_rows(height)
+                        .hit_test(y / st.scale, st.page_len)?;
+                    st.on_click.clone().map(|f| (f, st.page_start + row))
                 })
                 .flatten();
                 if let Some((f, index)) = hit {
@@ -2003,6 +2025,23 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shrinking_candidate_rows_stop_at_the_footer() {
+        let padding = PAD + GAMING_PAD;
+        let top = padding + INPUT_H;
+        let height = top + ROW_H * 1.5 + FOOTER_H + padding;
+        let rows = CandidateRows::new(top, padding, height);
+        assert_eq!(rows.hit_test(top - 1.0, 3), None);
+        assert_eq!(rows.hit_test(top, 3), Some(0));
+        assert_eq!(rows.hit_test(rows.row_top(1.0), 3), Some(1));
+        assert_eq!(rows.hit_test(rows.bottom - 1.0, 3), Some(1));
+        assert_eq!(rows.hit_test(rows.bottom, 3), None);
+        assert_eq!(rows.hit_test(rows.row_top(2.0), 3), None);
+
+        let collapsed = CandidateRows::new(top, padding, top);
+        assert_eq!(collapsed.hit_test(top, 3), None);
+    }
 
     #[test]
     fn resize_keeps_its_anchor_at_the_screen_edge() {

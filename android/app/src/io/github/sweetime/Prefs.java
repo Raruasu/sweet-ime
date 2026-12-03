@@ -7,9 +7,9 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.util.ArrayList;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.StandardCopyOption;
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 
 /**
@@ -46,7 +46,7 @@ final class Prefs {
         return keyboard(c).getInt(key, def);
     }
 
-    /** Engine options: key -> on/off, with the desktop defaults. */
+    /** Engine switches with values resolved by the Rust engine. */
     static final class Engine {
         static final String[][] SWITCHES = {
             {"live_conversion", "ライブ変換", "打ちながら変換結果を表示します。確定は Enter。"},
@@ -67,49 +67,54 @@ final class Prefs {
         };
 
         private final File file;
-        private final Map<String, String> values = new LinkedHashMap<>();
-        private final List<String> order = new ArrayList<>();
+        private Map<String, String> resolved;
 
         Engine(Context c) {
             file = new File(new File(c.getFilesDir(), "sweet-ime"), "config.txt");
-            if (!file.exists()) return;
-            try {
-                for (String line : new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8).split("\n")) {
-                    String l = line.split("#", 2)[0].trim();
-                    int eq = l.indexOf('=');
-                    if (eq < 0) continue;
-                    String k = l.substring(0, eq).trim();
-                    if (!values.containsKey(k)) order.add(k);
-                    values.put(k, l.substring(eq + 1).trim());
-                }
-            } catch (IOException ignored) {
-                // Defaults.
-            }
+            resolved = settings(Native.resolveEngineOptions(file.getPath()));
         }
 
         boolean get(String key) {
-            return get(key, true);
+            return "on".equals(resolved.get(key));
         }
 
-        /** Switches default to on unless the caller asks otherwise. */
-        boolean get(String key, boolean fallback) {
-            String v = values.get(key);
-            if (v == null) return fallback;
-            v = v.toLowerCase();
-            return v.equals("on") || v.equals("1") || v.equals("true") || v.equals("yes");
+        private String readConfig() throws IOException {
+            try {
+                return new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
+            } catch (NoSuchFileException e) {
+                return "";
+            }
         }
 
-        void set(String key, boolean on) {
-            if (!values.containsKey(key)) order.add(key);
+        private static Map<String, String> settings(String text) {
+            Map<String, String> values = new LinkedHashMap<>();
+            for (String line : text.split("\n")) {
+                String setting = line.split("#", 2)[0].trim();
+                int eq = setting.indexOf('=');
+                if (eq >= 0) {
+                    values.put(setting.substring(0, eq).trim(), setting.substring(eq + 1).trim());
+                }
+            }
+            return values;
+        }
+
+        void save(String key, boolean on) throws IOException {
+            // Keep unknown keys and settings changed since this page was opened.
+            Map<String, String> values = settings(readConfig());
             values.put(key, on ? "on" : "off");
-        }
-
-        void save() throws IOException {
             StringBuilder sb = new StringBuilder("# Sweet IME settings\n");
-            for (String k : order) sb.append(k).append(" = ").append(values.get(k)).append('\n');
+            values.forEach((k, v) -> sb.append(k).append(" = ").append(v).append('\n'));
             File dir = file.getParentFile();
-            if (dir != null && !dir.exists() && !dir.mkdirs()) throw new IOException("mkdir " + dir);
-            Files.write(file.toPath(), sb.toString().getBytes(StandardCharsets.UTF_8));
+            Files.createDirectories(dir.toPath());
+            File temporary = File.createTempFile("config-", ".txt", dir);
+            try {
+                Files.write(temporary.toPath(), sb.toString().getBytes(StandardCharsets.UTF_8));
+                Files.move(temporary.toPath(), file.toPath(),
+                        StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } finally {
+                Files.deleteIfExists(temporary.toPath());
+            }
+            resolved = settings(Native.resolveEngineOptions(file.getPath()));
         }
     }
 }

@@ -38,6 +38,15 @@ pub const RESULT_CONSUMED: u32 = 1;
 /// The IME was switched on or off.
 pub const RESULT_MODE_CHANGED: u32 = 2;
 
+/// Keys an on-screen keyboard sends without a keysym (`sweet_process_special`).
+pub const SPECIAL_KANA_VARIANT: u32 = 1;
+pub const SPECIAL_HALF_SPACE: u32 = 2;
+
+/// `sweet_keyboard_state` bits.
+pub const STATE_COMPOSING: u32 = 1;
+pub const STATE_CONVERTING: u32 = 2;
+pub const STATE_CAN_UNDO: u32 = 4;
+
 /// Where the system dictionary is looked up, first match wins.
 fn dictionary_paths() -> Vec<PathBuf> {
     let mut v = Vec::new();
@@ -119,6 +128,8 @@ struct LiveShared {
 #[derive(Default)]
 struct Snapshot {
     commit: CString,
+    /// Backs the pointer `sweet_undoable_commit` returns.
+    undoable: CString,
     preedit: CString,
     caret: u32,
     spans: Vec<(u32, u32, u32)>,
@@ -283,6 +294,22 @@ impl SweetContext {
             }
             Some(Input::Key(k)) => k,
         };
+        self.handle_key(key, allow_cloud)
+    }
+
+    /// A key from an on-screen keyboard that has no keysym.
+    fn process_special(&mut self, kind: u32, allow_cloud: bool) -> u32 {
+        self.modifier_tap = ModifierTap::default();
+        self.reload_settings_if_changed();
+        let key = match kind {
+            SPECIAL_KANA_VARIANT => Key::KanaVariant,
+            SPECIAL_HALF_SPACE => Key::HalfSpace,
+            _ => return 0,
+        };
+        self.handle_key(key, allow_cloud)
+    }
+
+    fn handle_key(&mut self, key: Key, allow_cloud: bool) -> u32 {
         if !self.allows(key) {
             return 0;
         }
@@ -389,6 +416,44 @@ impl SweetContext {
     /// learns from it.
     fn set_private(&mut self, private: bool) {
         self.session.private = private;
+    }
+
+    /// The commit that `undo_commit` would take back. The frontend checks
+    /// that the document still has it before the caret. Nothing typed in a
+    /// password or other private field can be taken back.
+    fn undoable_commit(&self) -> Option<&str> {
+        (self.open && !self.session.private && !self.session.options.private_mode)
+            .then(|| self.session.undoable_commit())
+            .flatten()
+    }
+
+    /// Takes the last commit back into the reading after the frontend has
+    /// verified the committed text is still before the caret.
+    fn undo_commit(&mut self) -> bool {
+        let Some(conv) = converter() else {
+            return false;
+        };
+        if self.undoable_commit().is_none() || !self.session.handle(conv, Key::UndoCommit) {
+            return false;
+        }
+        // The frontend already owns the text to delete.
+        self.session.take_undo();
+        self.snapshot();
+        true
+    }
+
+    fn keyboard_state(&self) -> u32 {
+        let mut state = 0;
+        if self.session.is_active() {
+            state |= STATE_COMPOSING;
+        }
+        if self.session.is_converting() {
+            state |= STATE_CONVERTING;
+        }
+        if self.undoable_commit().is_some() {
+            state |= STATE_CAN_UNDO;
+        }
+        state
     }
 
     /// Turns the private mode setting on or off from the status area menu.
@@ -585,6 +650,51 @@ mod tests {
             c.translate(0xffc4, 0, 0),
             Some(Input::Key(Key::ToKatakana))
         ));
+    }
+
+    #[test]
+    fn on_screen_keyboard_keys_and_undo() {
+        if use_test_dirs().is_none() {
+            return;
+        }
+        let mut c = SweetContext::new();
+        c.session.options.live_conversion = false;
+        c.session.options.suggestions = false;
+        c.session.options.undo_commit = true;
+        assert_eq!(c.keyboard_state(), 0);
+        // Half-width space outside a composition.
+        assert_eq!(
+            c.process_special(SPECIAL_HALF_SPACE, false),
+            RESULT_CONSUMED
+        );
+        assert_eq!(c.snap.commit.to_str().unwrap(), " ");
+        // 小゛゜ turns か into が.
+        for ch in "ka".chars() {
+            c.process_key(ch as u32, ch as u32, 0, false);
+        }
+        assert_eq!(c.keyboard_state(), STATE_COMPOSING);
+        assert_eq!(
+            c.process_special(SPECIAL_KANA_VARIANT, false),
+            RESULT_CONSUMED
+        );
+        assert_eq!(c.snap.preedit.to_str().unwrap(), "が");
+        assert_eq!(c.process_key(0x20, 0x20, 0, false), RESULT_CONSUMED);
+        assert_eq!(c.keyboard_state() & STATE_CONVERTING, STATE_CONVERTING);
+        assert_eq!(c.process_key(0xff0d, 0x0d, 0, false), RESULT_CONSUMED);
+        let committed = c.snap.commit.to_str().unwrap().to_owned();
+        assert!(!committed.is_empty());
+        // The commit can be taken back, but not from a private field.
+        assert_eq!(c.keyboard_state(), STATE_CAN_UNDO);
+        assert_eq!(c.undoable_commit(), Some(committed.as_str()));
+        c.set_private(true);
+        assert_eq!(c.keyboard_state(), 0);
+        assert!(!c.undo_commit());
+        c.set_private(false);
+        assert!(c.undo_commit());
+        assert_eq!(c.snap.commit.to_str().unwrap(), "");
+        assert_eq!(c.snap.preedit.to_str().unwrap(), "が");
+        assert_eq!(c.keyboard_state(), STATE_COMPOSING);
+        assert_eq!(c.process_special(99, false), 0);
     }
 
     #[test]

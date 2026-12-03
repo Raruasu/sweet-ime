@@ -2109,6 +2109,31 @@ fn feedback_records_a_selected_alternative_only_after_consent() {
 }
 
 #[test]
+fn picking_the_first_candidate_clears_the_previous_feedback_alternative() {
+    let Some(c) = converter() else { return };
+    for by_keyboard in [false, true] {
+        let mut s = plain();
+        s.capture_feedback = true;
+        type_str(&mut s, &c, "kisha");
+        assert!(s.handle(&c, Key::Space));
+        assert!(s.handle(&c, Key::Space));
+        let list = s.candidates().expect("conversion window");
+        assert_eq!(list.selected, 1);
+        if by_keyboard {
+            assert!(s.handle(&c, Key::Char('1')));
+        } else {
+            assert!(s.select_candidate(&c, 0));
+        }
+        let text = s.take_commit();
+        assert_eq!(text, list.items[0]);
+        assert_eq!(
+            s.conversion_feedback(&text),
+            Some(("きしゃ", text.as_str(), None))
+        );
+    }
+}
+
+#[test]
 fn private_mode_ignores_learned_words_and_the_user_dictionary() {
     let Some(c) = converter() else { return };
     c.learn("じgべえ", "zigbee");
@@ -2494,6 +2519,31 @@ fn casual_reactions_keep_their_hiragana_spelling() {
         c.convert("もうそろでうたう", &[], 1)[0].surface(),
         "もうソロで歌う"
     );
+}
+
+#[test]
+fn ranks_the_interjection_un_before_kanji() {
+    let Some(c) = converter() else { return };
+    let c = c.with_reranker(Box::new(Prefers("運")));
+    assert_eq!(c.convert_best("うん", &[], "")[0].surface(), "うん");
+    assert_eq!(c.convert_best("うん。", &[], "")[0].surface(), "うん。");
+    assert_eq!(
+        c.convert_best("うんがいい", &[], "")[0].surface(),
+        "運がいい"
+    );
+    assert_eq!(
+        c.convert_best("うんどうぶそくだ", &[], "")[0].surface(),
+        "運動不足だ"
+    );
+
+    let mut s = Session::new();
+    type_str(&mut s, &c, "unn");
+    assert_eq!(s.preedit().text, "うん");
+    assert!(s.handle(&c, Key::Space));
+    assert!(s.open_candidates(&c));
+    let list = s.candidates().expect("conversion candidates");
+    assert_eq!(list.items[0], "うん");
+    assert!(list.items.iter().any(|item| item == "運"));
 }
 
 #[test]

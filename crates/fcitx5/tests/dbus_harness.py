@@ -17,6 +17,7 @@ import dbus.service
 from gi.repository import GLib
 
 PREEDIT = 1 << 1
+PASSWORD = 1 << 3
 FORMATTED_PREEDIT = 1 << 4
 SURROUNDING_TEXT = 1 << 6
 CLIENT_SIDE_INPUT_PANEL = 1 << 39
@@ -284,6 +285,114 @@ if list(menu) == MENU_LABELS:
     trigger("プライベートモード")
     check("menu turns private mode off",
           "private_mode = off" in settings.read_text(encoding="utf-8"), True)
+
+# The on-screen keyboard service (io.github.sweetime.Keyboard1).
+keyboard = dbus.Interface(bus.get_object("org.fcitx.Fcitx5", "/sweetime/keyboard"),
+                          "io.github.sweetime.Keyboard1")
+keyboard_states = []
+bus.add_signal_receiver(lambda *a: keyboard_states.append(tuple(bool(x) for x in a)),
+                        signal_name="StateChanged", dbus_interface="io.github.sweetime.Keyboard1",
+                        path="/sweetime/keyboard")
+keyboard_modes = []
+bus.add_signal_receiver(lambda japanese: keyboard_modes.append(bool(japanese)),
+                        signal_name="ModeChanged", dbus_interface="io.github.sweetime.Keyboard1",
+                        path="/sweetime/keyboard")
+deleted = []
+ic.connect_to_signal("DeleteSurroundingText", lambda offset, n: deleted.append((int(offset), int(n))))
+
+
+def keyboard_state():
+    return tuple(bool(x) for x in keyboard.GetState())
+
+
+def last_keyboard_state():
+    return keyboard_states[-1] if keyboard_states else None
+
+
+def set_surrounding(text):
+    ic.SetSurroundingText(text, dbus.UInt32(len(text)), dbus.UInt32(len(text)))
+    pump()
+
+
+# Keep the reading as typed, so the checks do not depend on conversion.
+settings.write_text("live_conversion = off\nsuggestions = off\n", encoding="utf-8")
+pump(0.6)
+controller.SetCurrentIM("sweetime")
+capabilities = PREEDIT | FORMATTED_PREEDIT | CLIENT_SIDE_INPUT_PANEL | SURROUNDING_TEXT
+ic.SetCapability(dbus.UInt64(capabilities))
+set_surrounding("あいう")
+key("Escape")
+clear()
+check("keyboard state when idle", keyboard_state(), (False, False, False))
+type_str("ka")
+check("keyboard state while composing", last_keyboard_state(), (True, False, False))
+check("kana variant handled", bool(keyboard.KanaVariant()), True)
+pump()
+check("kana variant turns か into が", state["preedit"], "が")
+key("space")
+check("keyboard state while converting", (last_keyboard_state() or ())[:2], (True, True))
+key("Return")
+committed = state["commit"]
+check("keyboard state after commit", last_keyboard_state(), (False, False, True))
+set_surrounding("あいう" + committed)
+ic.SetCapability(dbus.UInt64(capabilities | PASSWORD))
+check("undo refuses a newly private field", bool(keyboard.Undo()), False)
+ic.SetCapability(dbus.UInt64(capabilities))
+settings.write_text("live_conversion = off\nsuggestions = off\nundo_commit = off\n", encoding="utf-8")
+check("undo honors the changed setting without a key event", bool(keyboard.Undo()), False)
+settings.write_text("live_conversion = off\nsuggestions = off\n", encoding="utf-8")
+check("undo handled", bool(keyboard.Undo()), True)
+pump()
+check("undo deletes the commit", deleted[-1:], [(-len(committed), len(committed))])
+check("undo restores the reading", state["preedit"], "が")
+check("keyboard state after undo", keyboard_state(), (True, False, False))
+key("Escape")
+clear()
+set_surrounding("あいう")
+type_str("ka")
+key("Return")
+set_surrounding("べつの文")
+check("undo refuses a changed document", bool(keyboard.Undo()), False)
+check("half space handled", bool(keyboard.HalfSpace()), True)
+pump()
+check("half space commits a space", state["commit"].endswith(" "), True)
+check("keyboard mode is Japanese", bool(keyboard.GetMode()), True)
+keyboard_modes.clear()
+check("set mode to direct input", bool(keyboard.SetMode(False)), True)
+pump()
+check("keyboard mode after SetMode(false)", bool(keyboard.GetMode()), False)
+check("ModeChanged after SetMode(false)", keyboard_modes[-1:], [False])
+check("direct input passes keys through", key("a"), False)
+check("set mode to Japanese", bool(keyboard.SetMode(True)), True)
+pump()
+check("ModeChanged after SetMode(true)", keyboard_modes[-1:], [True])
+check("set mode to the current mode", bool(keyboard.SetMode(True)), True)
+keyboard_modes.clear()
+# Keys Sweet IME handles itself (the harness keymap: LeftAlt off, RightAlt on).
+key_event("Alt_L")
+key_event("Alt_L", ALT, released=True)
+pump()
+check("ModeChanged after the off key", keyboard_modes[-1:], [False])
+check("keyboard mode after the off key", bool(keyboard.GetMode()), False)
+key_event("Alt_R")
+key_event("Alt_R", ALT, released=True)
+pump()
+check("ModeChanged after the on key", keyboard_modes[-1:], [True])
+# fcitx5 takes Zenkaku_Hankaku as its trigger key and switches input methods.
+key("Zenkaku_Hankaku")
+check("ModeChanged when fcitx5 switches away", keyboard_modes[-1:], [False])
+key("Zenkaku_Hankaku")
+check("ModeChanged when fcitx5 switches back", keyboard_modes[-1:], [True])
+controller.SetCurrentIM("keyboard-us")
+pump()
+check("keyboard state with another input method", keyboard_state(), (False, False, False))
+check("keyboard mode with another input method", bool(keyboard.GetMode()), False)
+check("set mode with another input method", bool(keyboard.SetMode(True)), False)
+check("kana variant with another input method", bool(keyboard.KanaVariant()), False)
+check("half space with another input method", bool(keyboard.HalfSpace()), False)
+check("undo with another input method", bool(keyboard.Undo()), False)
+controller.SetCurrentIM("sweetime")
+pump()
 
 print("ALL PASSED" if failures == 0 else f"{failures} FAILED")
 sys.exit(1 if failures else 0)
