@@ -14,7 +14,9 @@ import android.content.SharedPreferences;
 import android.content.pm.PackageInstaller;
 import android.content.pm.PackageManager;
 import android.graphics.drawable.Icon;
+import android.net.Uri;
 import android.os.Build;
+import android.service.notification.StatusBarNotification;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -52,6 +54,8 @@ final class Updater {
     static final String EXTRA_INSTALL_TOKEN = "io.github.sweetime.INSTALL_TOKEN";
 
     private static final int JOB_ID = 1;
+    /** The release version in the update notification's extras. */
+    private static final String EXTRA_VERSION = "io.github.sweetime.version";
     private static final String CHANNEL = "update";
     private static final long CHECK_EVERY_MS = 20L * 3600 * 1000;
     /** A release APK is currently about 76 MB; refuse anything far larger. */
@@ -292,11 +296,17 @@ final class Updater {
         return state(c).getString("skip", "");
     }
 
-    /** Skips `version` and withdraws its notification. */
+    /** Skips `version` and withdraws its notification (not a newer one's). */
     static void skip(Context c, String version) {
         state(c).edit().putString("skip", version).apply();
         NotificationManager nm = c.getSystemService(NotificationManager.class);
-        if (nm != null) nm.cancel(JOB_ID);
+        if (nm == null) return;
+        for (StatusBarNotification n : nm.getActiveNotifications()) {
+            if (n.getId() == JOB_ID
+                    && version.equals(n.getNotification().extras.getString(EXTRA_VERSION))) {
+                nm.cancel(JOB_ID);
+            }
+        }
     }
 
     /** Whether `r` is worth offering: newer, and not skipped. */
@@ -340,8 +350,12 @@ final class Updater {
         Intent open = new Intent(c, SettingsActivity.class).putExtra("page", "about");
         PendingIntent pi = PendingIntent.getActivity(c, 0, open,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        // The data keeps one release's Skip apart from another's.
         Intent skip = new Intent(c, UpdateSkipReceiver.class)
+                .setData(Uri.fromParts("version", r.version, null))
                 .putExtra(UpdateSkipReceiver.EXTRA_VERSION, r.version);
+        android.os.Bundle extras = new android.os.Bundle();
+        extras.putString(EXTRA_VERSION, r.version);
         PendingIntent skipIntent = PendingIntent.getBroadcast(c, 0, skip,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         nm.notify(JOB_ID, new Notification.Builder(c, CHANNEL)
@@ -349,6 +363,7 @@ final class Updater {
                 .setContentTitle("Sweet IME " + r.version + " があります")
                 .setContentText("タップして更新します")
                 .setContentIntent(pi)
+                .addExtras(extras)
                 .addAction(new Notification.Action.Builder(
                         Icon.createWithResource(c, android.R.drawable.ic_menu_close_clear_cancel),
                         "このバージョンをスキップ", skipIntent).build())
