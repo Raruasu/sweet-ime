@@ -429,6 +429,7 @@ final class KeyboardView extends View {
 
     /** Drops a pending one-shot Shift (a new editor); Caps Lock stays. */
     void clearShift() {
+        lastShiftTap = 0;
         if (!capsLock && shift) {
             shift = false;
             invalidate();
@@ -792,6 +793,9 @@ final class KeyboardView extends View {
         pointerId = e.getPointerId(index);
         pressed = keyAt(e.getX(index), e.getY(index));
         if (pressed == null) return;
+        // Only two Shift taps in a row lock the caps: any other key, even
+        // a long press or a swipe on Space, starts over.
+        if (pressed.code != SHIFT) lastShiftTap = 0;
         feedback(pressed);
         swipeX = e.getX(index);
         startFlick(e.getX(index), e.getY(index));
@@ -920,8 +924,6 @@ final class KeyboardView extends View {
 
     private void fire(KeyDef k) {
         if (listener == null) return;
-        // Only two Shift taps in a row lock the caps.
-        if (k.code != SHIFT) lastShiftTap = 0;
         switch (k.code) {
             case FLICK: {
                 char ch = flickChar(k, flickDirection);
