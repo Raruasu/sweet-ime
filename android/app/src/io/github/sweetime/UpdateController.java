@@ -25,6 +25,7 @@ final class UpdateController {
     private static final String PREF_TOKEN = "update_install_token";
     private final Handler main = new Handler(Looper.getMainLooper());
     private Updater.Release release;
+    private int releaseChannel = -1;
     private boolean checking;
     private boolean updating;
     private boolean restoredInstall;
@@ -79,20 +80,12 @@ final class UpdateController {
         }
     }
 
-    private String beginInstallSession(Context ctx) {
-        String token = UUID.randomUUID().toString();
-        installToken = token;
-        installingSession = -1;
-        Prefs.keyboard(ctx).edit()
-                .putString(PREF_TOKEN, token)
-                .putInt(PREF_SESSION, -1)
-                .apply();
-        return token;
-    }
-
-    private void setInstallingSession(Context ctx, int id) {
+    private void setInstallingSession(Context ctx, String token, int id) {
+        // This runs on the install worker before PackageInstaller can deliver a result.
+        if (!Prefs.keyboard(ctx).edit().putString(PREF_TOKEN, token).putInt(PREF_SESSION, id).commit()) {
+            throw new IllegalStateException("更新セッションを保存できませんでした");
+        }
         installingSession = id;
-        Prefs.keyboard(ctx).edit().putInt(PREF_SESSION, id).apply();
     }
 
     private void clearInstallSession(Context ctx) {
@@ -114,20 +107,25 @@ final class UpdateController {
         if (this.listener == listener) this.listener = null;
     }
 
-    ViewState viewState() {
-        return new ViewState(release, checking, updating, restoredInstall, progress, error);
+    private Updater.Release selectedRelease(Context ctx) {
+        return releaseChannel == Updater.channel(ctx) ? release : null;
+    }
+
+    ViewState viewState(Context ctx) {
+        return new ViewState(selectedRelease(ctx), checking, updating, restoredInstall, progress, error);
     }
 
     boolean newer(Context ctx) {
-        return release != null && release.apkUrl != null
-                && Updater.isNewer(release.version, Updater.current(ctx));
+        Updater.Release selected = selectedRelease(ctx);
+        return selected != null && selected.apkUrl != null
+                && Updater.isNewer(selected.version, Updater.current(ctx));
     }
 
     private void notifyUi() {
         if (listener != null) listener.run();
     }
 
-    boolean cancelRestoredInstall(Context ctx) {
+    private boolean abandonInstallSession(Context ctx) {
         PackageInstaller installer = ctx.getPackageManager().getPackageInstaller();
         int id = installingSession;
         try {
@@ -135,6 +133,11 @@ final class UpdateController {
         } catch (RuntimeException e) {
             return false;
         }
+        return true;
+    }
+
+    boolean cancelRestoredInstall(Context ctx) {
+        if (!abandonInstallSession(ctx)) return false;
         updating = false;
         clearInstallSession(ctx);
         error = null;
@@ -144,17 +147,32 @@ final class UpdateController {
 
     /** Asks GitHub for the latest release; `quiet` keeps failures to itself. */
     void check(Context ctx, boolean quiet) {
-        if (checking || updating) return;
+        loadPendingSession(ctx);
+        if (!updating) startCheck(ctx, quiet);
+    }
+
+    void channelChanged(Context ctx) {
+        if (releaseChannel != Updater.channel(ctx)) {
+            release = null;
+            releaseChannel = -1;
+        }
+        if (!updating) error = null;
+        if (checking) notifyUi();
+        else startCheck(ctx, true);
+    }
+
+    private void startCheck(Context ctx, boolean quiet) {
+        if (checking) return;
+        Context app = ctx.getApplicationContext();
+        int channel = Updater.channel(app);
         checking = true;
         if (!quiet) error = null;
         notifyUi();
-        Context app = ctx.getApplicationContext();
         new Thread(() -> {
             Updater.Release found = null;
             String failure = null;
             try {
-                found = Updater.fetchLatest(Updater.channel(app));
-                Updater.checked(app);
+                found = Updater.fetchLatest(channel);
             } catch (Exception e) {
                 failure = Updater.describe(e);
             }
@@ -162,7 +180,15 @@ final class UpdateController {
             final String failed = failure;
             main.post(() -> {
                 checking = false;
-                if (r != null) release = r;
+                if (channel != Updater.channel(app)) {
+                    startCheck(app, true);
+                    return;
+                }
+                if (r != null) {
+                    release = r;
+                    releaseChannel = channel;
+                    Updater.checked(app);
+                }
                 if (!quiet && failed != null) error = "確認できませんでした: " + failed;
                 notifyUi();
             });
@@ -170,21 +196,24 @@ final class UpdateController {
     }
 
     void skipRelease(Context ctx) {
-        if (release == null) return;
-        Updater.skip(ctx, release.version);
+        Updater.Release selected = selectedRelease(ctx);
+        if (selected == null) return;
+        Updater.skip(ctx, selected.version);
         notifyUi();
     }
 
     /** Downloads the new APK and hands it to the system installer. */
     void start(Context ctx) {
-        if (release == null || release.apkUrl == null || updating) return;
-        Updater.Release r = release;
+        Updater.Release r = selectedRelease(ctx);
+        if (r == null || r.apkUrl == null || updating) return;
         updating = true;
         error = null;
         progress = "ダウンロードを準備しています…";
         notifyUi();
         Context app = ctx.getApplicationContext();
-        String token = beginInstallSession(app);
+        String token = UUID.randomUUID().toString();
+        installToken = token;
+        installingSession = -1;
         new Thread(() -> {
             String failure = null;
             try {
@@ -205,7 +234,7 @@ final class UpdateController {
                 });
                 // The id is recorded before commit. Writing it again here could
                 // follow a result that already cleared the record.
-                Updater.install(app, apk, token, id -> setInstallingSession(app, id));
+                Updater.install(app, apk, token, id -> setInstallingSession(app, token, id));
             } catch (Exception e) {
                 failure = Updater.describe(e);
             }
@@ -241,18 +270,14 @@ final class UpdateController {
         if (s == PackageInstaller.STATUS_PENDING_USER_ACTION) {
             Intent confirm = intent.getParcelableExtra(Intent.EXTRA_INTENT);
             if (confirm == null) {
-                updating = false;
-                clearInstallSession(ctx);
-                error = "インストールの確認を開けませんでした";
+                confirmationFailed(ctx, "インストールの確認を開けませんでした");
             } else {
                 updating = true;
                 progress = "インストールの確認を待っています…";
                 try {
                     launch.accept(confirm);
                 } catch (RuntimeException e) {
-                    updating = false;
-                    clearInstallSession(ctx);
-                    error = "インストールの確認を開けませんでした: " + e.getMessage();
+                    confirmationFailed(ctx, "インストールの確認を開けませんでした: " + e.getMessage());
                 }
             }
             return InstallResult.PENDING;
@@ -277,5 +302,17 @@ final class UpdateController {
                 break;
         }
         return InstallResult.FAILED;
+    }
+
+    private void confirmationFailed(Context ctx, String message) {
+        error = message;
+        if (abandonInstallSession(ctx)) {
+            updating = false;
+            clearInstallSession(ctx);
+        } else {
+            updating = true;
+            restoredInstall = true;
+            progress = message;
+        }
     }
 }

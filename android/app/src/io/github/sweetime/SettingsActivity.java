@@ -128,7 +128,6 @@ public final class SettingsActivity extends Activity {
         getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN
                 | android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         setContentView(scroll);
-        updates.attach(this, updateListener);
         // The update notification opens the about page.
         String start = saved != null ? saved.getString("page", HOME) : getIntent().getStringExtra("page");
         show(start != null ? start : HOME);
@@ -141,9 +140,9 @@ public final class SettingsActivity extends Activity {
     }
 
     @Override
-    protected void onDestroy() {
+    protected void onPause() {
         updates.detach(updateListener);
-        super.onDestroy();
+        super.onPause();
     }
 
     @Override
@@ -165,6 +164,8 @@ public final class SettingsActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        updates.attach(this, updateListener);
+        updateUpdate();
         updateStatus();
         updateLearned();
         updateSummaries();
@@ -760,7 +761,7 @@ public final class SettingsActivity extends Activity {
                     return true;
                 }));
         c.addView(choice("受け取るバージョン", new String[] {"正式版", "ベータ版", "アルファ版"},
-                Updater.UPDATE_CHANNEL, Updater.channel(this), () -> updates.check(this, true)));
+                Updater.UPDATE_CHANNEL, Updater.channel(this), () -> updates.channelChanged(this)));
         TextView channelNote = text("ベータ版を選ぶと、正式版より前に公開するベータ版も知らせます。"
                 + "アルファ版を選ぶと、さらに早い試験版も知らせます。早い版ほど不具合が残っていることがあります。",
                 13, theme.subText);
@@ -770,7 +771,7 @@ public final class SettingsActivity extends Activity {
     /** Shows the update state on the about card and the home banner. */
     private void updateUpdate() {
         String current = Updater.current(this);
-        UpdateController.ViewState state = updates.viewState();
+        UpdateController.ViewState state = updates.viewState(this);
         boolean newer = updates.newer(this);
         Updater.Release rel = state.release();
         if (updateText != null) {
@@ -786,11 +787,11 @@ public final class SettingsActivity extends Activity {
             updateNotes.setVisibility(notes.isEmpty() ? View.GONE : View.VISIBLE);
             updateButton.setText(state.restoredInstall() ? "保留中の更新を取り消す"
                     : newer ? "ダウンロードして更新" : "アップデートを確認");
-            boolean canAct = !state.checking() && (!state.updating() || state.restoredInstall());
+            boolean canAct = state.restoredInstall() || (!state.checking() && !state.updating());
             updateButton.setEnabled(canAct);
             updateButton.setAlpha(canAct ? 1f : 0.5f);
             updateButton.setOnClickListener(v -> {
-                if (updates.viewState().restoredInstall()) {
+                if (updates.viewState(this).restoredInstall()) {
                     if (!updates.cancelRestoredInstall(this)) {
                         Toast.makeText(this, "保留中の更新を取り消せませんでした", Toast.LENGTH_SHORT).show();
                     }

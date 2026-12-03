@@ -81,6 +81,7 @@ namespace {
 /// keysyms or the virtual keyboard panel. Every call works on the most
 /// recent input context and does nothing unless Sweet IME is its input
 /// method.
+/// The session bus policy controls which clients can send keyboard requests.
 class SweetKeyboardService : public fcitx::dbus::ObjectVTable<SweetKeyboardService> {
 public:
     explicit SweetKeyboardService(SweetEngine *engine) : engine_(engine) {}
@@ -375,7 +376,8 @@ public:
     }
 
     /// Takes the last commit back into the reading, once the document is
-    /// known to still have it right before the caret.
+    /// reported to still have it right before the caret. A true result means
+    /// deletion was requested; the frontend does not acknowledge deletion.
     bool keyboardUndo() {
         auto *ic = keyboardTarget();
         if (!ic || !canVerifyUndo(ic)) {
