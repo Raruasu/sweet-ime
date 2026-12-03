@@ -894,6 +894,7 @@ final class KeyboardView extends View {
                 if (k != pressed && k != null && !longPressed && !used) {
                     handler.removeCallbacks(longPress);
                     pressed = k;
+                    if (k.code != SHIFT) lastShiftTap = 0;
                     startFlick(x, y);
                     if (k.code == Native.KEY_SPACE) swipeX = x;
                     invalidate();
