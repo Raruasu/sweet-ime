@@ -2707,3 +2707,26 @@ fn space_conversion_splits_dictionary_phrases_into_bunsetsu() {
         assert_eq!(segs.join("|"), want, "{reading}");
     }
 }
+
+#[test]
+fn hyphen_after_english_letters_stays_ascii() {
+    let Some(c) = converter() else { return };
+    for (input, expected) in [
+        ("text-input-v3", "text-input-v3"),
+        ("gtk-4", "gtk-4"),
+        ("ko-hi-", "コーヒー"),
+    ] {
+        let mut s = Session::new();
+        type_str(&mut s, &c, input);
+        assert_eq!(s.preedit().text, expected);
+        s.handle(&c, Key::Space);
+        assert_eq!(s.preedit().text, expected);
+        // ー and - candidates that show alike are listed once.
+        assert!(s.open_candidates(&c));
+        let items = s.candidates().unwrap().items;
+        let unique: std::collections::HashSet<_> = items.iter().collect();
+        assert_eq!(unique.len(), items.len(), "{items:?}");
+        s.handle(&c, Key::Enter);
+        assert_eq!(s.take_commit(), expected);
+    }
+}

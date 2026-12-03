@@ -1414,7 +1414,8 @@ impl Converter {
 
     /// Group words into bunsetsu. If `boundaries` is non-empty the segments
     /// are exactly the given spans.
-    fn segment(&self, words: Vec<Word>, boundaries: &[usize]) -> Vec<Segment> {
+    fn segment(&self, mut words: Vec<Word>, boundaries: &[usize]) -> Vec<Segment> {
+        ascii_hyphens(&mut words);
         let mut segs: Vec<Segment> = Vec::new();
         let mut prev_class = PosClass::Boundary;
         let mut pos = 0usize;
@@ -1626,9 +1627,13 @@ impl Converter {
             if index >= limit * 3 {
                 break;
             }
-            let surface: String = lat.path_surface(&path);
+            // Compare the surfaces as shown, with ASCII hyphens: a learned
+            // text-input-v3 and the path textーinputーv3 are one candidate.
+            let mut words = self.to_words(&lat, text, &path);
+            ascii_hyphens(&mut words);
+            let surface: String = words.iter().map(|w| w.surface.as_str()).collect();
             if seen.insert(surface) {
-                let segments = self.segment(self.to_words(&lat, text, &path), boundaries);
+                let segments = self.segment(words, boundaries);
                 let candidate = Conversion { segments, cost };
                 if expand_homophones
                     && res.is_empty()
@@ -1826,6 +1831,20 @@ impl Converter {
             .map(|entry| entry.surface.to_owned())
             .collect();
         candidates.extend(missing);
+    }
+}
+
+/// Writes a ー typed after English letters or digits as a hyphen, which
+/// joins them to what follows (text-input-v3, gtk-4) rather than lengthening
+/// a vowel.
+fn ascii_hyphens(words: &mut [Word]) {
+    for i in 1..words.len() {
+        if words[i].surface == "ー"
+            && words[i].reading == "ー"
+            && words[i - 1].surface.ends_with(|c: char| c.is_ascii_alphanumeric())
+        {
+            words[i].surface = "-".to_owned();
+        }
     }
 }
 
