@@ -5,7 +5,7 @@ on:
     branches: [main]
     tags: ['v[0-9]*']
   pull_request:
-    branches: [main, develop]
+    branches: [main]
   workflow_dispatch:
 
 concurrency:
@@ -614,24 +614,14 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      # A pre-release tag (with a hyphen, such as v1.0.0-alpha.1) may also
-      # come from develop. Other releases must be on main.
-      - name: Require the tagged commit to be on main, or develop for a pre-release
+      - name: Require the tagged commit to be in main history
         env:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          if git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
-            if [[ "$GITHUB_SHA" != "$(git rev-parse origin/main)" ]]; then
-              echo "::error::$RELEASE_TAG must point to the current main commit, not an older one."
-              exit 1
-            fi
-            exit 0
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::$RELEASE_TAG must point to a commit in main history."
+            exit 1
           fi
-          if [[ "$RELEASE_TAG" == *-* ]] && git merge-base --is-ancestor "$GITHUB_SHA" origin/develop; then
-            exit 0
-          fi
-          echo "::error::$RELEASE_TAG must point to a commit on main (or on develop for a pre-release tag)."
-          exit 1
 
       - name: Download release packages in parallel
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8

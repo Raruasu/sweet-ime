@@ -2,8 +2,8 @@
 
 ## Supported versions
 
-Security fixes go to the latest release on `main` and the current pre-release
-on `develop`. Older releases may not receive fixes.
+Security fixes go into `main` and ship in stable or pre-release builds from
+that branch. Older releases may not receive fixes.
 
 ## Reporting a vulnerability
 

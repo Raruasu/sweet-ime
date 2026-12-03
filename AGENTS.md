@@ -31,13 +31,9 @@ Use Rust's built-in test framework. Dictionary-backed session tests skip without
 
 ## Commits and Pull Requests
 
-Work on `develop` and open PRs into `main`. Use short, imperative commit subjects such as `Fix delayed candidate layout`. Describe the behavior change, link related issues when available, and list the checks you ran. Include screenshots for visual changes and benchmark results for performance work.
+Use GitHub Flow. Create a short-lived branch from the latest `main` for each change and open a PR into `main`. Use short, imperative commit subjects such as `Fix delayed candidate layout`. Describe the behavior change, link related issues when available, and list the checks you ran. Include screenshots for visual changes and benchmark results for performance work.
 
-When a PR brings a contribution from `develop` into `main`, link the original PR in its description so release notes can credit the original contributor.
-
-Merge PRs from `develop` into `main` with a merge commit (`gh pr merge <n> --merge`), not a squash merge. A squash merge leaves the `develop` commits outside the history of `main`, so later PRs list those commits again and show unrelated authors as participants. After the merge, fast-forward `develop` to `main`.
-
-Keep external contributors in the commit history. Merge their PRs into `develop` directly, so the merge or squash commit keeps them as the author and the merge commit into `main` carries it over. If you must recreate a contribution in a separate PR, add a `Co-authored-by: Name <email>` trailer for the original author, using the email from their commits or their GitHub noreply address.
+Merge PRs into `main` with a merge commit (`gh pr merge <n> --merge`) to preserve contributor commits. Delete the work branch after merging. When carrying a contribution in a separate PR, link the original PR in the description for release attribution. If you must recreate a commit, add a `Co-authored-by: Name <email>` trailer using the original author's commit email or GitHub noreply address.
 
 GitHub Actions tests Windows, Android, and Linux. Enable auto-merge per PR when requested to merge after checks. The protected `main` branch requires the six platform CI checks and CodeRabbit.
 
@@ -57,9 +53,9 @@ Opted-in prerelease builds upload confirmed conversions to a Cloudflare Worker t
 
 Release timing is a separate, manual decision. Use the patch version for bug fixes and the minor version for compatible new features during the `0.x` series.
 
-1. Bump the workspace version in `Cargo.toml`, the Sweet IME workspace entries in `Cargo.lock`, and the Nix package version in `nix/package.nix`. Merge through a PR and confirm that `Release eligibility` passes for the merged commit on `main`.
-2. Create an annotated tag with `git tag -a vX.Y.Z <main-commit>`. Put the title on the first line, then a blank line and Markdown bullets for the user-visible changes since the previous release. Name the platforms affected by platform-specific changes.
-3. Push that tag to start the release workflow. After it passes, verify that GitHub Releases shows the summary above the generated changelog and includes `SweetIME-Setup.exe` and `SweetIME-Android.apk`.
+1. Bump the workspace version in `Cargo.toml`, the Sweet IME workspace entries in `Cargo.lock`, and the Nix package version in `nix/package.nix`. Merge a PR into `main` and confirm that `Release eligibility` passes for the release commit.
+2. Create an annotated tag with `git tag -a vX.Y.Z <main-commit>` at the current tip of `main`. Put the title on the first line, then a blank line and Markdown bullets for the user-visible changes since the previous release. Name the platforms affected by platform-specific changes.
+3. Push that tag to start the release workflow. Other PRs can merge into `main` while it runs. After it passes, verify that GitHub Releases shows the summary above the generated changelog and includes `SweetIME-Setup.exe` and `SweetIME-Android.apk`.
 4. Check the author and PR link for each changelog entry that came through a separate PR into `main`. Confirm the original author's GitHub login with `gh pr view <original-pr> --json author,url`. If the generated entry credits the maintainer who opened the follow-up PR, update it to mention the original contributor and link their PR. Save the updated notes with `gh release edit <tag> --notes-file <file>` and verify the published attribution.
 
-Pre-releases such as `v1.0.0-alpha.1` may be tagged from a pushed commit on `develop` instead of `main`. Bump the version to the pre-release version (for example `1.0.0-alpha.1`) in the same files, commit it to `develop`, push it, wait for `Release eligibility` to pass for that commit (the tag ruleset requires it), and tag that commit. Pushes to `develop` do not run the build and test CI, so the tag build is the first full test of that commit. A tag with a hyphen is published as a pre-release that is not marked as the latest release, and the update checks do not offer it. The release workflow rejects tags without a hyphen unless they point to a commit on `main`.
+Pre-releases follow the same PR, eligibility check and tagging steps on `main`. Use the pre-release version in the same files, for example `1.0.0-alpha.1`, and tag it as `v1.0.0-alpha.1`. GitHub publishes a tag with a hyphen as a pre-release and keeps the latest stable release marked as latest.
