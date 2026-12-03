@@ -2687,6 +2687,67 @@ fn repeated_w_stays_laughter_after_japanese() {
 }
 
 #[test]
+fn space_conversion_splits_dictionary_phrases_into_bunsetsu() {
+    let Some(c) = converter() else { return };
+    for (reading, want) in [
+        // Mozc lists いい天気, とても早く and 大きな声 as single words.
+        ("きょうはいいてんきですね", "今日は|いい|天気ですね"),
+        ("かれはとてもはやくはしった", "彼は|とても|早く|走った"),
+        ("おおきなこえではなさないでください", "大きな|声で|話さないでください"),
+        // Words that are one bunsetsu stay whole.
+        ("むかしをおもいだした", "昔を|思い出した"),
+        ("まるいテーブルをかった", "丸い|テーブルを|買った"),
+        ("もうしわけないのですがおくれます", "申し訳ないのですが|遅れます"),
+    ] {
+        let mut s = plain();
+        type_str(&mut s, &c, reading);
+        s.handle(&c, Key::Space);
+        let p = s.preedit();
+        let segs: Vec<&str> = p.spans.iter().map(|&(a, b, _)| &p.text[a..b]).collect();
+        assert_eq!(segs.join("|"), want, "{reading}");
+    }
+}
+
+#[test]
+fn hyphen_after_english_letters_stays_ascii() {
+    let Some(c) = converter() else { return };
+    for (input, expected) in [
+        ("text-input-v3", "text-input-v3"),
+        ("gtk-4", "gtk-4"),
+        ("ko-hi-", "コーヒー"),
+    ] {
+        let mut s = Session::new();
+        type_str(&mut s, &c, input);
+        assert_eq!(s.preedit().text, expected);
+        s.handle(&c, Key::Space);
+        assert_eq!(s.preedit().text, expected);
+        // ー and - candidates that show alike are listed once.
+        assert!(s.open_candidates(&c));
+        let items = s.candidates().unwrap().items;
+        let unique: std::collections::HashSet<_> = items.iter().collect();
+        assert_eq!(unique.len(), items.len(), "{items:?}");
+        s.handle(&c, Key::Enter);
+        assert_eq!(s.take_commit(), expected);
+    }
+}
+
+#[test]
+fn backspace_after_a_stray_letter_deletes_the_last_character_shown() {
+    let Some(c) = converter() else { return };
+    // トークン typed as to-knn shows とーkん. Deleting ん leaves the k
+    // waiting for its vowel.
+    for live in [false, true] {
+        let mut s = if live { Session::new() } else { plain() };
+        type_str(&mut s, &c, "to-knn");
+        assert!(s.handle(&c, Key::Backspace));
+        assert_eq!(s.preedit().text, "とーk");
+        type_str(&mut s, &c, "unn");
+        s.handle(&c, Key::Space);
+        assert_eq!(s.preedit().text, "トークン");
+    }
+}
+
+#[test]
 fn backspace_reopens_a_commit_with_letters_left_between_kana() {
     let Some(c) = converter() else { return };
     let mut s = Session::new();
@@ -2733,43 +2794,4 @@ fn backspace_reopens_a_commit_with_letters_left_between_kana() {
     type_str(&mut s, &c, "to-kn");
     assert!(s.handle(&c, Key::Enter));
     assert!(!s.backspace_reopens());
-}
-
-#[test]
-fn hyphen_after_english_letters_stays_ascii() {
-    let Some(c) = converter() else { return };
-    for (input, expected) in [
-        ("text-input-v3", "text-input-v3"),
-        ("gtk-4", "gtk-4"),
-        ("ko-hi-", "コーヒー"),
-    ] {
-        let mut s = Session::new();
-        type_str(&mut s, &c, input);
-        assert_eq!(s.preedit().text, expected);
-        s.handle(&c, Key::Space);
-        assert_eq!(s.preedit().text, expected);
-        // ー and - candidates that show alike are listed once.
-        assert!(s.open_candidates(&c));
-        let items = s.candidates().unwrap().items;
-        let unique: std::collections::HashSet<_> = items.iter().collect();
-        assert_eq!(unique.len(), items.len(), "{items:?}");
-        s.handle(&c, Key::Enter);
-        assert_eq!(s.take_commit(), expected);
-    }
-}
-
-#[test]
-fn backspace_after_a_stray_letter_deletes_the_last_character_shown() {
-    let Some(c) = converter() else { return };
-    // トークン typed as to-knn shows とーkん. Deleting ん leaves the k
-    // waiting for its vowel.
-    for live in [false, true] {
-        let mut s = if live { Session::new() } else { plain() };
-        type_str(&mut s, &c, "to-knn");
-        assert!(s.handle(&c, Key::Backspace));
-        assert_eq!(s.preedit().text, "とーk");
-        type_str(&mut s, &c, "unn");
-        s.handle(&c, Key::Space);
-        assert_eq!(s.preedit().text, "トークン");
-    }
 }

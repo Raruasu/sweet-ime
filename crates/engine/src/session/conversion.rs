@@ -205,7 +205,11 @@ impl Session {
             .or(correction.as_ref().map(|fix| fix.reading.as_str()))
             .unwrap_or(&kana);
         let result = conv.convert_best(reading, &[], &self.left_context);
-        let mut segs = segs_from(result.first(), reading);
+        let bunsetsu = result.first().map(|best| Conversion {
+            segments: conv.bunsetsu(best),
+            cost: best.cost,
+        });
+        let mut segs = segs_from(bunsetsu.as_ref(), reading);
         // A special reading (えがお) stays one segment so its candidates show.
         if segs.len() > 1 && !self.special_candidates(reading).is_empty() {
             let first = conv
