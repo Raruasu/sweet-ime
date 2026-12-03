@@ -1486,9 +1486,13 @@ impl Converter {
             if index >= limit * 3 {
                 break;
             }
-            let surface: String = lat.path_surface(&path);
+            // Compare the surfaces as shown, with ASCII hyphens: a learned
+            // text-input-v3 and the path textーinputーv3 are one candidate.
+            let mut words = self.to_words(&lat, text, &path);
+            ascii_hyphens(&mut words);
+            let surface: String = words.iter().map(|w| w.surface.as_str()).collect();
             if seen.insert(surface) {
-                let segments = self.segment(self.to_words(&lat, text, &path), boundaries);
+                let segments = self.segment(words, boundaries);
                 let candidate = Conversion { segments, cost };
                 if expand_homophones
                     && res.is_empty()

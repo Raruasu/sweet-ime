@@ -2699,6 +2699,11 @@ fn hyphen_after_english_letters_stays_ascii() {
         assert_eq!(s.preedit().text, expected);
         s.handle(&c, Key::Space);
         assert_eq!(s.preedit().text, expected);
+        // ー and - candidates that show alike are listed once.
+        assert!(s.open_candidates(&c));
+        let items = s.candidates().unwrap().items;
+        let unique: std::collections::HashSet<_> = items.iter().collect();
+        assert_eq!(unique.len(), items.len(), "{items:?}");
         s.handle(&c, Key::Enter);
         assert_eq!(s.take_commit(), expected);
     }

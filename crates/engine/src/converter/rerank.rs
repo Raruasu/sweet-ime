@@ -412,7 +412,12 @@ impl Converter {
                     segments,
                     cost: best.cost,
                 };
-                if !super::negative_adverb::lacks_negation(text, &generated) {
+                // Dictionary words can show the surface another way
+                // (textー as text-), as a candidate already listed.
+                let shown = generated.surface();
+                if !super::negative_adverb::lacks_negation(text, &generated)
+                    && !res.iter().any(|c| c.surface() == shown)
+                {
                     res.insert(0, generated);
                 }
             }
