@@ -550,8 +550,9 @@ final class KeyboardView extends View {
                     // corner; it stays put while the pressed key changes shape.
                     float corner = Math.min(radius, Math.min(k.rect.width(), k.rect.height()) / 2);
                     float in = Math.max(0, 0.6f * (corner - 8 * density));
+                    // Mostly sideways: lower, the hint runs into the label.
                     float hx = k.rect.right - 7 * density - in;
-                    float hy = k.rect.top + 12 * density + in;
+                    float hy = k.rect.top + 11 * density + 0.3f * in;
                     if (k.hint.equals(EMOJI_HINT)) {
                         // Above the label, as on Gboard.
                         float ex = k.rect.centerX();
@@ -587,7 +588,9 @@ final class KeyboardView extends View {
                 textPaint.setColor(on ? theme.onAccent : theme.text);
                 // Punctuation stays regular: bold 、 and 。 read as blots.
                 textPaint.setFakeBoldText(theme.boldFunctions && k.isFunction() && k.code != ',' && k.code != '.');
-                float dy = EMOJI_HINT.equals(k.hint) ? 8 * density : 0;
+                // Labels under a hint sit lower to keep clear of it.
+                float dy = EMOJI_HINT.equals(k.hint) ? 8 * density
+                        : k.hint != null && (k.isLetter() || k.code == '-') ? 3 * density : 0;
                 drawCentered(canvas, label, k.rect.centerX(), k.rect.centerY() + dy);
                 textPaint.setFakeBoldText(false);
             }
