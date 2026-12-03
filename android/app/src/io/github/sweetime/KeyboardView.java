@@ -391,6 +391,7 @@ final class KeyboardView extends View {
             this.english = english;
             capsLock = false;
             shift = false;
+            lastShiftTap = 0;
             build();
         }
         invalidate();
