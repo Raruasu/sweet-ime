@@ -13,7 +13,10 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageInstaller;
 import android.content.pm.PackageManager;
+import android.graphics.drawable.Icon;
+import android.net.Uri;
 import android.os.Build;
+import android.service.notification.StatusBarNotification;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -51,6 +54,10 @@ final class Updater {
     static final String EXTRA_INSTALL_TOKEN = "io.github.sweetime.INSTALL_TOKEN";
 
     private static final int JOB_ID = 1;
+    /** Orders posting the update notification with withdrawing it on a skip. */
+    private static final Object NOTIFICATION_LOCK = new Object();
+    /** The release of the last update notification posted (guarded by the lock). */
+    private static String lastPosted;
     private static final String CHANNEL = "update";
     private static final long CHECK_EVERY_MS = 20L * 3600 * 1000;
     /** A release APK is currently about 76 MB; refuse anything far larger. */
@@ -291,8 +298,17 @@ final class Updater {
         return state(c).getString("skip", "");
     }
 
+    /**
+     * Skips `version` and withdraws its notification, which is tagged with
+     * its version: a newer release's stays, and one still being posted goes.
+     */
     static void skip(Context c, String version) {
         state(c).edit().putString("skip", version).apply();
+        NotificationManager nm = c.getSystemService(NotificationManager.class);
+        if (nm == null) return;
+        synchronized (NOTIFICATION_LOCK) {
+            nm.cancel(version, JOB_ID);
+        }
     }
 
     /** Whether `r` is worth offering: newer, and not skipped. */
@@ -336,13 +352,36 @@ final class Updater {
         Intent open = new Intent(c, SettingsActivity.class).putExtra("page", "about");
         PendingIntent pi = PendingIntent.getActivity(c, 0, open,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-        nm.notify(JOB_ID, new Notification.Builder(c, CHANNEL)
+        // The data keeps one release's Skip apart from another's.
+        Intent skip = new Intent(c, UpdateSkipReceiver.class)
+                .setData(Uri.fromParts("version", r.version, null))
+                .putExtra(UpdateSkipReceiver.EXTRA_VERSION, r.version);
+        PendingIntent skipIntent = PendingIntent.getBroadcast(c, 0, skip,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        Notification n = new Notification.Builder(c, CHANNEL)
                 .setSmallIcon(android.R.drawable.stat_sys_download_done)
                 .setContentTitle("Sweet IME " + r.version + " があります")
                 .setContentText("タップして更新します")
                 .setContentIntent(pi)
+                .addAction(new Notification.Action.Builder(
+                        Icon.createWithResource(c, android.R.drawable.ic_menu_close_clear_cancel),
+                        "このバージョンをスキップ", skipIntent).build())
                 .setAutoCancel(true)
-                .build());
+                .build();
+        synchronized (NOTIFICATION_LOCK) {
+            // Skipped while the check ran.
+            if (r.version.equals(skipped(c))) return;
+            // One update notification: an older release's gives way, also
+            // one this process posted that the system has not shown yet.
+            if (lastPosted != null && !lastPosted.equals(r.version)) nm.cancel(lastPosted, JOB_ID);
+            for (StatusBarNotification old : nm.getActiveNotifications()) {
+                if (old.getId() == JOB_ID && !r.version.equals(old.getTag())) {
+                    nm.cancel(old.getTag(), JOB_ID);
+                }
+            }
+            nm.notify(r.version, JOB_ID, n);
+            lastPosted = r.version;
+        }
     }
 
     // ---- Download and install ----
