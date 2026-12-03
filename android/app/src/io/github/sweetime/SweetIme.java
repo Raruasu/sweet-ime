@@ -670,7 +670,7 @@ public final class SweetIme extends InputMethodService implements KeyboardView.L
             if (!restarting) keyboard.clearShift();
             // Apps restart the same editor while it is typed in (one-time
             // codes, search boxes): keep the page the user switched to.
-            if (fieldNumeric && Prefs.flag(this, Prefs.NUMBER_PAD, true)) {
+            if (!restarting && fieldNumeric && Prefs.flag(this, Prefs.NUMBER_PAD, true)) {
                 keyboard.showNumbers();
             } else if (!restarting) {
                 keyboard.showLetters();
