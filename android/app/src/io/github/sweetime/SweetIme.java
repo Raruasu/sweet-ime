@@ -49,6 +49,8 @@ public final class SweetIme extends InputMethodService implements KeyboardView.L
     private long ctx;
     private Theme theme;
     private LinearLayout inputRoot;
+    /** The candidate bar and its buttons, above the keys. */
+    private View toolbarRow;
     private KeyboardView keyboard;
     private LinearLayout candidateRow;
     private HorizontalScrollView candidateScroll;
@@ -362,6 +364,7 @@ public final class SweetIme extends InputMethodService implements KeyboardView.L
                 });
         toolbar.addView(clipboardButton, new LinearLayout.LayoutParams(dp(48), dp(48)));
         root.addView(toolbar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)));
+        toolbarRow = toolbar;
 
         keyboard = new KeyboardView(this, theme);
         keyboard.setListener(this);
@@ -372,8 +375,11 @@ public final class SweetIme extends InputMethodService implements KeyboardView.L
         FrameLayout board = new FrameLayout(this) {
             @Override protected void onMeasure(int widthSpec, int heightSpec) {
                 keys.measure(widthSpec, heightSpec);
+                // The emoji panel also takes the candidate bar's place, so
+                // the keyboard keeps its height.
+                int extra = emojiOpen ? dp(48) : 0;
                 super.onMeasure(widthSpec,
-                        MeasureSpec.makeMeasureSpec(keys.getMeasuredHeight(), MeasureSpec.EXACTLY));
+                        MeasureSpec.makeMeasureSpec(keys.getMeasuredHeight() + extra, MeasureSpec.EXACTLY));
             }
         };
         board.setClipChildren(false);
@@ -410,13 +416,7 @@ public final class SweetIme extends InputMethodService implements KeyboardView.L
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         // Keep the keys above the navigation bar (edge to edge since Android 15).
         root.setOnApplyWindowInsetsListener((v, insets) -> {
-            // The IME's own navigation bar (back, switch keyboard) is taller
-            // than navigationBars() reports; systemBars() covers it.
-            int bottom = android.os.Build.VERSION.SDK_INT >= 30
-                    ? insets.getInsets(android.view.WindowInsets.Type.systemBars()
-                            | android.view.WindowInsets.Type.tappableElement()).bottom
-                    : insets.getSystemWindowInsetBottom();
-            v.setPadding(0, 0, 0, bottom);
+            v.setPadding(0, 0, 0, bottomInset(insets));
             return insets;
         });
         FrameLayout host = new FrameLayout(this);
@@ -428,6 +428,21 @@ public final class SweetIme extends InputMethodService implements KeyboardView.L
         setInputLayout();
         if (!hardwareCandidates) showCandidates(candidateItems, selectedCandidate, false);
         return host;
+    }
+
+    /**
+     * Space to leave below the keys for the navigation bar. The IME's own
+     * bar (back, switch keyboard) is taller than navigationBars() reports;
+     * systemBars() covers it. While the app hides the navigation bar, the
+     * visible insets drop to 0 but the IME still draws its bar over the
+     * bottom row, so its size counts too.
+     */
+    private static int bottomInset(android.view.WindowInsets insets) {
+        if (android.os.Build.VERSION.SDK_INT < 30) return insets.getSystemWindowInsetBottom();
+        int bars = android.view.WindowInsets.Type.systemBars()
+                | android.view.WindowInsets.Type.tappableElement();
+        return Math.max(insets.getInsets(bars).bottom,
+                insets.getInsetsIgnoringVisibility(android.view.WindowInsets.Type.navigationBars()).bottom);
     }
 
     private View createHardwareCandidates() {
@@ -450,11 +465,7 @@ public final class SweetIme extends InputMethodService implements KeyboardView.L
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(48)));
 
         root.setOnApplyWindowInsetsListener((v, insets) -> {
-            int bottom = android.os.Build.VERSION.SDK_INT >= 30
-                    ? insets.getInsets(android.view.WindowInsets.Type.systemBars()
-                            | android.view.WindowInsets.Type.tappableElement()).bottom
-                    : insets.getSystemWindowInsetBottom();
-            v.setPadding(0, 0, 0, bottom);
+            v.setPadding(0, 0, 0, bottomInset(insets));
             return insets;
         });
 
@@ -799,6 +810,14 @@ public final class SweetIme extends InputMethodService implements KeyboardView.L
         if (english) {
             return super.onKeyDown(keyCode, event);
         }
+        // Right after committing a reading with letters left in it (とーkん),
+        // Backspace edits the reading again, as on the soft keyboard.
+        if (keyCode == KeyEvent.KEYCODE_DEL && !composing && undoTarget != null && ctx != 0
+                && !event.isCtrlPressed() && !event.isAltPressed() && !event.isMetaPressed()
+                && !event.isShiftPressed() && Native.backspaceReopens(ctx) && takeBack(true)) {
+            consumedKeys.add(keyCode);
+            return true;
+        }
         if (keyCode == KeyEvent.KEYCODE_DEL
                 && event.isCtrlPressed()
                 && !event.isAltPressed()
@@ -1056,6 +1075,13 @@ public final class SweetIme extends InputMethodService implements KeyboardView.L
     public void onKey(int code) {
         if (code != Native.KEY_SPACE) cancelCloud();
         finishEnter(pendingEnter, null);
+        // Right after committing a reading with letters left in it (とーkん):
+        // edit the reading again instead of deleting ん.
+        if (code == Native.KEY_BACKSPACE && !english && !composing && undoTarget != null && ctx != 0
+                && Native.backspaceReopens(ctx) && takeBack(true)) {
+            updateKeys();
+            return;
+        }
         clearUndo();
         if (!english && engine()) {
             // A new reading: the text before it is the model's context
@@ -1108,13 +1134,21 @@ public final class SweetIme extends InputMethodService implements KeyboardView.L
 
     @Override
     public void onUndo() {
+        takeBack(false);
+    }
+
+    /**
+     * Replaces the last commit with its reading, if the editor still has it
+     * before the caret: as it was, or without its last key (`reopen`).
+     */
+    private boolean takeBack(boolean reopen) {
         UndoTarget target = undoTarget;
         clearUndo();
         InputConnection ic = getCurrentInputConnection();
         if (target == null || ctx == 0 || privateField || composing
-                || commitEnd(ic, target.text) != target.end) return;
-        String snapshot = Native.undoCommit(ctx, target.text);
-        if (snapshot != null) apply(Native.State.parse(snapshot), ic, target);
+                || commitEnd(ic, target.text) != target.end) return false;
+        String snapshot = reopen ? Native.reopenCommit(ctx, target.text) : Native.undoCommit(ctx, target.text);
+        return snapshot != null && apply(Native.State.parse(snapshot), ic, target);
     }
 
     /** What the key does without the IME. */
@@ -1208,12 +1242,13 @@ public final class SweetIme extends InputMethodService implements KeyboardView.L
         if (ic != null) apply(Native.State.parse(snapshot), ic, null);
     }
 
-    private void apply(Native.State st, InputConnection ic, UndoTarget replace) {
+    /** Returns false when the editor refused to replace `replace`, changing nothing. */
+    private boolean apply(Native.State st, InputConnection ic, UndoTarget replace) {
         ic.beginBatchEdit();
         if (replace != null && !ic.setComposingRegion(replace.end - replace.text.length(), replace.end)) {
             Native.reset(ctx);
             ic.endBatchEdit();
-            return;
+            return false;
         }
         boolean committed = !st.commit.isEmpty() && ic.commitText(st.commit, 1);
         if (st.preedit.isEmpty()) {
@@ -1240,7 +1275,7 @@ public final class SweetIme extends InputMethodService implements KeyboardView.L
                 ic.finishComposingText();
                 Native.reset(ctx);
                 ic.endBatchEdit();
-                return;
+                return false;
             }
             composing = true;
             // The caret inside the reading (moved with the arrow keys).
@@ -1273,6 +1308,7 @@ public final class SweetIme extends InputMethodService implements KeyboardView.L
         showCandidates(st.candidates, st.selected, st.suggestions);
         updateKeys();
         requestLive();
+        return true;
     }
 
     private String cloudReading() {
@@ -1383,6 +1419,8 @@ public final class SweetIme extends InputMethodService implements KeyboardView.L
         clipboardPanel.setVisibility(clipboardOpen ? View.VISIBLE : View.GONE);
         if (!emojiOpen && emojiPanel.getVisibility() == View.VISIBLE) emojiPanel.close();
         emojiPanel.setVisibility(emojiOpen ? View.VISIBLE : View.GONE);
+        // The emoji panel has its own key back to the letters.
+        toolbarRow.setVisibility(emojiOpen ? View.GONE : View.VISIBLE);
         panelTitle.setVisibility(panel ? View.VISIBLE : View.GONE);
         panelTitle.setText(emojiOpen ? "絵文字" : clipboardOpen ? "クリップボード" : "候補一覧");
         panelTitle.setTextColor(theme.text);

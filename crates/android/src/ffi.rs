@@ -131,6 +131,37 @@ pub unsafe extern "system" fn Java_io_github_sweetime_Native_select(
 /// # Safety
 /// `p` is a live context.
 #[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_io_github_sweetime_Native_backspaceReopens(
+    _: JNIEnv,
+    _: JClass,
+    p: jlong,
+) -> jboolean {
+    let Some(c) = (unsafe { ctx(p) }) else {
+        return 0;
+    };
+    u8::from(guard(false, || c.backspace_reopens()))
+}
+
+/// # Safety
+/// `p` is a live context.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_io_github_sweetime_Native_reopenCommit(
+    mut env: JNIEnv,
+    _: JClass,
+    p: jlong,
+    text: JString,
+) -> jstring {
+    let text = to_string(&mut env, &text);
+    let Some(c) = (unsafe { ctx(p) }) else {
+        return std::ptr::null_mut();
+    };
+    let s = guard(None, || c.reopen_commit(&text));
+    to_java(&mut env, s)
+}
+
+/// # Safety
+/// `p` is a live context.
+#[unsafe(no_mangle)]
 pub unsafe extern "system" fn Java_io_github_sweetime_Native_undoCommit(
     mut env: JNIEnv,
     _: JClass,

@@ -2746,3 +2746,52 @@ fn backspace_after_a_stray_letter_deletes_the_last_character_shown() {
         assert_eq!(s.preedit().text, "トークン");
     }
 }
+
+#[test]
+fn backspace_reopens_a_commit_with_letters_left_between_kana() {
+    let Some(c) = converter() else { return };
+    let mut s = Session::new();
+    s.options.undo_commit = true;
+    // トークン typed as to-kn and committed as shown: とーkん.
+    type_str(&mut s, &c, "to-kn");
+    assert!(s.handle(&c, Key::Enter));
+    assert_eq!(s.take_commit(), "とーkん");
+    assert!(s.backspace_reopens());
+    assert!(s.handle(&c, Key::ReopenCommit));
+    // The frontend deletes the commit and shows the reading without its
+    // last key; the k waits for its vowel.
+    assert_eq!(s.take_undo().as_deref(), Some("とーkん"));
+    assert_eq!(s.preedit().text, "とーk");
+    type_str(&mut s, &c, "unn");
+    assert_eq!(s.preedit().text, "トークン");
+
+    // The letters can follow converted text: 今日wq for こんにちわ.
+    s.reset();
+    type_str(&mut s, &c, "konnnitiwq");
+    assert!(s.handle(&c, Key::Enter));
+    let committed = s.take_commit();
+    assert!(committed.ends_with("wq"), "{committed}");
+    assert!(s.backspace_reopens());
+    assert!(s.handle(&c, Key::ReopenCommit));
+    assert_eq!(s.take_undo().as_deref(), Some(committed.as_str()));
+    assert!(s.preedit().text.ends_with('w'), "{}", s.preedit().text);
+    type_str(&mut s, &c, "a");
+    assert!(s.typed_input().ends_with("wa"), "{}", s.typed_input());
+
+    // Converted or fully romaji commits stay as they are, as does a word
+    // spelled in the letters (VRChatで).
+    for input in ["konnnitiha", "github", "vrchatde"] {
+        s.reset();
+        type_str(&mut s, &c, input);
+        assert!(s.handle(&c, Key::Enter));
+        s.take_commit();
+        assert!(!s.backspace_reopens(), "{input}");
+        assert!(!s.handle(&c, Key::ReopenCommit), "{input}");
+    }
+    // Only right after the commit, with undo_commit on.
+    s.reset();
+    s.options.undo_commit = false;
+    type_str(&mut s, &c, "to-kn");
+    assert!(s.handle(&c, Key::Enter));
+    assert!(!s.backspace_reopens());
+}
