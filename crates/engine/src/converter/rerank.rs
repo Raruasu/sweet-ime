@@ -413,7 +413,16 @@ impl Converter {
                     cost: best.cost,
                 };
                 if !super::negative_adverb::lacks_negation(text, &generated) {
-                    res.insert(0, generated);
+                    // Dictionary words can show the surface another way
+                    // (textー as text-): pick that listed candidate instead.
+                    let shown = generated.surface();
+                    match res.iter().position(|c| c.surface() == shown) {
+                        Some(i) => {
+                            let listed = res.remove(i);
+                            res.insert(0, listed);
+                        }
+                        None => res.insert(0, generated),
+                    }
                 }
             }
         }
