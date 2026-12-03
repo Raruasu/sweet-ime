@@ -459,6 +459,9 @@ public final class SettingsActivity extends Activity {
         layout.addView(prefToggle("数字の段",
                 "QWERTY 配列の文字キーの上に数字の段を表示します。オフのときは q〜p の長押しで数字を入力します。",
                 Prefs.NUMBER_ROW, false));
+        layout.addView(prefToggle("キーの記号",
+                "QWERTY 配列の文字キーに記号を表示し、長押しで入力します。数字の段がオンのときは q〜p にも記号が付きます。",
+                Prefs.KEY_SYMBOLS, false));
         layout.addView(choice("キーの高さ", new String[] {"低め", "標準", "高め"}, Prefs.KEY_HEIGHT, 1));
         layout.addView(choice("QWERTY の句読点キーの幅", new String[] {"細め", "標準", "広め"}, Prefs.PUNCTUATION_WIDTH, 1));
         LinearLayout feedback = card("押したときの反応");

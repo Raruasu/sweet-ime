@@ -133,6 +133,7 @@ final class KeyboardView extends View {
     private boolean kanaFlick;
     private boolean englishFlick;
     private boolean numberRow = false;
+    private boolean keySymbols = false;
     /** The long press fired; the release types nothing. */
     private boolean longPressed;
     private final Runnable longPress = new Runnable() {
@@ -202,7 +203,8 @@ final class KeyboardView extends View {
 
     /** Applies the keyboard settings. */
     void configure(Theme theme, boolean haptic, boolean sound, boolean kanaFlick, boolean englishFlick,
-                   boolean numberRow, boolean keyPreview, int keyHeight, int symbolWidth) {
+                   boolean numberRow, boolean keySymbols, boolean keyPreview, int keyHeight,
+                   int symbolWidth) {
         this.theme = theme;
         this.haptic = haptic;
         this.sound = sound;
@@ -213,10 +215,12 @@ final class KeyboardView extends View {
         rowHeightDp = newRowHeightDp;
         float width = symbolWidth == 0 ? 0.85f : symbolWidth == 2 ? 1.35f : 1f;
         if (kanaFlick != this.kanaFlick || englishFlick != this.englishFlick
-                || numberRow != this.numberRow || punctuationWidth != width) {
+                || numberRow != this.numberRow || keySymbols != this.keySymbols
+                || punctuationWidth != width) {
             this.kanaFlick = kanaFlick;
             this.englishFlick = englishFlick;
             this.numberRow = numberRow;
+            this.keySymbols = keySymbols;
             punctuationWidth = width;
             build();
             layoutChanged = true;
@@ -257,12 +261,19 @@ final class KeyboardView extends View {
             List<KeyDef> top = addRow("qwertyuiop");
             if (!numberRow) {
                 for (int i = 0; i < top.size(); i++) top.get(i).hint(String.valueOf((i + 1) % 10));
+            } else if (keySymbols) {
+                hints(top, new String[] {"%", "\\", "|", "=", "[", "]", "<", ">", "{", "}"});
             }
             List<KeyDef> r2 = addRow("asdfghjkl");
             if (!english) r2.add(new KeyDef("ー", '-', 1));
             List<KeyDef> r3 = new ArrayList<>();
             r3.add(new KeyDef("⇧", SHIFT, 1.5f));
             for (char c : "zxcvbnm".toCharArray()) r3.add(new KeyDef(String.valueOf(c), c, 1));
+            if (keySymbols) {
+                // The symbols of the ?123 page, as on common keyboards.
+                hints(r2, new String[] {"@", "#", english ? "$" : "¥", "_", "&", "-", "+", "(", ")", "/"});
+                hints(r3.subList(1, r3.size()), new String[] {"*", "\"", "'", ":", ";", "!", "?"});
+            }
             r3.add(new KeyDef("⌫", Native.KEY_BACKSPACE, 1.5f));
             rows.add(r3);
             if (!passwordField && kanaFlick) {
@@ -473,6 +484,11 @@ final class KeyboardView extends View {
         return !passwordField && page == 0 && (english ? englishFlick : kanaFlick);
     }
 
+    /** Long-press symbols for the leading keys of a row. */
+    private static void hints(List<KeyDef> keys, String[] symbols) {
+        for (int i = 0; i < keys.size() && i < symbols.length; i++) keys.get(i).hint(symbols[i]);
+    }
+
     private String hintOf(KeyDef key) {
         return key.hint;
     }
@@ -534,8 +550,9 @@ final class KeyboardView extends View {
                     // corner; it stays put while the pressed key changes shape.
                     float corner = Math.min(radius, Math.min(k.rect.width(), k.rect.height()) / 2);
                     float in = Math.max(0, 0.6f * (corner - 8 * density));
+                    // Mostly sideways: lower, the hint runs into the label.
                     float hx = k.rect.right - 7 * density - in;
-                    float hy = k.rect.top + 12 * density + in;
+                    float hy = k.rect.top + 11 * density + 0.3f * in;
                     if (k.hint.equals(EMOJI_HINT)) {
                         // Above the label, as on Gboard.
                         float ex = k.rect.centerX();
@@ -571,7 +588,9 @@ final class KeyboardView extends View {
                 textPaint.setColor(on ? theme.onAccent : theme.text);
                 // Punctuation stays regular: bold 、 and 。 read as blots.
                 textPaint.setFakeBoldText(theme.boldFunctions && k.isFunction() && k.code != ',' && k.code != '.');
-                float dy = EMOJI_HINT.equals(k.hint) ? 8 * density : 0;
+                // Labels under a hint sit lower to keep clear of it.
+                float dy = EMOJI_HINT.equals(k.hint) ? 8 * density
+                        : k.hint != null && (k.isLetter() || k.code == '-') ? 3 * density : 0;
                 drawCentered(canvas, label, k.rect.centerX(), k.rect.centerY() + dy);
                 textPaint.setFakeBoldText(false);
             }
