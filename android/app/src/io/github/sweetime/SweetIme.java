@@ -1056,6 +1056,13 @@ public final class SweetIme extends InputMethodService implements KeyboardView.L
     public void onKey(int code) {
         if (code != Native.KEY_SPACE) cancelCloud();
         finishEnter(pendingEnter, null);
+        // Right after committing a reading with letters left in it (とーkん):
+        // edit the reading again instead of deleting ん.
+        if (code == Native.KEY_BACKSPACE && !english && !composing && undoTarget != null && ctx != 0
+                && Native.backspaceReopens(ctx) && takeBack(true)) {
+            updateKeys();
+            return;
+        }
         clearUndo();
         if (!english && engine()) {
             // A new reading: the text before it is the model's context
@@ -1108,13 +1115,23 @@ public final class SweetIme extends InputMethodService implements KeyboardView.L
 
     @Override
     public void onUndo() {
+        takeBack(false);
+    }
+
+    /**
+     * Replaces the last commit with its reading, if the editor still has it
+     * before the caret: as it was, or without its last key (`reopen`).
+     */
+    private boolean takeBack(boolean reopen) {
         UndoTarget target = undoTarget;
         clearUndo();
         InputConnection ic = getCurrentInputConnection();
         if (target == null || ctx == 0 || privateField || composing
-                || commitEnd(ic, target.text) != target.end) return;
-        String snapshot = Native.undoCommit(ctx, target.text);
-        if (snapshot != null) apply(Native.State.parse(snapshot), ic, target);
+                || commitEnd(ic, target.text) != target.end) return false;
+        String snapshot = reopen ? Native.reopenCommit(ctx, target.text) : Native.undoCommit(ctx, target.text);
+        if (snapshot == null) return false;
+        apply(Native.State.parse(snapshot), ic, target);
+        return true;
     }
 
     /** What the key does without the IME. */

@@ -61,6 +61,11 @@ pub fn action_input(action: Action) -> Input {
 /// Translates a key-down event. `composing`: whether a composition is in
 /// progress (selects state-specific bindings). Returns `None` for keys the
 /// IME does not handle.
+/// Whether `vk` is Backspace with no modifier held.
+pub fn plain_backspace(vk: u32, lparam: isize) -> bool {
+    vk == 0x08 && !down(VK_CONTROL.0) && !down(VK_SHIFT.0) && !alt_down(lparam)
+}
+
 pub fn translate(keymap: &Keymap, vk: u32, lparam: isize, composing: bool) -> Option<Input> {
     let chord = Chord { vk: vk as u16, ctrl: down(VK_CONTROL.0), shift: down(VK_SHIFT.0), alt: alt_down(lparam) };
     if let Some(action) = keymap.lookup(chord, composing) {

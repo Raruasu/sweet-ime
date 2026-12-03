@@ -53,6 +53,10 @@ final class Native {
     static native String select(long ctx, int index);
 
     static native String undoCommit(long ctx, String committedText);
+    /** Whether Backspace should take back the last commit without its last key (とーkん). */
+    static native boolean backspaceReopens(long ctx);
+    /** Backspace on such a commit, once the editor shows it before the caret. */
+    static native String reopenCommit(long ctx, String committedText);
 
     static native String commitAll(long ctx);
 

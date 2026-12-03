@@ -256,6 +256,13 @@ public:
         if (!event.isRelease() && !key.isModifier()) {
             prepareKey(ic, ctx);
         }
+        // Backspace right after committing a reading with letters left in
+        // it (とーkん): edit the reading again instead of deleting ん.
+        if (!event.isRelease() && key.sym() == FcitxKey_BackSpace && (mods & ~SWEET_MOD_RELEASE) == 0 &&
+            sweet_backspace_reopens(ctx) && takeBackCommit(ic, true)) {
+            event.filterAndAccept();
+            return;
+        }
         const uint32_t r = sweet_process_key(ctx, sym, unicode, mods, allowCloud(ic));
         if (!event.isRelease() &&
             ((unicode >= 'a' && unicode <= 'z') || (unicode >= 'A' && unicode <= 'Z')) &&
@@ -380,7 +387,14 @@ public:
     /// deletion was requested; the frontend does not acknowledge deletion.
     bool keyboardUndo() {
         auto *ic = keyboardTarget();
-        if (!ic || !canVerifyUndo(ic)) {
+        return ic && takeBackCommit(ic, false);
+    }
+
+    /// Deletes the last commit before the caret, once the document shows it
+    /// is still there, and edits its reading again: as it was (`reopen`
+    /// false) or without its last key (Backspace on とーkん).
+    bool takeBackCommit(fcitx::InputContext *ic, bool reopen) {
+        if (!canVerifyUndo(ic)) {
             return false;
         }
         auto *ctx = state(ic)->ctx();
@@ -404,7 +418,7 @@ public:
         if (std::string_view(&*begin, end - begin) != commit) {
             return false;
         }
-        if (!sweet_undo_commit(ctx)) {
+        if (!(reopen ? sweet_reopen_commit(ctx) : sweet_undo_commit(ctx))) {
             return false;
         }
         ic->deleteSurroundingText(-static_cast<int>(commitLength), commitLength);

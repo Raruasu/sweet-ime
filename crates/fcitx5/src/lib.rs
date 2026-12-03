@@ -430,10 +430,25 @@ impl SweetContext {
     /// Takes the last commit back into the reading after the frontend has
     /// verified the committed text is still before the caret.
     fn undo_commit(&mut self) -> bool {
+        self.take_back(Key::UndoCommit)
+    }
+
+    /// Whether Backspace should take back the last commit and delete its
+    /// last key (とーkん typed as to-kn): see `Session::backspace_reopens`.
+    fn backspace_reopens(&self) -> bool {
+        self.undoable_commit().is_some() && self.session.backspace_reopens()
+    }
+
+    /// Backspace on such a commit, after the frontend has verified it.
+    fn reopen_commit(&mut self) -> bool {
+        self.backspace_reopens() && self.take_back(Key::ReopenCommit)
+    }
+
+    fn take_back(&mut self, key: Key) -> bool {
         let Some(conv) = converter() else {
             return false;
         };
-        if self.undoable_commit().is_none() || !self.session.handle(conv, Key::UndoCommit) {
+        if self.undoable_commit().is_none() || !self.session.handle(conv, key) {
             return false;
         }
         // The frontend already owns the text to delete.
@@ -695,6 +710,31 @@ mod tests {
         assert_eq!(c.snap.preedit.to_str().unwrap(), "が");
         assert_eq!(c.keyboard_state(), STATE_COMPOSING);
         assert_eq!(c.process_special(99, false), 0);
+    }
+
+    #[test]
+    fn backspace_reopens_a_commit_with_letters_left() {
+        if use_test_dirs().is_none() {
+            return;
+        }
+        let mut c = SweetContext::new();
+        c.session.options.live_conversion = false;
+        c.session.options.suggestions = false;
+        c.session.options.undo_commit = true;
+        for ch in "to-kn".chars() {
+            c.process_key(ch as u32, ch as u32, 0, false);
+        }
+        assert_eq!(c.process_key(0xff0d, 0x0d, 0, false), RESULT_CONSUMED);
+        assert_eq!(c.snap.commit.to_str().unwrap(), "とーkん");
+        assert!(c.backspace_reopens());
+        assert!(c.reopen_commit());
+        assert_eq!(c.snap.preedit.to_str().unwrap(), "とーk");
+        c.process_key('u' as u32, 'u' as u32, 0, false);
+        assert_eq!(c.snap.preedit.to_str().unwrap(), "とーく");
+        // An ordinary commit leaves Backspace to the application.
+        c.process_key(0xff0d, 0x0d, 0, false);
+        assert!(!c.backspace_reopens());
+        assert!(!c.reopen_commit());
     }
 
     #[test]

@@ -487,7 +487,15 @@ impl TextService_Impl {
         if st.app_off {
             return None;
         }
-        keys::translate(&st.keymap, vk, lparam, st.session.is_active())
+        let input = keys::translate(&st.keymap, vk, lparam, st.session.is_active());
+        if matches!(input, None | Some(Input::Key(sweet_engine::Key::Backspace)))
+            && keys::plain_backspace(vk, lparam)
+            && st.session.backspace_reopens()
+        {
+            // Right after committing とーkん: edit the reading again.
+            return Some(Input::Key(sweet_engine::Key::ReopenCommit));
+        }
+        input
     }
 
     fn note_key_press(&self, ctx: Option<&ITfContext>, vk: u32, lparam: isize) -> bool {
@@ -578,6 +586,9 @@ impl TextService_Impl {
             // Otherwise the application keeps the key (Ctrl+Backspace
             // deletes a word).
             return self.st.borrow().session.can_undo();
+        }
+        if key == sweet_engine::Key::ReopenCommit {
+            return self.st.borrow().session.backspace_reopens();
         }
         if key == sweet_engine::Key::ReportCommit {
             return self.st.borrow().session.reportable_commit().is_some();

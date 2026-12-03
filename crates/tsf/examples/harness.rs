@@ -1026,6 +1026,25 @@ fn main() -> Result<()> {
         let eaten = h.key(0x08);
         with_ctrl(false);
         check("ctrl+backspace without a commit", format!("{eaten}"), "false", &mut fails);
+        // Backspace right after committing a reading with letters left in
+        // it (トークン typed as to-kn) edits the reading again.
+        h.clear();
+        h.type_str("to-kn");
+        h.key(0x0D);
+        check("typo commit", h.text(), "とーkん", &mut fails);
+        let eaten = h.key(0x08);
+        check("backspace reopens a typo commit eaten", format!("{eaten}"), "true", &mut fails);
+        check("backspace reopens a typo commit", h.text(), "とーk", &mut fails);
+        h.type_str("u");
+        check("reopened romaji completes", h.text(), "トーク", &mut fails);
+        h.key(0x1B);
+        h.key(0x1B);
+        h.clear();
+        // After an ordinary commit, the application gets Backspace.
+        h.type_str("kyou");
+        h.key(0x0D);
+        let eaten = h.key(0x08);
+        check("backspace after an ordinary commit", format!("{eaten}"), "false", &mut fails);
 
         // 6c. Ctrl+F12 right after a commit reports it; the text stays.
         h.clear();

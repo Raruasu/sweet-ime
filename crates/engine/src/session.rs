@@ -54,6 +54,12 @@ pub enum Key {
     /// Right after a commit: remove the committed text and edit its
     /// reading again (see [`Session::take_undo`]).
     UndoCommit,
+    /// Backspace right after committing a reading that still has letters
+    /// romaji did not turn into kana (とーkん for トークン typed as to-kn):
+    /// takes the commit back like [`Key::UndoCommit`] and deletes its last
+    /// key, so the next keys can complete the romaji (see
+    /// [`Session::backspace_reopens`]).
+    ReopenCommit,
     /// Right after a commit: report it as the conversion wanted for its
     /// reading (see [`Session::take_report`]).
     ReportCommit,
@@ -744,6 +750,25 @@ impl Session {
         self.options.undo_commit && self.last_commit.is_some() && !self.is_active()
     }
 
+    /// Whether Backspace now should send [`Key::ReopenCommit`]: the last
+    /// commit can be taken back and is its reading as typed, with letters
+    /// left between kana. A converted commit (VRChatで) is not reopened.
+    pub fn backspace_reopens(&self) -> bool {
+        self.last_commit
+            .as_ref()
+            .filter(|_| self.can_undo())
+            .is_some_and(|last| {
+                !last.literal
+                    && last.text == last.kana
+                    && romaji::to_hiragana(&last.raw) == last.kana
+                    && last.kana.bytes().any(|b| b.is_ascii_alphabetic())
+                    && last
+                        .kana
+                        .chars()
+                        .any(|c| matches!(c, 'ぁ'..='ゖ' | 'ァ'..='ヺ'))
+            })
+    }
+
     /// The exact committed text the frontend must verify before restoring the reading.
     pub fn undoable_commit(&self) -> Option<&str> {
         self.last_commit
@@ -813,8 +838,9 @@ impl Session {
             self.report = Some(crate::reports::Report { reading: last.kana.clone(), text: last.text.clone() });
             return true;
         }
+        let reopen = key == Key::ReopenCommit && self.backspace_reopens();
         let last = self.last_commit.take();
-        if key == Key::UndoCommit {
+        if key == Key::UndoCommit || reopen {
             let Some(last) = last.filter(|_| self.options.undo_commit && !self.is_active()) else { return false };
             self.comp = Composing::default();
             // The restored reading keeps the restriction it was typed under.
@@ -828,11 +854,19 @@ impl Session {
                 self.comp.before = last.kana;
                 self.comp.literal = last.literal;
             }
-            // Edit the reading, not the conversion it had.
-            self.comp.live_off = true;
             self.undo = Some(last.text);
+            if reopen {
+                // Typing on: the romaji completes and converts as before.
+                self.comp.backspace();
+            } else {
+                // Edit the reading, not the conversion it had.
+                self.comp.live_off = true;
+            }
             self.refresh(conv);
             return true;
+        }
+        if key == Key::ReopenCommit {
+            return false;
         }
         if self.conv.is_none()
             && matches!(
