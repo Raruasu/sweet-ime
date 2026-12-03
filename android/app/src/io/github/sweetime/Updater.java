@@ -56,6 +56,8 @@ final class Updater {
     private static final int JOB_ID = 1;
     /** Orders posting the update notification with withdrawing it on a skip. */
     private static final Object NOTIFICATION_LOCK = new Object();
+    /** The release of the last update notification posted (guarded by the lock). */
+    private static String lastPosted;
     private static final String CHANNEL = "update";
     private static final long CHECK_EVERY_MS = 20L * 3600 * 1000;
     /** A release APK is currently about 76 MB; refuse anything far larger. */
@@ -369,13 +371,16 @@ final class Updater {
         synchronized (NOTIFICATION_LOCK) {
             // Skipped while the check ran.
             if (r.version.equals(skipped(c))) return;
-            // One update notification: an older release's gives way.
+            // One update notification: an older release's gives way, also
+            // one this process posted that the system has not shown yet.
+            if (lastPosted != null && !lastPosted.equals(r.version)) nm.cancel(lastPosted, JOB_ID);
             for (StatusBarNotification old : nm.getActiveNotifications()) {
                 if (old.getId() == JOB_ID && !r.version.equals(old.getTag())) {
                     nm.cancel(old.getTag(), JOB_ID);
                 }
             }
             nm.notify(r.version, JOB_ID, n);
+            lastPosted = r.version;
         }
     }
 
