@@ -222,7 +222,10 @@ pub unsafe extern "C" fn sweet_undo_commit(p: *mut SweetContext) -> bool {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sweet_backspace_reopens(p: *mut SweetContext) -> bool {
     let c = unsafe { ctx(p) };
-    guard(false, || c.backspace_reopens())
+    guard(false, || {
+        c.reload_settings_if_changed();
+        c.backspace_reopens()
+    })
 }
 
 /// Takes the last commit back into the reading without its last key.

@@ -436,7 +436,12 @@ impl SweetContext {
     /// Whether Backspace should take back the last commit and delete its
     /// last key (とーkん typed as to-kn): see `Session::backspace_reopens`.
     fn backspace_reopens(&self) -> bool {
-        self.undoable_commit().is_some() && self.session.backspace_reopens()
+        // A key binding for Backspace keeps its action.
+        let plain = matches!(
+            self.translate(0xff08, 0x08, 0),
+            None | Some(Input::Key(Key::Backspace))
+        );
+        plain && self.undoable_commit().is_some() && self.session.backspace_reopens()
     }
 
     /// Backspace on such a commit, after the frontend has verified it.

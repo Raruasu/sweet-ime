@@ -799,6 +799,14 @@ public final class SweetIme extends InputMethodService implements KeyboardView.L
         if (english) {
             return super.onKeyDown(keyCode, event);
         }
+        // Right after committing a reading with letters left in it (とーkん),
+        // Backspace edits the reading again, as on the soft keyboard.
+        if (keyCode == KeyEvent.KEYCODE_DEL && !composing && undoTarget != null && ctx != 0
+                && !event.isCtrlPressed() && !event.isAltPressed() && !event.isMetaPressed()
+                && !event.isShiftPressed() && Native.backspaceReopens(ctx) && takeBack(true)) {
+            consumedKeys.add(keyCode);
+            return true;
+        }
         if (keyCode == KeyEvent.KEYCODE_DEL
                 && event.isCtrlPressed()
                 && !event.isAltPressed()
@@ -1129,9 +1137,7 @@ public final class SweetIme extends InputMethodService implements KeyboardView.L
         if (target == null || ctx == 0 || privateField || composing
                 || commitEnd(ic, target.text) != target.end) return false;
         String snapshot = reopen ? Native.reopenCommit(ctx, target.text) : Native.undoCommit(ctx, target.text);
-        if (snapshot == null) return false;
-        apply(Native.State.parse(snapshot), ic, target);
-        return true;
+        return snapshot != null && apply(Native.State.parse(snapshot), ic, target);
     }
 
     /** What the key does without the IME. */
@@ -1225,12 +1231,13 @@ public final class SweetIme extends InputMethodService implements KeyboardView.L
         if (ic != null) apply(Native.State.parse(snapshot), ic, null);
     }
 
-    private void apply(Native.State st, InputConnection ic, UndoTarget replace) {
+    /** Returns false when the editor refused to replace `replace`, changing nothing. */
+    private boolean apply(Native.State st, InputConnection ic, UndoTarget replace) {
         ic.beginBatchEdit();
         if (replace != null && !ic.setComposingRegion(replace.end - replace.text.length(), replace.end)) {
             Native.reset(ctx);
             ic.endBatchEdit();
-            return;
+            return false;
         }
         boolean committed = !st.commit.isEmpty() && ic.commitText(st.commit, 1);
         if (st.preedit.isEmpty()) {
@@ -1257,7 +1264,7 @@ public final class SweetIme extends InputMethodService implements KeyboardView.L
                 ic.finishComposingText();
                 Native.reset(ctx);
                 ic.endBatchEdit();
-                return;
+                return false;
             }
             composing = true;
             // The caret inside the reading (moved with the arrow keys).
@@ -1290,6 +1297,7 @@ public final class SweetIme extends InputMethodService implements KeyboardView.L
         showCandidates(st.candidates, st.selected, st.suggestions);
         updateKeys();
         requestLive();
+        return true;
     }
 
     private String cloudReading() {

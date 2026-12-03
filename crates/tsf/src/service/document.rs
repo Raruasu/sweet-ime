@@ -124,9 +124,26 @@ fn range_before_caret(ctx: &ITfContext, ec: u32, text: &str) -> Result<Option<IT
     }
 }
 
-/// Whether the document has `text` right before the caret.
+/// Whether the document has `text` right before the caret, with nothing
+/// selected (Backspace then deletes the selection).
 pub(super) fn commit_before_caret(ctx: &ITfContext, ec: u32, text: &str) -> bool {
-    range_before_caret(ctx, ec, text).ok().flatten().is_some()
+    selection_empty(ctx, ec) && range_before_caret(ctx, ec, text).ok().flatten().is_some()
+}
+
+fn selection_empty(ctx: &ITfContext, ec: u32) -> bool {
+    unsafe {
+        let mut sel = [TF_SELECTION::default()];
+        let mut fetched = 0u32;
+        if ctx
+            .GetSelection(ec, TF_DEFAULT_SELECTION, &mut sel, &mut fetched)
+            .is_err()
+            || fetched == 0
+        {
+            return false;
+        }
+        std::mem::ManuallyDrop::into_inner(std::mem::take(&mut sel[0].range))
+            .is_some_and(|range| range.IsEmpty(ec).is_ok_and(|empty| empty.as_bool()))
+    }
 }
 
 fn delete_before_caret(ctx: &ITfContext, ec: u32, text: &str) -> Result<bool> {

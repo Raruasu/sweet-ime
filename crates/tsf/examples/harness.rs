@@ -1048,6 +1048,13 @@ fn main() -> Result<()> {
         check("backspace after the caret moved", format!("{eaten}"), "false", &mut fails);
         check("backspace after the caret moved keeps the text", h.text(), "とーkん", &mut fails);
         h.clear();
+        // Text is selected: Backspace deletes the selection in the application.
+        h.type_str("to-kn");
+        h.key(0x0D);
+        h.store.sel.set((2, 4));
+        let eaten = h.key(0x08);
+        check("backspace with a selection", format!("{eaten}"), "false", &mut fails);
+        h.clear();
         // After an ordinary commit, the application gets Backspace.
         h.type_str("kyou");
         h.key(0x0D);
