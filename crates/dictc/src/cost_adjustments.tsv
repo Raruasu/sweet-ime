@@ -17,3 +17,6 @@
 ちいかわ	ちいかわ	-2500
 # The place name should stay intact instead of splitting into た + 強羅.
 たごうら	田子浦	-2200
+# おんじょう is a rare Buddhist reading of 音声, but Mozc prices it like
+# おんせい, so it beat the common 温情.
+おんじょう	音声	2500
