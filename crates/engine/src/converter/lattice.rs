@@ -1291,6 +1291,127 @@ impl Converter {
         None
     }
 
+    /// The bunsetsu to edit `c` in: its segments, with dictionary phrases
+    /// that span two bunsetsu split into their words. Mozc lists いい天気 as
+    /// one adjective, 大きな声 as one adnominal and とても早く as one adverb.
+    /// The surfaces stay as converted. Only the editing segments split: the
+    /// reranker and the learned, registered and casual words keep the words.
+    pub(crate) fn bunsetsu(&self, c: &Conversion) -> Vec<Segment> {
+        let words = c
+            .segments
+            .iter()
+            .flat_map(|s| s.words.iter().cloned())
+            .collect();
+        self.segment(self.split_phrases(words), &[])
+    }
+
+    fn split_phrases(&self, words: Vec<Word>) -> Vec<Word> {
+        let mut out = Vec::with_capacity(words.len());
+        for w in words {
+            match self.phrase_parts(&w) {
+                Some((head, tail)) => {
+                    out.push(head);
+                    out.push(tail);
+                }
+                None => out.push(w),
+            }
+        }
+        out
+    }
+
+    /// `w` as a word that modifies the next and the word it modifies, when
+    /// the dictionary has both with the spellings `w` uses: an adnominal or
+    /// adjective before a noun (大きな|声, いい|天気), or an adverb before an
+    /// adjective, verb or adverb (とても|早く). Compound verbs (思い出す) and
+    /// other pairs stay whole.
+    fn phrase_parts(&self, w: &Word) -> Option<(Word, Word)> {
+        if w.learned || w.user || w.reading.chars().count() < 4 {
+            return None;
+        }
+        let field = |id: u16, i: usize| {
+            self.dict
+                .feature(id)
+                .unwrap_or("")
+                .split(',')
+                .nth(i)
+                .unwrap_or("")
+        };
+        let pos = |id: u16| field(id, 0);
+        // A whole word, not a stem (難し of 難しい) or other partial form.
+        let whole = |id: u16| {
+            let form = field(id, 5);
+            !form.contains("語幹") && !form.contains("ガル接続")
+        };
+        let fits = |head: &str, tail_id: u16| {
+            let tail = pos(tail_id);
+            let tail_class = self.dict.pos_class(tail_id);
+            match head {
+                // Nouns that stand alone, including 時間 (副詞可能).
+                "連体詞" | "形容詞" => {
+                    tail == "名詞"
+                        && !matches!(field(tail_id, 1), "非自立" | "接尾" | "代名詞" | "特殊")
+                }
+                "副詞" => {
+                    matches!(tail, "形容詞" | "動詞" | "副詞")
+                        && tail_class == PosClass::Content
+                        && whole(tail_id)
+                }
+                _ => false,
+            }
+        };
+        for (cut, _) in w.reading.char_indices().skip(2) {
+            let (head_reading, tail_reading) = w.reading.split_at(cut);
+            // A one-kana tail is a word's end (難しい), but a one-kanji noun
+            // is a word (暑い|日).
+            let one_kanji = |s: &str| {
+                let mut c = s.chars();
+                c.next().is_some_and(|c| matches!(c, '一'..='鿿' | '々')) && c.next().is_none()
+            };
+            for head in self.dict.lookup_entries(head_reading) {
+                let Some(tail_surface) = w.surface.strip_prefix(head.surface) else {
+                    continue;
+                };
+                if head.surface.is_empty()
+                    || tail_surface.is_empty()
+                    || (tail_reading.chars().nth(1).is_none() && !one_kanji(tail_surface))
+                {
+                    continue;
+                }
+                let head_pos = pos(head.lid);
+                if !matches!(head_pos, "連体詞" | "形容詞" | "副詞")
+                    || self.dict.pos_class(head.lid) != PosClass::Content
+                    || (head_pos == "形容詞" && field(head.lid, 5) != "基本形")
+                {
+                    continue;
+                }
+                let Some(tail) = self
+                    .dict
+                    .lookup_entries(tail_reading)
+                    .filter(|e| e.surface == tail_surface && fits(head_pos, e.lid))
+                    .min_by_key(|e| e.cost)
+                else {
+                    continue;
+                };
+                let word = |reading: &str, surface: &str, lid: u16, rid: u16, cost: i16| Word {
+                    reading: reading.to_owned(),
+                    surface: surface.to_owned(),
+                    lid,
+                    rid,
+                    cost: i32::from(cost),
+                    learned: false,
+                    user: false,
+                };
+                // The tail keeps the phrase's part of speech, which decides
+                // how the next word attaches (長い間|お世話に, not 間お世話に).
+                return Some((
+                    word(head_reading, head.surface, head.lid, head.rid, head.cost),
+                    word(tail_reading, tail_surface, w.lid, w.rid, tail.cost),
+                ));
+            }
+        }
+        None
+    }
+
     /// Group words into bunsetsu. If `boundaries` is non-empty the segments
     /// are exactly the given spans.
     fn segment(&self, words: Vec<Word>, boundaries: &[usize]) -> Vec<Segment> {
@@ -1300,11 +1421,27 @@ impl Converter {
         // Spans up to the last boundary are fixed by the user; after it the
         // automatic rules apply.
         let fixed_until = boundaries.iter().copied().max().unwrap_or(0);
+        let katakana_char = |c: char| matches!(c, 'ァ'..='ヺ' | 'ー');
+        let mut prev_surface = String::new();
         for w in words {
-            let class = self.dict.pos_class(w.lid);
+            let mut class = self.dict.pos_class(w.lid);
+            // の and ん before です (申し訳ないのですが) attach like particles.
+            if matches!(w.surface.as_str(), "の" | "ん")
+                && self
+                    .dict
+                    .feature(w.lid)
+                    .is_some_and(|f| f.starts_with("名詞,非自立"))
+            {
+                class = PosClass::Functional;
+            }
+            // A katakana word read as several pieces (テ, ー, ブ, ル) stays
+            // one word.
+            let continues_katakana = !w.surface.is_empty()
+                && w.surface.chars().all(katakana_char)
+                && prev_surface.ends_with(katakana_char);
             let start_new = if boundaries.contains(&pos) {
                 true
-            } else if pos < fixed_until {
+            } else if pos < fixed_until || continues_katakana {
                 false
             } else {
                 match class {
@@ -1322,6 +1459,7 @@ impl Converter {
             };
             pos += w.reading.len();
             prev_class = class;
+            prev_surface.clone_from(&w.surface);
             if start_new || segs.is_empty() {
                 segs.push(Segment {
                     reading: String::new(),

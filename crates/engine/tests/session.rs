@@ -2685,3 +2685,25 @@ fn repeated_w_stays_laughter_after_japanese() {
         assert_eq!(s.take_commit(), word);
     }
 }
+
+#[test]
+fn space_conversion_splits_dictionary_phrases_into_bunsetsu() {
+    let Some(c) = converter() else { return };
+    for (reading, want) in [
+        // Mozc lists いい天気, とても早く and 大きな声 as single words.
+        ("きょうはいいてんきですね", "今日は|いい|天気ですね"),
+        ("かれはとてもはやくはしった", "彼は|とても|早く|走った"),
+        ("おおきなこえではなさないでください", "大きな|声で|話さないでください"),
+        // Words that are one bunsetsu stay whole.
+        ("むかしをおもいだした", "昔を|思い出した"),
+        ("まるいテーブルをかった", "丸い|テーブルを|買った"),
+        ("もうしわけないのですがおくれます", "申し訳ないのですが|遅れます"),
+    ] {
+        let mut s = plain();
+        type_str(&mut s, &c, reading);
+        s.handle(&c, Key::Space);
+        let p = s.preedit();
+        let segs: Vec<&str> = p.spans.iter().map(|&(a, b, _)| &p.text[a..b]).collect();
+        assert_eq!(segs.join("|"), want, "{reading}");
+    }
+}
