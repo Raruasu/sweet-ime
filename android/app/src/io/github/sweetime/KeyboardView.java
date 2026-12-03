@@ -8,6 +8,7 @@ import android.graphics.Typeface;
 import android.media.AudioManager;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
@@ -110,7 +111,10 @@ final class KeyboardView extends View {
     private KeyDef pressed;
     private boolean shift;
     private boolean capsLock;
+    /** When Shift was last tapped (uptime), or 0 after another key. */
     private long lastShiftTap;
+    /** Most time between the two Shift taps that lock the caps. */
+    private static final long CAPS_LOCK_TAP_MS = 450;
     private boolean english;
     private boolean urlField;
     private boolean passwordField;
@@ -387,6 +391,7 @@ final class KeyboardView extends View {
             this.english = english;
             capsLock = false;
             shift = false;
+            lastShiftTap = 0;
             build();
         }
         invalidate();
@@ -425,6 +430,7 @@ final class KeyboardView extends View {
 
     /** Drops a pending one-shot Shift (a new editor); Caps Lock stays. */
     void clearShift() {
+        lastShiftTap = 0;
         if (!capsLock && shift) {
             shift = false;
             invalidate();
@@ -788,6 +794,9 @@ final class KeyboardView extends View {
         pointerId = e.getPointerId(index);
         pressed = keyAt(e.getX(index), e.getY(index));
         if (pressed == null) return;
+        // Only two Shift taps in a row lock the caps: any other key, even
+        // a long press or a swipe on Space, starts over.
+        if (pressed.code != SHIFT) lastShiftTap = 0;
         feedback(pressed);
         swipeX = e.getX(index);
         startFlick(e.getX(index), e.getY(index));
@@ -886,6 +895,7 @@ final class KeyboardView extends View {
                 if (k != pressed && k != null && !longPressed && !used) {
                     handler.removeCallbacks(longPress);
                     pressed = k;
+                    if (k.code != SHIFT) lastShiftTap = 0;
                     startFlick(x, y);
                     if (k.code == Native.KEY_SPACE) swipeX = x;
                     invalidate();
@@ -934,17 +944,21 @@ final class KeyboardView extends View {
                 if (undoAvailable) listener.onUndo();
                 return;
             case SHIFT: {
-                long now = System.currentTimeMillis();
+                long now = SystemClock.uptimeMillis();
                 if (capsLock) {
                     capsLock = false;
                     shift = false;
-                } else if (shift && now - lastShiftTap < 350) {
+                    lastShiftTap = 0;
+                } else if (lastShiftTap != 0 && now - lastShiftTap < CAPS_LOCK_TAP_MS) {
+                    // Whatever the first tap did: it may have turned off
+                    // the automatic Shift at the start of a sentence.
                     capsLock = true;
                     shift = false;
+                    lastShiftTap = 0;
                 } else {
                     shift = !shift;
+                    lastShiftTap = now;
                 }
-                lastShiftTap = now;
                 invalidate();
                 return;
             }
