@@ -35,7 +35,9 @@ Use GitHub Flow. Create a short-lived branch from the latest `main` for each cha
 
 Merge PRs into `main` with a merge commit (`gh pr merge <n> --merge`) to preserve contributor commits. Delete the work branch after merging. When carrying a contribution in a separate PR, link the original PR in the description for release attribution. If you must recreate a commit, add a `Co-authored-by: Name <email>` trailer using the original author's commit email or GitHub noreply address.
 
-GitHub Actions tests Windows, Android, and Linux. Enable auto-merge per PR when requested to merge after checks. The protected `main` branch requires the six platform CI checks and CodeRabbit.
+GitHub Actions tests Windows, Android, and Linux. Enable auto-merge per PR when requested to merge after checks. The protected `main` branch requires the six platform CI checks and CodeRabbit. It allows only merge commits.
+
+A ruleset also requires one approving review on `main` from someone other than the last pusher. Approve a collaborator's PR before merging it. Repository admins can bypass the review only: merge their own PRs with `gh pr merge <n> --merge --admin` after the checks pass. The checks still apply, and auto-merge waits for a review.
 
 A passing CodeRabbit check does not mean the review found nothing. CodeRabbit can post review comments after its check succeeds, and auto-merge does not wait for them. Before you merge a PR or enable auto-merge, wait until CodeRabbit has reviewed the latest pushed commit. Read its inline comments with `gh api repos/{owner}/{repo}/pulls/<n>/comments`. Fix each valid finding, or reply to say why you skipped it. Repeat this after every push to the PR. Never tag a release from a merge that has unaddressed review comments.
 
@@ -51,7 +53,7 @@ Opted-in prerelease builds upload confirmed conversions to a Cloudflare Worker t
 
 ## Releases
 
-Release timing is a separate, manual decision. Use the patch version for bug fixes and the minor version for compatible new features during the `0.x` series.
+Release timing is a separate, manual decision. Only repository admins can create `v*` tags. The signing keys and the Cachix token are secrets of the `release` environment, which only `main` and `v*` tags can use, so PR builds never see them. Use the patch version for bug fixes and the minor version for compatible new features during the `0.x` series.
 
 1. Bump the workspace version in `Cargo.toml`, the Sweet IME workspace entries in `Cargo.lock`, and the Nix package version in `nix/package.nix`. Merge a PR into `main` and confirm that `Release eligibility` passes for the release commit.
 2. Create an annotated tag with `git tag -a vX.Y.Z <main-commit>` at the current tip of `main`. Put the title on the first line, then a blank line and Markdown bullets for the user-visible changes since the previous release. Name the platforms affected by platform-specific changes.

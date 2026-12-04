@@ -271,6 +271,8 @@ jobs:
     name: Build the APK
     needs: changes
     if: needs.changes.outputs.android == 'true'
+    # Only tag builds sign the APK, so only they use the release secrets.
+    environment: ${{ github.ref_type == 'tag' && 'release' || '' }}
     runs-on: windows-2025
     timeout-minutes: 30
     steps:
@@ -407,6 +409,8 @@ jobs:
           - arch: aarch64
             runner: ubuntu-24.04-arm
     runs-on: ${{ needs.changes.outputs.linux == 'true' && matrix.runner || 'ubuntu-24.04' }}
+    # Only pushes publish to Cachix, so only they use the release secrets.
+    environment: ${{ github.event_name == 'push' && 'release' || '' }}
     timeout-minutes: 30
     steps:
       - name: Report unaffected Linux build
@@ -573,6 +577,7 @@ jobs:
   signing-check:
     name: Check release signing key
     if: github.event_name == 'workflow_dispatch'
+    environment: release
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -603,6 +608,7 @@ jobs:
     name: Publish GitHub Release
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     needs: [windows, test, android-smoke, linux, linux-package, macos, audit]
+    environment: release
     runs-on: ubuntu-latest
     permissions:
       contents: write
