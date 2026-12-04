@@ -53,7 +53,7 @@ Opted-in prerelease builds upload confirmed conversions to a Cloudflare Worker t
 
 ## Releases
 
-Release timing is a separate, manual decision. Only repository admins can create `v*` tags. The signing keys and the Cachix token are secrets of the `release` environment, which only `main` and `v*` tags can use, so PR builds never see them. Use the patch version for bug fixes and the minor version for compatible new features during the `0.x` series.
+Release timing is a separate, manual decision. Only repository admins can create `v*` tags. Jobs that sign or publish run in the `release` environment, which only `main` and `v*` tags can use. It holds a copy of the Android keystore secrets. The checksum signing key, the Cachix token, and the Android keystore are also repository secrets, so a workflow changed in a collaborator's branch can read them. Add only trusted collaborators. Use the patch version for bug fixes and the minor version for compatible new features during the `0.x` series.
 
 1. Bump the workspace version in `Cargo.toml`, the Sweet IME workspace entries in `Cargo.lock`, and the Nix package version in `nix/package.nix`. Merge a PR into `main` and confirm that `Release eligibility` passes for the release commit.
 2. Create an annotated tag with `git tag -a vX.Y.Z <main-commit>` at the current tip of `main`. Put the title on the first line, then a blank line and Markdown bullets for the user-visible changes since the previous release. Name the platforms affected by platform-specific changes.
