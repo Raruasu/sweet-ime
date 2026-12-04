@@ -21,6 +21,7 @@ pub mod special;
 pub mod system_load;
 pub mod text_file;
 pub mod theme;
+pub mod theme_bundle;
 pub mod typo;
 pub mod user_dict;
 pub mod user_file;

@@ -574,3 +574,58 @@ pub fn reset_keymap() -> std::io::Result<()> {
         _ => settings_saved(),
     }
 }
+
+/// Writes the current theme (display settings, user theme and saved presets)
+/// to `path` as a theme bundle.
+pub fn export_theme(path: &std::path::Path) -> std::io::Result<()> {
+    let bundle = crate::theme_bundle::ThemeBundle {
+        display: Some(load_options()),
+        user_theme: Some(load_user_theme()),
+        presets: load_saved_user_themes()?,
+    };
+    let text = crate::theme_bundle::export_text(&bundle);
+    if text.len() > crate::theme_bundle::MAX_BUNDLE_BYTES {
+        return Err(std::io::Error::other("the theme is too large to export"));
+    }
+    std::fs::write(path, text)
+}
+
+/// Reads a theme bundle from `path` and applies it. The display settings and
+/// user theme in the bundle replace the current ones, and its presets are
+/// added to the saved list. Settings that are not part of a theme are kept.
+pub fn import_theme(path: &std::path::Path) -> std::io::Result<()> {
+    let text = read_setting_text(path, crate::theme_bundle::MAX_BUNDLE_BYTES as u64)?;
+    let bundle = crate::theme_bundle::parse(&text)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))?;
+
+    if let Some(display) = bundle.display {
+        let mut options = match settings_read_path("config.txt") {
+            Some(p) => match read_setting(&p) {
+                Ok(text) => crate::Options::parse(&text),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => crate::Options::default(),
+                Err(e) => return Err(e),
+            },
+            None => crate::Options::default(),
+        };
+        options.theme = display.theme;
+        options.window_fade = display.window_fade;
+        options.animation_speed = display.animation_speed;
+        options.gaming_mode = display.gaming_mode;
+        options.candidate_corner_radius = display.candidate_corner_radius;
+        options.candidate_border_width = display.candidate_border_width;
+        options.candidate_shadow = display.candidate_shadow;
+        options.candidate_gaming_border_width = display.candidate_gaming_border_width;
+        save_options(&options)?;
+    }
+    if let Some(user_theme) = bundle.user_theme {
+        save_user_theme(&user_theme)?;
+    }
+    if !bundle.presets.is_empty() {
+        let merged = crate::theme_bundle::merge_presets(
+            &load_saved_user_themes()?,
+            &bundle.presets,
+        );
+        save_saved_user_themes(&merged)?;
+    }
+    Ok(())
+}
