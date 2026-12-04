@@ -635,7 +635,7 @@ impl eframe::App for App {
                                     "候補ウィンドウの枠線の太さです（0.5〜3.0px）。",
                                     |ui| {
                                         let mut width = self.opts.candidate_border_width as f32 / 10.0;
-                                        if ui.add(egui::Slider::new(&mut width, 0.5..=3.0).suffix("px")).changed() {
+                                        if ui.add(egui::Slider::new(&mut width, 0.5..=3.0).step_by(0.1).suffix("px")).changed() {
                                             self.opts.candidate_border_width = (width * 10.0).round() as u16;
                                             display_changed = true;
                                         }
@@ -663,7 +663,7 @@ impl eframe::App for App {
                                         let mut width =
                                             self.opts.candidate_gaming_border_width as f32 / 10.0;
                                         if ui
-                                            .add(egui::Slider::new(&mut width, 0.5..=3.0).suffix("px"))
+                                            .add(egui::Slider::new(&mut width, 0.5..=3.0).step_by(0.1).suffix("px"))
                                             .changed()
                                         {
                                             self.opts.candidate_gaming_border_width =
