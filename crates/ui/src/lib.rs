@@ -442,6 +442,19 @@ pub fn toggle(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
     response
 }
 
+/// Height of a slider row. egui sizes a slider's knob from the slider's
+/// height, so this keeps the knob about as large as a switch knob.
+const SLIDER_HEIGHT: f32 = 20.0;
+
+/// Adds `slider` with a knob sized to match [`toggle`].
+pub fn slider(ui: &mut egui::Ui, slider: egui::Slider<'_>) -> egui::Response {
+    ui.scope(|ui| {
+        ui.spacing_mut().interact_size.y = SLIDER_HEIGHT;
+        ui.add(slider)
+    })
+    .inner
+}
+
 /// The fill of a chosen item on `surface`: a tint of the accent color that
 /// keeps the normal text color readable.
 fn chosen_fill(visuals: &egui::Visuals, surface: Color32) -> Color32 {

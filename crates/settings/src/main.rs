@@ -622,7 +622,7 @@ impl eframe::App for App {
                                     "候補ウィンドウの四隅の丸みです（0〜16px）。",
                                     |ui| {
                                         let mut radius = self.opts.candidate_corner_radius;
-                                        if ui.add(egui::Slider::new(&mut radius, 0..=16).suffix("px")).changed() {
+                                        if sweet_ui::slider(ui, egui::Slider::new(&mut radius, 0..=16).suffix("px")).changed() {
                                             self.opts.candidate_corner_radius = radius;
                                             display_changed = true;
                                         }
@@ -635,7 +635,7 @@ impl eframe::App for App {
                                     "候補ウィンドウの枠線の太さです（0.5〜3.0px）。",
                                     |ui| {
                                         let mut width = self.opts.candidate_border_width as f32 / 10.0;
-                                        if ui.add(egui::Slider::new(&mut width, 0.5..=3.0).step_by(0.1).suffix("px")).changed() {
+                                        if sweet_ui::slider(ui, egui::Slider::new(&mut width, 0.5..=3.0).step_by(0.1).suffix("px")).changed() {
                                             self.opts.candidate_border_width = (width * 10.0).round() as u16;
                                             display_changed = true;
                                         }
@@ -648,7 +648,7 @@ impl eframe::App for App {
                                     "候補ウィンドウの影の濃さです。0%で影を消します。",
                                     |ui| {
                                         let mut shadow = self.opts.candidate_shadow;
-                                        if ui.add(egui::Slider::new(&mut shadow, 0..=200).suffix("%")).changed() {
+                                        if sweet_ui::slider(ui, egui::Slider::new(&mut shadow, 0..=200).suffix("%")).changed() {
                                             self.opts.candidate_shadow = shadow;
                                             display_changed = true;
                                         }
@@ -662,8 +662,7 @@ impl eframe::App for App {
                                     |ui| {
                                         let mut width =
                                             self.opts.candidate_gaming_border_width as f32 / 10.0;
-                                        if ui
-                                            .add(egui::Slider::new(&mut width, 0.5..=3.0).step_by(0.1).suffix("px"))
+                                        if sweet_ui::slider(ui, egui::Slider::new(&mut width, 0.5..=3.0).step_by(0.1).suffix("px"))
                                             .changed()
                                         {
                                             self.opts.candidate_gaming_border_width =
@@ -826,7 +825,8 @@ impl App {
                 |ui| {
                     ui.add_enabled_ui(self.opts.live_conversion, |ui| {
                         ui.spacing_mut().slider_width = 140.0;
-                        let resp = ui.add(
+                        let resp = sweet_ui::slider(
+                            ui,
                             egui::Slider::new(
                                 &mut self.opts.live_debounce_ms,
                                 0..=Options::MAX_LIVE_DEBOUNCE_MS,
