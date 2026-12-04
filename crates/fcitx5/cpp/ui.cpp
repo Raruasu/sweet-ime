@@ -109,7 +109,6 @@ constexpr double SLIDE_MS = 70.0;
 constexpr double RESIZE_MS = 110.0;
 constexpr double REFADE_AFTER_MS = 600.0;
 constexpr double SHADOW_PAD = 6.0;
-constexpr double CORNER_RADIUS = 8.0;
 constexpr double HIGHLIGHT_RADIUS = 5.0;
 constexpr double MIN_PANEL_W = 148.0;
 // A panel with only aux up, such as the input mode after a switch, is a small
@@ -482,19 +481,25 @@ public:
         for (int i = 3; i >= 1; --i) {
             const double spread = static_cast<double>(i) * 1.5;
             roundedRectPath(cr, cardX - spread * 0.5, cardY + spread * 0.6,
-                            cardW + spread, cardH + spread, CORNER_RADIUS + spread * 0.4);
-            cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, (theme_.dark ? 0.14 : 0.07) * fade);
+                            cardW + spread, cardH + spread, theme_.corner_radius + spread * 0.4);
+            cairo_set_source_rgba(cr, 0.0, 0.0, 0.0,
+                                  (theme_.dark ? 0.14 : 0.07) * theme_.shadow * fade);
             cairo_fill(cr);
         }
 
         // Translucent rounded panel background.
-        roundedRectPath(cr, cardX, cardY, cardW, cardH, CORNER_RADIUS);
+        roundedRectPath(cr, cardX, cardY, cardW, cardH, theme_.corner_radius);
         cairo_set_source_rgba(cr, theme_.bg[0] / 255.0, theme_.bg[1] / 255.0,
                               theme_.bg[2] / 255.0, theme_.bg_alpha * fade);
         cairo_fill(cr);
 
         // Border (normal or animated rainbow in gaming mode).
-        roundedRectPath(cr, cardX + 0.5, cardY + 0.5, cardW - 1.0, cardH - 1.0, CORNER_RADIUS);
+        // Gaming mode uses its own border width; otherwise the normal border width.
+        const double strokeWidth =
+            theme_.gaming_mode ? theme_.gaming_border_width : theme_.border_width;
+        const double halfBorder = strokeWidth / 2.0;
+        roundedRectPath(cr, cardX + halfBorder, cardY + halfBorder, cardW - 2.0 * halfBorder,
+                        cardH - 2.0 * halfBorder, theme_.corner_radius);
         if (theme_.gaming_mode) {
             const double sec =
                 std::chrono::duration<double>(now.time_since_epoch()).count();
@@ -506,19 +511,19 @@ public:
                 cairo_pattern_add_color_stop_rgba(pat, s * 0.25, r, g, b, fade);
             }
             cairo_set_source(cr, pat);
-            cairo_set_line_width(cr, 1.8);
+            cairo_set_line_width(cr, strokeWidth);
             cairo_stroke(cr);
             cairo_pattern_destroy(pat);
         } else {
             cairo_set_source_rgba(cr, theme_.border[0] / 255.0, theme_.border[1] / 255.0,
                                   theme_.border[2] / 255.0, fade);
-            cairo_set_line_width(cr, 1.0);
+            cairo_set_line_width(cr, strokeWidth);
             cairo_stroke(cr);
         }
 
         // Clip panel contents to the animated card bounds so shrinking never overflows.
         cairo_save(cr);
-        roundedRectPath(cr, cardX, cardY, cardW, cardH, CORNER_RADIUS);
+        roundedRectPath(cr, cardX, cardY, cardW, cardH, theme_.corner_radius);
         cairo_clip(cr);
 
         ensureFonts();
@@ -554,7 +559,8 @@ public:
             hoverIndex_ != snap_.cursor) {
             const auto &hr = itemRects_[hoverIndex_];
             const double hw = prefs_.vertical ? innerWClip : hr.w;
-            roundedRectPath(cr, hr.x, hr.y, hw, hr.h, HIGHLIGHT_RADIUS);
+            roundedRectPath(cr, hr.x, hr.y, hw, hr.h,
+                            std::min(HIGHLIGHT_RADIUS, theme_.corner_radius * 0.6));
             cairo_set_source_rgba(cr, theme_.hover[0] / 255.0, theme_.hover[1] / 255.0,
                                   theme_.hover[2] / 255.0, theme_.hover_alpha * 0.55 * fade);
             cairo_fill(cr);
@@ -566,7 +572,8 @@ public:
             if (prefs_.vertical) {
                 pill.w = innerWClip;
             }
-            roundedRectPath(cr, pill.x, pill.y, pill.w, pill.h, HIGHLIGHT_RADIUS);
+            roundedRectPath(cr, pill.x, pill.y, pill.w, pill.h,
+                            std::min(HIGHLIGHT_RADIUS, theme_.corner_radius * 0.6));
             cairo_set_source_rgba(cr, theme_.hover[0] / 255.0, theme_.hover[1] / 255.0,
                                   theme_.hover[2] / 255.0, theme_.hover_alpha * fade);
             cairo_fill(cr);
