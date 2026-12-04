@@ -14,7 +14,8 @@ pub struct ReportsSection {
     reading: String,
     wanted: String,
     #[cfg(any(windows, target_os = "linux"))]
-    feedback_invite: String,
+    /// Whether the consent checkbox is ticked.
+    feedback_agreed: bool,
     /// The shared feedback debug log, newest first, and when it was read.
     #[cfg(any(windows, target_os = "linux"))]
     feedback_log: Option<(std::time::Instant, Vec<String>)>,
@@ -27,7 +28,7 @@ impl ReportsSection {
         Self {
             path, reports, confirm_clear: false, reading: String::new(), wanted: String::new(),
             #[cfg(any(windows, target_os = "linux"))]
-            feedback_invite: String::new(),
+            feedback_agreed: false,
             #[cfg(any(windows, target_os = "linux"))]
             feedback_log: None,
         }
@@ -164,38 +165,37 @@ impl ReportsSection {
         let Some(endpoint) = feedback::endpoint() else { return };
         card_frame(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.heading("Alpha 版の変換データ提供");
-            ui.label("同意すると、確定した日本語の読みと変換結果、候補を選び直した場合は最初の候補を、自動でまとめて開発者に送ります。");
-            ui.label("パスワード・PIN・プライベート欄と、入力欄の種類を確認できない場合は対象外です。送信対象には日本語の氏名や内容が含まれることがあります。");
-            ui.label("送信先では報告を非公開で保存し、30日で削除対象になります。同意を取り消すと以後の収集と送信が止まります。送信中・送信済みのデータは取り消せません。");
+            ui.heading("変換データの提供");
+            for line in feedback::NOTICE {
+                ui.label(line);
+            }
+            ui.hyperlink_to("プライバシーポリシーを読む", feedback::POLICY_URL);
             ui.label(RichText::new(endpoint).weak());
             if feedback::consent().is_some() {
-                ui.label("データ提供に同意済み");
+                ui.label(format!("データの提供に同意済み(プライバシーポリシー 第{}版)", feedback::POLICY_VERSION));
                 if ui.button("同意を取り消す").clicked() {
                     *status = Some(match feedback::disable() {
-                        Ok(()) => ("データ提供を停止しました。".into(), true),
-                        Err(_) => ("データ提供を停止できませんでした。".into(), false),
+                        Ok(()) => ("データの提供を停止しました。".into(), true),
+                        Err(_) => ("データの提供を停止できませんでした。".into(), false),
                     });
                 }
             } else {
-                ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut self.feedback_invite).password(true).hint_text("招待コード"));
-                    if ui.add_enabled(!self.feedback_invite.is_empty(), egui::Button::new("同意して提供を開始")).clicked() {
-                        *status = Some(match feedback::enable(self.feedback_invite.trim()) {
-                            Ok(()) => {
-                                self.feedback_invite.clear();
-                                ("データ提供を開始しました。".into(), true)
-                            }
-                            Err(_) => ("招待コードを確認してください。設定を保存できませんでした。".into(), false),
-                        });
-                    }
-                });
+                ui.checkbox(&mut self.feedback_agreed, "上の内容とプライバシーポリシーを読み、同意します");
+                if ui.add_enabled(self.feedback_agreed, egui::Button::new("同意して提供を開始")).clicked() {
+                    *status = Some(match feedback::enable() {
+                        Ok(()) => {
+                            self.feedback_agreed = false;
+                            ("データの提供を開始しました。".into(), true)
+                        }
+                        Err(_) => ("設定を保存できませんでした。".into(), false),
+                    });
+                }
             }
             self.feedback_debug_ui(ui, status);
         });
     }
 
-    /// Alpha only: the events the IME processes logged while collecting and
+    /// The events the IME processes logged while collecting and
     /// sending, and buttons to send now or send a fixed test record.
     #[cfg(any(windows, target_os = "linux"))]
     fn feedback_debug_ui(&mut self, ui: &mut egui::Ui, status: &mut Option<(String, bool)>) {

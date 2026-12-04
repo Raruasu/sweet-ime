@@ -531,30 +531,22 @@ fn register_uploader(env: &mut JNIEnv, class: &JClass) {
     }
 }
 
-/// Calls `Native.upload(url, invite, body)` (HttpsURLConnection) on the
+/// Calls `Native.upload(url, body)` (HttpsURLConnection) on the
 /// calling worker thread.
-fn upload(url: &str, invite: &str, body: &str) -> std::io::Result<()> {
+fn upload(url: &str, body: &str) -> std::io::Result<()> {
     let fail = |what: &str| std::io::Error::other(format!("feedback upload: {what}"));
     let (vm, class) = JAVA.get().ok_or_else(|| fail("no JVM"))?;
     let mut env = vm.attach_current_thread().map_err(|_| fail("attach"))?;
     let class: &JClass = class.as_obj().into();
-    let (Ok(url), Ok(invite), Ok(body)) = (
-        env.new_string(url),
-        env.new_string(invite),
-        env.new_string(body),
-    ) else {
+    let (Ok(url), Ok(body)) = (env.new_string(url), env.new_string(body)) else {
         return Err(fail("strings"));
     };
     let sent = env
         .call_static_method(
             class,
             "upload",
-            "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)I",
-            &[
-                JValue::Object(&url),
-                JValue::Object(&invite),
-                JValue::Object(&body),
-            ],
+            "(Ljava/lang/String;Ljava/lang/String;)I",
+            &[JValue::Object(&url), JValue::Object(&body)],
         )
         .and_then(|v| v.i());
     if env.exception_check().unwrap_or(false) {
@@ -614,19 +606,34 @@ pub extern "system" fn Java_io_github_sweetime_Native_feedbackConsented(
     }) as jboolean
 }
 
-/// Records consent with `invite` at `path`. Returns whether it was saved.
+/// Records consent to the current privacy policy at `path`. Returns whether
+/// it was saved.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_github_sweetime_Native_feedbackEnable(
     mut env: JNIEnv,
     _: JClass,
     path: JString,
-    invite: JString,
 ) -> jboolean {
     let path = to_string(&mut env, &path);
-    let invite = to_string(&mut env, &invite);
-    guard(false, || {
-        alpha_feedback::enable_at(Path::new(&path), invite.trim()).is_ok()
-    }) as jboolean
+    guard(false, || alpha_feedback::enable_at(Path::new(&path)).is_ok()) as jboolean
+}
+
+/// The privacy policy version that consent covers.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_sweetime_Native_feedbackPolicyVersion(
+    _: JNIEnv,
+    _: JClass,
+) -> jint {
+    alpha_feedback::POLICY_VERSION as jint
+}
+
+/// The URL of the privacy policy the consent screen links to.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_sweetime_Native_feedbackPolicyUrl(
+    mut env: JNIEnv,
+    _: JClass,
+) -> jstring {
+    to_java(&mut env, Some(alpha_feedback::POLICY_URL.to_owned()))
 }
 
 /// Withdraws consent. Returns whether no consent remains.

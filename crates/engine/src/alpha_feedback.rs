@@ -1,5 +1,5 @@
-//! Opt-in Alpha feedback on Windows and Android. Unsent conversions live only
-//! in memory.
+//! Opt-in conversion data feedback on Windows, Linux (fcitx5), and Android.
+//! Unsent conversions live only in memory.
 
 use serde_json::{Value, json};
 use std::io::{self, Read};
@@ -12,23 +12,36 @@ const MAX_RECORDS: usize = 32;
 const BATCH_WINDOW: Duration = Duration::from_secs(60);
 const CONSENT_TTL: Duration = Duration::from_secs(1);
 
+/// The version of `PRIVACY.md` the consent screen shows. Bump it when the
+/// policy changes in a way users must agree to: stored consent for an older
+/// version stops collection until the user consents again.
+pub const POLICY_VERSION: u32 = 1;
+
+/// The privacy policy the consent screen links to.
+pub const POLICY_URL: &str = "https://github.com/frost-1256/sweet-ime/blob/main/PRIVACY.md";
+
+/// Which fields the desktop frontends leave out, as the consent screen says.
+#[cfg(not(target_os = "linux"))]
+const EXCLUDED_FIELDS: &str = "パスワード・PIN・プライベート欄と、ふつうの文章用だと確認できない入力欄は対象外です。";
+#[cfg(target_os = "linux")]
+const EXCLUDED_FIELDS: &str = "アプリがパスワード・機密・メールアドレス・URL・氏名・電話番号・数字・日付などの欄だと伝えている入力欄は対象外です。種類を伝えていない入力欄は対象になります。";
+
+/// What the consent screen shows before the user agrees, one paragraph per
+/// item. Android shows its own text for its field rules.
+pub const NOTICE: [&str; 5] = [
+    "同意すると、確定した日本語の読みと変換結果、候補を選び直した場合は最初の候補を、自動でまとめて開発者に送ります。データは辞書と候補の順位の改善や、変換モデルの学習と評価に使います。",
+    EXCLUDED_FIELDS,
+    "プライベートモードの間と、英字や数字を含む変換は送りません。それでも、送る内容に氏名などの個人に関する情報が含まれることがあります。",
+    "前後の文章、アプリ名、端末を識別する ID は送りません。送信先(Cloudflare)では非公開で保存し、30日で自動で削除します。データを第三者に提供したり、公開したりしません。",
+    "同意はいつでも取り消せます。取り消すと以後の記録と送信が止まります。送信中・送信済みのデータは、送った人を識別できないため取り消せません。",
+];
+
 /// Only a compiled-in HTTPS Worker destination can turn on collection.
 pub fn endpoint() -> Option<&'static str> {
-    feedback_endpoint(VERSION, option_env!("SWEET_IME_ALPHA_FEEDBACK_URL")?)
+    feedback_endpoint(option_env!("SWEET_IME_ALPHA_FEEDBACK_URL")?)
 }
 
-fn feedback_endpoint<'a>(version: &str, url: &'a str) -> Option<&'a str> {
-    let (_, prerelease) = version.split_once('-')?;
-    let channel = |name: &str| {
-        prerelease == name
-            || prerelease
-                .strip_prefix(name)
-                .and_then(|rest| rest.strip_prefix('.'))
-                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-    };
-    if !["alpha", "beta", "rc"].into_iter().any(channel) {
-        return None;
-    }
+fn feedback_endpoint(url: &str) -> Option<&str> {
     let host = url.strip_prefix("https://")?.strip_suffix("/v1/batches")?;
     (!host.is_empty()
         && host.contains('.')
@@ -42,15 +55,13 @@ fn consent_path() -> Option<PathBuf> {
     Some(crate::paths::config_dir()?.join("alpha-feedback-consent.txt"))
 }
 
-fn valid_invite(invite: &str) -> bool {
-    (32..=128).contains(&invite.len())
-        && invite
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+/// The first line of a consent receipt for the current policy.
+fn policy_line() -> String {
+    format!("policy {POLICY_VERSION}")
 }
 
 /// An opaque consent receipt. New consent invalidates batches from the
-/// previous enrollment, including when the same invite is entered again.
+/// previous enrollment, including when the user consents again.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Consent(String);
 
@@ -117,7 +128,7 @@ fn valid_receipt(receipt: &str, url: &str) -> bool {
         return false;
     }
     let mut lines = receipt.split('\n');
-    lines.next().is_some_and(valid_invite)
+    lines.next() == Some(policy_line().as_str())
         && lines.next() == Some(url)
         && lines
             .next()
@@ -125,14 +136,16 @@ fn valid_receipt(receipt: &str, url: &str) -> bool {
         && lines.next().is_none()
 }
 
-pub fn enable(invite: &str) -> io::Result<()> {
+/// Records that the user read [`NOTICE`] and the policy at [`POLICY_URL`]
+/// and agreed to them.
+pub fn enable() -> io::Result<()> {
     let path = consent_path().ok_or_else(|| io::Error::other("settings directory unavailable"))?;
-    enable_at(&path, invite)
+    enable_at(&path)
 }
 
-pub fn enable_at(path: &Path, invite: &str) -> io::Result<()> {
-    let Some(url) = endpoint().filter(|_| valid_invite(invite)) else {
-        return Err(io::Error::from(io::ErrorKind::InvalidInput));
+pub fn enable_at(path: &Path) -> io::Result<()> {
+    let Some(url) = endpoint() else {
+        return Err(io::Error::from(io::ErrorKind::Unsupported));
     };
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -140,7 +153,10 @@ pub fn enable_at(path: &Path, invite: &str) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let res = crate::user_file::write(path, &format!("{invite}\n{url}\n{}", stamp.as_nanos()));
+    let res = crate::user_file::write(
+        path,
+        &format!("{}\n{url}\n{}", policy_line(), stamp.as_nanos()),
+    );
     invalidate_consent_cache();
     res
 }
@@ -231,20 +247,13 @@ pub fn send_test_at(path: &Path) -> bool {
         return false;
     };
     let Some(url) = endpoint() else { return false };
+    drop(consent);
     std::thread::Builder::new()
         .name("sweet-ime-feedback-test".into())
         .spawn(move || {
-            let Some((invite, _)) = consent.0.split_once('\n') else {
-                return;
-            };
             let (reading, text) = TEST_RECORD;
-            let body = json!({
-                "schema": 1,
-                "version": VERSION,
-                "records": [{ "reading": reading, "text": text }],
-            })
-            .to_string();
-            let result = post(url, invite, &body);
+            let body = batch_body(&[json!({ "reading": reading, "text": text })]);
+            let result = post(url, &body);
             log_event(match &result {
                 Ok(()) => "テスト送信に成功しました".into(),
                 Err(e) => format!("テスト送信に失敗しました ({e})"),
@@ -289,9 +298,21 @@ pub fn debug_report(consented: bool) -> String {
     lines.join("\n")
 }
 
-/// Sends one batch: `(url, invite, JSON body)`. Frontends without a system
-/// HTTP client register one; the Windows build uses curl.
-pub type Uploader = fn(&str, &str, &str) -> io::Result<()>;
+/// Sends one batch: `(url, JSON body)`. Frontends without a system HTTP
+/// client register one; the desktop builds use curl.
+pub type Uploader = fn(&str, &str) -> io::Result<()>;
+
+/// The JSON a batch is sent as. The Worker accepts only the policy versions
+/// it knows.
+fn batch_body(records: &[Value]) -> String {
+    json!({
+        "schema": 2,
+        "policy": POLICY_VERSION,
+        "version": VERSION,
+        "records": records,
+    })
+    .to_string()
+}
 
 static UPLOADER: OnceLock<Uploader> = OnceLock::new();
 
@@ -425,12 +446,9 @@ fn flush() {
             return;
         }
         let Some(url) = endpoint() else { return };
-        let Some((invite, _)) = batch.consent.0.split_once('\n') else {
-            return;
-        };
-        let body = json!({ "schema": 1, "version": VERSION, "records": batch.records }).to_string();
+        let body = batch_body(&batch.records);
         let count = batch.records.len();
-        let result = post(url, invite, &body);
+        let result = post(url, &body);
         {
             let mut stats = stats();
             stats.last_attempt = Some((
@@ -477,24 +495,24 @@ fn flush() {
     }
 }
 
-fn post(url: &str, invite: &str, body: &str) -> io::Result<()> {
+fn post(url: &str, body: &str) -> io::Result<()> {
     if let Some(upload) = UPLOADER.get() {
-        return upload(url, invite, body);
+        return upload(url, body);
     }
-    system_post(url, invite, body)
+    system_post(url, body)
 }
 
 #[cfg(target_os = "android")]
-fn system_post(_: &str, _: &str, _: &str) -> io::Result<()> {
+fn system_post(_: &str, _: &str) -> io::Result<()> {
     Err(io::Error::other("no uploader registered"))
 }
 
 #[cfg(not(target_os = "android"))]
-fn system_post(url: &str, invite: &str, body: &str) -> io::Result<()> {
+fn system_post(url: &str, body: &str) -> io::Result<()> {
     use std::io::Write;
     use std::process::{Command, Stdio};
 
-    // Reuse the system curl without putting the invite or text in argv,
+    // Reuse the system curl without putting the text in argv,
     // following redirects, or importing the user's curl configuration.
     #[cfg(windows)]
     let (mut command, null) = {
@@ -540,7 +558,7 @@ fn system_post(url: &str, invite: &str, body: &str) -> io::Result<()> {
         .map_err(|e| io::Error::other(format!("curl を実行できません: {e}")))?;
     let escaped = body.replace('\\', "\\\\").replace('"', "\\\"");
     let result = child.stdin.take().unwrap().write_all(format!(
-        "header = \"Authorization: Bearer {invite}\"\nheader = \"Content-Type: application/json\"\ndata-binary = \"{escaped}\"\n"
+        "header = \"Content-Type: application/json\"\ndata-binary = \"{escaped}\"\n"
     ).as_bytes());
     let mut code = String::new();
     if let Some(mut out) = child.stdout.take() {
@@ -695,29 +713,37 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_supported_prereleases_can_use_the_https_endpoint() {
-        let url = "https://alpha.example.com/v1/batches";
-        assert_eq!(feedback_endpoint("1.0.0-alpha.5", url), Some(url));
-        assert_eq!(feedback_endpoint("1.0.0-beta.1", url), Some(url));
-        assert_eq!(feedback_endpoint("1.0.0-rc.1", url), Some(url));
-        assert!(feedback_endpoint("1.0.0-rc.dev", url).is_none());
-        assert!(feedback_endpoint("1.0.0-betax", url).is_none());
-        assert!(feedback_endpoint("1.0.0", url).is_none());
-        assert!(
-            feedback_endpoint("1.0.0-alpha.5", "http://alpha.example.com/v1/batches").is_none()
-        );
+    fn only_an_https_worker_endpoint_is_used() {
+        let url = "https://feedback.example.com/v1/batches";
+        assert_eq!(feedback_endpoint(url), Some(url));
+        assert!(feedback_endpoint("http://feedback.example.com/v1/batches").is_none());
+        assert!(feedback_endpoint("https://feedback.example.com/other").is_none());
+        assert!(feedback_endpoint("https://localhost/v1/batches").is_none());
     }
 
     #[test]
-    fn consent_is_specific_to_the_destination() {
-        let url = "https://alpha.example.com/v1/batches";
-        let receipt = format!("{}\n{url}\n1234", "p".repeat(32));
+    fn consent_is_specific_to_the_destination_and_policy() {
+        let url = "https://feedback.example.com/v1/batches";
+        let receipt = format!("policy {POLICY_VERSION}\n{url}\n1234");
         assert!(valid_receipt(&receipt, url));
         assert!(!valid_receipt(
             &receipt,
             "https://other.example.com/v1/batches"
         ));
         assert!(!valid_receipt(&format!("{receipt}\n"), url));
+        let older = format!("policy {}\n{url}\n1234", POLICY_VERSION - 1);
+        assert!(!valid_receipt(&older, url));
+        // Consent given with an Alpha invitation needs consent to the policy.
+        assert!(!valid_receipt(&format!("{}\n{url}\n1234", "p".repeat(32)), url));
+    }
+
+    #[test]
+    fn batches_carry_the_policy_version() {
+        let body: Value = serde_json::from_str(&batch_body(&[json!({ "reading": "あ", "text": "亜" })])).unwrap();
+        assert_eq!(body["schema"], 2);
+        assert_eq!(body["policy"], POLICY_VERSION);
+        assert_eq!(body["version"], VERSION);
+        assert_eq!(body["records"][0]["text"], "亜");
     }
 
     #[test]
