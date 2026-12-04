@@ -189,15 +189,12 @@ pub fn ui(
                         let mut bg_pct =
                             (user_theme.bg_alpha.clamp(MIN_BG_ALPHA, 1.0) * 100.0).round() as u32;
                         ui.label("背景の不透明度");
-                        if ui
-                            .add(
-                                egui::Slider::new(
-                                    &mut bg_pct,
-                                    (MIN_BG_ALPHA * 100.0) as u32..=100,
-                                )
+                        if sweet_ui::slider(
+                            ui,
+                            egui::Slider::new(&mut bg_pct, (MIN_BG_ALPHA * 100.0) as u32..=100)
                                 .suffix("%"),
-                            )
-                            .changed()
+                        )
+                        .changed()
                         {
                             user_theme.bg_alpha = (bg_pct as f32 / 100.0).clamp(MIN_BG_ALPHA, 1.0);
                             edited = true;
@@ -207,8 +204,7 @@ pub fn ui(
                         let mut hover_pct =
                             (user_theme.hover_alpha.clamp(0.0, 0.5) * 100.0).round() as u32;
                         ui.label("選択行の不透明度");
-                        if ui
-                            .add(egui::Slider::new(&mut hover_pct, 0..=50).suffix("%"))
+                        if sweet_ui::slider(ui, egui::Slider::new(&mut hover_pct, 0..=50).suffix("%"))
                             .changed()
                         {
                             user_theme.hover_alpha = (hover_pct as f32 / 100.0).clamp(0.0, 0.5);
@@ -222,15 +218,12 @@ pub fn ui(
                                 .panel_padding
                                 .clamp(MIN_PANEL_PADDING, MAX_PANEL_PADDING);
                             ui.label("パネルの余白");
-                            if ui
-                                .add(
-                                    egui::Slider::new(
-                                        &mut pad,
-                                        MIN_PANEL_PADDING..=MAX_PANEL_PADDING,
-                                    )
+                            if sweet_ui::slider(
+                                ui,
+                                egui::Slider::new(&mut pad, MIN_PANEL_PADDING..=MAX_PANEL_PADDING)
                                     .suffix("px"),
-                                )
-                                .changed()
+                            )
+                            .changed()
                             {
                                 user_theme.panel_padding = pad;
                                 edited = true;

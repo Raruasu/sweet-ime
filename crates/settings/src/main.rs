@@ -826,7 +826,8 @@ impl App {
                 |ui| {
                     ui.add_enabled_ui(self.opts.live_conversion, |ui| {
                         ui.spacing_mut().slider_width = 140.0;
-                        let resp = ui.add(
+                        let resp = sweet_ui::slider(
+                            ui,
                             egui::Slider::new(
                                 &mut self.opts.live_debounce_ms,
                                 0..=Options::MAX_LIVE_DEBOUNCE_MS,

@@ -132,7 +132,7 @@ impl FontPicker {
                 "fcitx5 の候補ウィンドウの文字サイズを変えます。",
                 |ui| {
                     let unit = if self.font_size_px { "px" } else { "pt" };
-                    let resp = ui.add(egui::Slider::new(&mut self.font_size, 8..=24).suffix(unit));
+                    let resp = sweet_ui::slider(ui, egui::Slider::new(&mut self.font_size, 8..=24).suffix(unit));
                     if resp.drag_stopped() || (resp.changed() && !resp.dragged()) {
                         *status = Some(
                             match crate::fcitx_theme::apply_candidate_font_size(self.font_size) {
