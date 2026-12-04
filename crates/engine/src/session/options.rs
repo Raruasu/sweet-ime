@@ -74,6 +74,14 @@ pub struct Options {
     pub animation_speed: AnimationSpeed,
     /// Animate a rainbow border on the Windows candidate window.
     pub gaming_mode: bool,
+    /// Corner radius of the fcitx5 candidate window, in pixels (0..=16).
+    pub candidate_corner_radius: u8,
+    /// Border width of the fcitx5 candidate window, in tenths of a pixel (5..=30; config 0.5..=3.0).
+    pub candidate_border_width: u16,
+    /// Strength of the fcitx5 candidate window's drop shadow, in percent (0..=200; 100 is the default).
+    pub candidate_shadow: u16,
+    /// Border width of the fcitx5 candidate window in gaming mode, in tenths of a pixel (5..=30; config 0.5..=3.0).
+    pub candidate_gaming_border_width: u16,
     /// Look for a newer release on GitHub (settings app and sign-in).
     pub update_check: bool,
     /// Offer dates and times for readings such as きょう and いま.
@@ -119,6 +127,10 @@ impl Default for Options {
             window_fade: true,
             animation_speed: AnimationSpeed::Fast,
             gaming_mode: false,
+            candidate_corner_radius: 8,
+            candidate_border_width: 10,
+            candidate_shadow: 100,
+            candidate_gaming_border_width: 18,
             update_check: true,
             dates: true,
             emoji: true,
@@ -171,6 +183,27 @@ impl Options {
                     o.animation_speed = AnimationSpeed::from_id(v).unwrap_or_default()
                 }
                 "gaming_mode" => o.gaming_mode = on,
+                "candidate_corner_radius" => {
+                    if let Ok(x) = v.trim().parse::<u8>() {
+                        o.candidate_corner_radius = x.min(16);
+                    }
+                }
+                "candidate_border_width" => {
+                    if let Some(x) = v.trim().parse::<f32>().ok().filter(|x| x.is_finite()) {
+                        o.candidate_border_width = (x * 10.0).round().clamp(5.0, 30.0) as u16;
+                    }
+                }
+                "candidate_shadow" => {
+                    if let Some(x) = v.trim().parse::<f32>().ok().filter(|x| x.is_finite()) {
+                        o.candidate_shadow = (x * 100.0).round().clamp(0.0, 200.0) as u16;
+                    }
+                }
+                "candidate_gaming_border_width" => {
+                    if let Some(x) = v.trim().parse::<f32>().ok().filter(|x| x.is_finite()) {
+                        o.candidate_gaming_border_width =
+                            (x * 10.0).round().clamp(5.0, 30.0) as u16;
+                    }
+                }
                 "update_check" => o.update_check = on,
                 "dates" => o.dates = on,
                 "emoji" => o.emoji = on,
@@ -207,6 +240,10 @@ impl Options {
              window_fade = {}
              animation_speed = {}
              gaming_mode = {}
+             candidate_corner_radius = {}
+             candidate_border_width = {}
+             candidate_shadow = {}
+             candidate_gaming_border_width = {}
              update_check = {}
              dates = {}
              emoji = {}
@@ -233,6 +270,10 @@ impl Options {
             b(self.window_fade),
             self.animation_speed.id(),
             b(self.gaming_mode),
+            self.candidate_corner_radius,
+            self.candidate_border_width as f32 / 10.0,
+            self.candidate_shadow as f32 / 100.0,
+            self.candidate_gaming_border_width as f32 / 10.0,
             b(self.update_check),
             b(self.dates),
             b(self.emoji),
@@ -280,6 +321,10 @@ mod tests {
             window_fade: false,
             animation_speed: super::AnimationSpeed::Slow,
             gaming_mode: true,
+            candidate_corner_radius: 12,
+            candidate_border_width: 20,
+            candidate_shadow: 50,
+            candidate_gaming_border_width: 25,
             update_check: false,
             dates: false,
             emoji: true,
@@ -310,6 +355,23 @@ mod tests {
             crate::Theme::Default
         );
         assert!(Options::parse("private_mode = on").private_mode);
+        assert_eq!(
+            Options::parse("candidate_corner_radius = 99").candidate_corner_radius,
+            16
+        );
+        assert_eq!(
+            Options::parse("candidate_corner_radius = -1").candidate_corner_radius,
+            8
+        );
+        assert_eq!(
+            Options::parse("candidate_border_width = 0").candidate_border_width,
+            5
+        );
+        assert_eq!(Options::parse("candidate_shadow = -1").candidate_shadow, 0);
+        assert_eq!(
+            Options::parse("candidate_gaming_border_width = 0").candidate_gaming_border_width,
+            5
+        );
         assert!(!Options::parse("private_mode = off").private_mode);
     }
 }

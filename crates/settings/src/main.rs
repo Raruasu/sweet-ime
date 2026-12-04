@@ -613,6 +613,66 @@ impl eframe::App for App {
                                         toggle(ui, &mut self.opts.gaming_mode).changed();
                                 },
                             );
+                            #[cfg(not(windows))]
+                            {
+                                setting_divider(ui);
+                                setting_row(
+                                    ui,
+                                    "候補ウィンドウの角丸",
+                                    "候補ウィンドウの四隅の丸みです（0〜16px）。",
+                                    |ui| {
+                                        let mut radius = self.opts.candidate_corner_radius;
+                                        if ui.add(egui::Slider::new(&mut radius, 0..=16).suffix("px")).changed() {
+                                            self.opts.candidate_corner_radius = radius;
+                                            display_changed = true;
+                                        }
+                                    },
+                                );
+                                setting_divider(ui);
+                                setting_row(
+                                    ui,
+                                    "枠線の太さ",
+                                    "候補ウィンドウの枠線の太さです（0.5〜3.0px）。",
+                                    |ui| {
+                                        let mut width = self.opts.candidate_border_width as f32 / 10.0;
+                                        if ui.add(egui::Slider::new(&mut width, 0.5..=3.0).step_by(0.1).suffix("px")).changed() {
+                                            self.opts.candidate_border_width = (width * 10.0).round() as u16;
+                                            display_changed = true;
+                                        }
+                                    },
+                                );
+                                setting_divider(ui);
+                                setting_row(
+                                    ui,
+                                    "影の濃さ",
+                                    "候補ウィンドウの影の濃さです。0%で影を消します。",
+                                    |ui| {
+                                        let mut shadow = self.opts.candidate_shadow;
+                                        if ui.add(egui::Slider::new(&mut shadow, 0..=200).suffix("%")).changed() {
+                                            self.opts.candidate_shadow = shadow;
+                                            display_changed = true;
+                                        }
+                                    },
+                                );
+                                setting_divider(ui);
+                                setting_row(
+                                    ui,
+                                    "ゲーミングモードの枠線の太さ",
+                                    "ゲーミングモードの虹色の枠線の太さです（0.5〜3.0px）。",
+                                    |ui| {
+                                        let mut width =
+                                            self.opts.candidate_gaming_border_width as f32 / 10.0;
+                                        if ui
+                                            .add(egui::Slider::new(&mut width, 0.5..=3.0).step_by(0.1).suffix("px"))
+                                            .changed()
+                                        {
+                                            self.opts.candidate_gaming_border_width =
+                                                (width * 10.0).round() as u16;
+                                            display_changed = true;
+                                        }
+                                    },
+                                );
+                            }
                         });
                         if display_changed {
                             self.save();

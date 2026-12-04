@@ -418,6 +418,10 @@ pub struct SweetUiTheme {
     pub dark: bool,
     pub gaming_mode: bool,
     pub window_fade: bool,
+    pub corner_radius: f32,
+    pub border_width: f32,
+    pub shadow: f32,
+    pub gaming_border_width: f32,
 }
 
 /// Loads the active Sweet IME theme (including custom User Theme and opacity)
@@ -444,6 +448,10 @@ pub unsafe extern "C" fn sweet_ui_load_theme(out: *mut SweetUiTheme) {
             dark: true,
             gaming_mode: false,
             window_fade: true,
+            corner_radius: 8.0,
+            border_width: 1.0,
+            shadow: 1.0,
+            gaming_border_width: 1.8,
         },
         || {
             let opts = sweet_engine::paths::load_options();
@@ -473,6 +481,10 @@ pub unsafe extern "C" fn sweet_ui_load_theme(out: *mut SweetUiTheme) {
                 dark: c.dark,
                 gaming_mode: opts.gaming_mode,
                 window_fade: opts.window_fade,
+                corner_radius: opts.candidate_corner_radius as f32,
+                border_width: opts.candidate_border_width as f32 / 10.0,
+                shadow: opts.candidate_shadow as f32 / 100.0,
+                gaming_border_width: opts.candidate_gaming_border_width as f32 / 10.0,
             }
         },
     );
