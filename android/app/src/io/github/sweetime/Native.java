@@ -109,8 +109,12 @@ final class Native {
     /** The compiled-in Alpha feedback destination, or null when this build cannot send. */
     static native String feedbackEndpoint();
     static native boolean feedbackConsented(String path);
-    /** Records consent with the invite code; false if it is invalid or cannot be saved. */
-    static native boolean feedbackEnable(String path, String invite);
+    /** Records consent to the current privacy policy; false if it cannot be saved. */
+    static native boolean feedbackEnable(String path);
+    /** The privacy policy version that consent covers. */
+    static native int feedbackPolicyVersion();
+    /** The URL of the privacy policy the consent screen links to. */
+    static native String feedbackPolicyUrl();
     static native boolean feedbackDisable(String path);
 
     /** The Alpha feedback state for the debug menu, as lines of text. */
@@ -119,12 +123,12 @@ final class Native {
     static native boolean feedbackSendTest(String consentPath);
 
     /**
-     * Posts one Alpha feedback batch and returns the HTTP status, or -1 if it
+     * Posts one feedback batch and returns the HTTP status, or -1 if it
      * could not connect. Called by the engine on its worker thread, never on
      * the main thread.
      */
     @SuppressWarnings("unused")
-    static int upload(String url, String invite, String body) {
+    static int upload(String url, String body) {
         java.net.HttpURLConnection connection = null;
         try {
             java.net.URL target = new java.net.URL(url);
@@ -136,7 +140,6 @@ final class Native {
             connection.setReadTimeout(10000);
             connection.setRequestMethod("POST");
             connection.setDoOutput(true);
-            connection.setRequestProperty("Authorization", "Bearer " + invite);
             connection.setRequestProperty("Content-Type", "application/json");
             byte[] data = body.getBytes(java.nio.charset.StandardCharsets.UTF_8);
             connection.setFixedLengthStreamingMode(data.length);
@@ -145,7 +148,7 @@ final class Native {
             }
             return connection.getResponseCode();
         } catch (Exception e) {
-            android.util.Log.w("SweetIME", "Alpha feedback upload failed: " + e.getClass().getSimpleName());
+            android.util.Log.w("SweetIME", "Feedback upload failed: " + e.getClass().getSimpleName());
             return -1;
         } finally {
             if (connection != null) connection.disconnect();

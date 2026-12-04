@@ -26,7 +26,6 @@ Mozc `evaluation.tsv`（397 件）では、ラティスのみ **76.8%** に対�
 ### Windows
 - **ホットスワップ更新**: 起動中のアプリごとに 1 回まで、アプリを再起動せずに新しいコアへ切り替えられます（それ以降の更新はアプリ再起動で反映）。
 - **インストーラーのプレビュー**: `SweetIME-Setup.exe --preview` でシステムを変更せずに画面を確認できます。
-- **プレリリース版フィードバック**: Windows のプレリリース版では[オプトインの変換フィードバック](../contrib/alpha-feedback/README.md)を利用できます。
 
 ### Linux (fcitx5)
 - **インストーラーのオプション**: `install.sh` は `--prefix <dir>`、`--addon-dir <dir>`、`--uninstall` に対応しています。

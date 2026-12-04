@@ -964,59 +964,70 @@ public final class SettingsActivity extends Activity {
         refreshReports();
     }
 
-    // ---- Alpha feedback ----
+    // ---- Conversion data feedback ----
 
     /** Read by the engine as config_dir()/alpha-feedback-consent.txt. */
     private String feedbackConsentFile() {
         return new File(new File(getFilesDir(), "sweet-ime"), "alpha-feedback-consent.txt").getAbsolutePath();
     }
 
-    /** Opt-in sending of confirmed conversions; only Alpha builds with a destination show it. */
+    /** Opt-in sending of confirmed conversions; only builds with a destination show it. */
     private void alphaFeedbackSection() {
         String endpoint = Native.feedbackEndpoint();
         if (endpoint == null) return;
-        LinearLayout c = card("Alpha 版の変換データ提供");
+        LinearLayout c = card("変換データの提供");
         for (String line : new String[] {
-                "同意すると、確定した日本語の読みと変換結果、候補を選び直した場合は最初の候補を、自動でまとめて開発者に送ります。",
-                "パスワード欄、メールアドレスや URL、氏名などの入力欄、学習しないよう求める欄(シークレットタブなど)は対象外です。ブラウザの Web ページの入力欄は対象になり、サイトが種類を指定していない氏名・住所欄も含まれることがあります。送信対象には日本語の氏名や内容が含まれることがあります。",
-                "送信先では報告を非公開で保存し、30日で削除対象になります。同意を取り消すと以後の収集と送信が止まります。送信中・送信済みのデータは取り消せません。"}) {
+                "同意すると、確定した日本語の読みと変換結果、候補を選び直した場合は最初の候補を、自動でまとめて開発者に送ります。データは辞書と候補の順位の改善や、変換モデルの学習と評価に使います。",
+                "パスワード欄、メールアドレスや URL、氏名などの入力欄、学習しないよう求める欄(シークレットタブなど)は対象外です。英字や数字を含む変換も送りません。ブラウザの Web ページの入力欄は対象になり、サイトが種類を指定していない氏名・住所欄も含まれることがあります。送る内容に氏名などの個人に関する情報が含まれることがあります。",
+                "前後の文章、アプリ名、端末を識別する ID は送りません。送信先(Cloudflare)では非公開で保存し、30日で自動で削除します。データを第三者に提供したり、公開したりしません。",
+                "同意はいつでも取り消せます。取り消すと以後の記録と送信が止まります。送信中・送信済みのデータは、送った人を識別できないため取り消せません。"}) {
             TextView t = text(line, 13, theme.subText);
             t.setPadding(0, 0, 0, dp(6));
             c.addView(t);
         }
+        Button policy = tonalButton("プライバシーポリシーを読む");
+        policy.setOnClickListener(v -> open(Native.feedbackPolicyUrl()));
+        c.addView(policy);
         c.addView(text(endpoint, 12, theme.subText));
         TextView status = text("", 15, theme.text);
         status.setPadding(0, dp(8), 0, dp(4));
         c.addView(status);
-        EditText invite = reportField("招待コード");
-        invite.setInputType(android.text.InputType.TYPE_CLASS_TEXT
-                | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        invite.setFilters(new android.text.InputFilter[] {new android.text.InputFilter.LengthFilter(128)});
-        c.addView(invite);
+        android.widget.CheckBox agree = new android.widget.CheckBox(this);
+        agree.setText("上の内容とプライバシーポリシーを読み、同意します");
+        agree.setTextColor(theme.text);
+        agree.setButtonTintList(ColorStateList.valueOf(theme.accent));
+        c.addView(agree);
         Button enable = button("同意して提供を開始");
         Button disable = tonalButton("同意を取り消す");
         c.addView(enable);
         c.addView(disable);
         Runnable refresh = () -> {
             boolean on = Native.feedbackConsented(feedbackConsentFile());
-            status.setText(on ? "データ提供に同意済み" : "データ提供はオフです");
-            invite.setVisibility(on ? View.GONE : View.VISIBLE);
+            status.setText(on
+                    ? "データの提供に同意済み(プライバシーポリシー 第" + Native.feedbackPolicyVersion() + "版)"
+                    : "データの提供はオフです");
+            agree.setChecked(false);
+            agree.setVisibility(on ? View.GONE : View.VISIBLE);
             enable.setVisibility(on ? View.GONE : View.VISIBLE);
+            enable.setEnabled(false);
+            enable.setAlpha(0.5f);
             disable.setVisibility(on ? View.VISIBLE : View.GONE);
         };
+        agree.setOnCheckedChangeListener((b, checked) -> {
+            enable.setEnabled(checked);
+            enable.setAlpha(checked ? 1f : 0.5f);
+        });
         enable.setOnClickListener(v -> {
-            String code = invite.getText().toString().trim();
-            if (code.isEmpty() || !Native.feedbackEnable(feedbackConsentFile(), code)) {
-                Toast.makeText(this, "招待コードを確認してください。設定を保存できませんでした。", Toast.LENGTH_SHORT).show();
+            if (!agree.isChecked() || !Native.feedbackEnable(feedbackConsentFile())) {
+                Toast.makeText(this, "設定を保存できませんでした。", Toast.LENGTH_SHORT).show();
                 return;
             }
-            invite.setText("");
-            Toast.makeText(this, "データ提供を開始しました。", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "データの提供を開始しました。", Toast.LENGTH_SHORT).show();
             refresh.run();
         });
         disable.setOnClickListener(v -> {
             boolean ok = Native.feedbackDisable(feedbackConsentFile());
-            Toast.makeText(this, ok ? "データ提供を停止しました。" : "データ提供を停止できませんでした。",
+            Toast.makeText(this, ok ? "データの提供を停止しました。" : "データの提供を停止できませんでした。",
                     Toast.LENGTH_SHORT).show();
             refresh.run();
         });
@@ -1024,7 +1035,7 @@ public final class SettingsActivity extends Activity {
         feedbackDebugMenu(c);
     }
 
-    /** Alpha only: what the keyboard has queued and sent in this process. */
+    /** What the keyboard has queued and sent in this process. */
     private void feedbackDebugMenu(LinearLayout c) {
         TextView title = text("送信のデバッグ", 15, theme.text);
         title.setPadding(0, dp(16), 0, dp(4));
