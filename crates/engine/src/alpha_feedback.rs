@@ -20,11 +20,18 @@ pub const POLICY_VERSION: u32 = 1;
 /// The privacy policy the consent screen links to.
 pub const POLICY_URL: &str = "https://github.com/frost-1256/sweet-ime/blob/main/PRIVACY.md";
 
+/// Which fields the desktop frontends leave out, as the consent screen says.
+#[cfg(not(target_os = "linux"))]
+const EXCLUDED_FIELDS: &str = "パスワード・PIN・プライベート欄と、ふつうの文章用だと確認できない入力欄は対象外です。";
+#[cfg(target_os = "linux")]
+const EXCLUDED_FIELDS: &str = "アプリがパスワード・機密・メールアドレス・URL・氏名・電話番号・数字・日付などの欄だと伝えている入力欄は対象外です。種類を伝えていない入力欄は対象になります。";
+
 /// What the consent screen shows before the user agrees, one paragraph per
 /// item. Android shows its own text for its field rules.
-pub const NOTICE: [&str; 4] = [
+pub const NOTICE: [&str; 5] = [
     "同意すると、確定した日本語の読みと変換結果、候補を選び直した場合は最初の候補を、自動でまとめて開発者に送ります。データは辞書と候補の順位の改善や、変換モデルの学習と評価に使います。",
-    "パスワード・PIN・プライベート欄と、入力欄の種類を確認できない場合は対象外です。英字や数字を含む変換も送りません。それでも、送る内容に氏名などの個人に関する情報が含まれることがあります。",
+    EXCLUDED_FIELDS,
+    "プライベートモードの間と、英字や数字を含む変換は送りません。それでも、送る内容に氏名などの個人に関する情報が含まれることがあります。",
     "前後の文章、アプリ名、端末を識別する ID は送りません。送信先(Cloudflare)では非公開で保存し、30日で自動で削除します。データを第三者に提供したり、公開したりしません。",
     "同意はいつでも取り消せます。取り消すと以後の記録と送信が止まります。送信中・送信済みのデータは、送った人を識別できないため取り消せません。",
 ];
