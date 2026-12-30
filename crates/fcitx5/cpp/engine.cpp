@@ -779,6 +779,7 @@ void SweetEngine::updateUI(fcitx::InputContext *ic, SweetContext *ctx) {
     segments.clear();
     segmentsProperty->has_page_info = false;
     segmentsProperty->page_start = 0;
+    segmentsProperty->page_size = 0;
     segmentsProperty->total = 0;
     segmentsProperty->suggestion = false;
     const uint32_t spans = sweet_preedit_span_count(ctx);
@@ -840,6 +841,7 @@ void SweetEngine::updateUI(fcitx::InputContext *ic, SweetContext *ctx) {
         panel.setCandidateList(std::move(list));
         segmentsProperty->has_page_info = true;
         segmentsProperty->page_start = static_cast<int>(first);
+        segmentsProperty->page_size = static_cast<int>(sweet_candidate_page_size(ctx));
         segmentsProperty->total = static_cast<int>(sweet_candidate_total(ctx));
         segmentsProperty->suggestion = suggestion;
         const std::string footer =

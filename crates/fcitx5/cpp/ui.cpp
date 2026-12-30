@@ -165,6 +165,8 @@ struct PanelSnapshot {
     // indicator falls back to the aux down text as provided.
     bool has_page_info = false;
     int page_start = 0;
+    // Candidates per page as the engine cut this page (segments.h).
+    int page_size = 0;
     int total = 0;
     bool suggestion = false;
 };
@@ -907,7 +909,10 @@ public:
             // Ellipsize to the item's column when max_width (or a narrow
             // column) leaves less room than the text needs.
             const double avail = (prefs_.vertical ? r.w : highlightW(r)) - (tx - r.x) - padH;
-            setEllipsize(layout, avail);
+            // A non-positive width means "no room", not setEllipsize's
+            // "restore natural width": keep at least a sliver so a narrow
+            // max_width / column ellipsizes instead of overflowing.
+            setEllipsize(layout, std::max(avail, 1.0));
             int tw = 0, th = 0;
             pango_layout_get_pixel_size(layout, &tw, &th);
             showText(cr, layout, tx, r.y + (r.h - th) * 0.5, theme_.text, fade);
@@ -1034,21 +1039,25 @@ private:
 
     // The supplement / page indicator text. Empty when the supplement is
     // off or the indicator is hidden. Style 0 is the aux down text as
-    // provided; 1 is the page number, 2 the position in the whole list.
-    // Predictions keep their hint text in every style.
+    // provided (position / total for conversion, the Tab hint for
+    // predictions); 1 is the page number, 2 the position in the whole
+    // list, and those two apply to predictions as well, so `count` is not
+    // just `current` under another name. Page numbers are derived from
+    // the snapshot's page size -- the size the engine cut this page with
+    // -- not from the theme config, whose re-read can land mid-edit and
+    // disagree with page_start.
     std::string footerText() const {
         if (!theme_.supplement_show || theme_.page_indicator_position == 4) return std::string();
-        if (theme_.page_indicator_style == 0 || !snap_.has_page_info || snap_.suggestion ||
-            snap_.total <= 0) {
+        if (theme_.page_indicator_style == 0 || !snap_.has_page_info || snap_.total <= 0) {
             return snap_.aux_down;
         }
         if (theme_.page_indicator_style == 1) {
-            const int pageSize = std::clamp(static_cast<int>(theme_.page_size), 1, 9);
+            const int pageSize = std::clamp(snap_.page_size, 1, 9);
             const int pages = (snap_.total + pageSize - 1) / pageSize;
             const int page = std::min(pages, snap_.page_start / pageSize + 1);
             return std::to_string(page) + " / " + std::to_string(pages);
         }
-        const int pos = snap_.page_start + std::max(snap_.cursor, 0) + 1;
+        const int pos = std::min(snap_.total, snap_.page_start + std::max(snap_.cursor, 0) + 1);
         return std::to_string(pos) + " / " + std::to_string(snap_.total);
     }
 
@@ -1110,8 +1119,10 @@ private:
         }
     }
 
-    // The background image (PNG), cached by path and modification time.
-    // Checked at most twice a second so animation frames stay cheap.
+    // The background image (PNG), cached by path, inode, size and
+    // modification time. Checked at most twice a second so animation
+    // frames stay cheap. Only regular files are loaded: a FIFO or device
+    // named *.png would block or worse inside the PNG reader.
     void paintBackgroundImage(cairo_t *cr, double cardX, double cardY, double cardW,
                               double cardH, double fade, Clock::time_point now) {
         const double opacity = std::clamp(theme_.background_image_opacity, 0.0f, 1.0f);
@@ -1121,13 +1132,19 @@ private:
             const char *pathPtr = sweet_ui_background_image_path();
             const std::string path = pathPtr ? pathPtr : "";
             struct stat st {};
-            const bool haveStat = !path.empty() && ::stat(path.c_str(), &st) == 0;
+            const bool haveStat = !path.empty() && ::stat(path.c_str(), &st) == 0 &&
+                                  S_ISREG(st.st_mode);
             const int64_t mtime = haveStat ? static_cast<int64_t>(st.st_mtime) : 0;
             const int64_t mtimeNs = haveStat ? static_cast<int64_t>(st.st_mtim.tv_nsec) : 0;
-            if (path != bgImagePath_ || mtime != bgImageMtime_ || mtimeNs != bgImageMtimeNs_) {
+            const int64_t fileSize = haveStat ? static_cast<int64_t>(st.st_size) : 0;
+            const uint64_t inode = haveStat ? static_cast<uint64_t>(st.st_ino) : 0;
+            if (path != bgImagePath_ || mtime != bgImageMtime_ || mtimeNs != bgImageMtimeNs_ ||
+                fileSize != bgImageSize_ || inode != bgImageInode_) {
                 bgImagePath_ = path;
                 bgImageMtime_ = mtime;
                 bgImageMtimeNs_ = mtimeNs;
+                bgImageSize_ = fileSize;
+                bgImageInode_ = inode;
                 if (bgImage_) {
                     cairo_surface_destroy(bgImage_);
                     bgImage_ = nullptr;
@@ -1429,6 +1446,8 @@ private:
     std::string bgImagePath_;
     int64_t bgImageMtime_ = 0;
     int64_t bgImageMtimeNs_ = 0;
+    int64_t bgImageSize_ = 0;
+    uint64_t bgImageInode_ = 0;
     Clock::time_point lastBgImageCheck_{};
     cairo_surface_t *measureSurf_ = nullptr;
     cairo_t *measureCr_ = nullptr;
@@ -2808,6 +2827,7 @@ public:
             const auto *page = static_cast<sweetime::SegmentsProperty *>(property);
             snap.has_page_info = page->has_page_info;
             snap.page_start = page->page_start;
+            snap.page_size = page->page_size;
             snap.total = page->total;
             snap.suggestion = page->suggestion;
         }

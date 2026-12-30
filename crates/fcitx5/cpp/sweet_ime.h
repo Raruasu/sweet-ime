@@ -98,6 +98,7 @@ uint32_t sweet_candidate_count(SweetContext *ctx);
 const char *sweet_candidate(SweetContext *ctx, uint32_t i);
 int32_t sweet_candidate_cursor(SweetContext *ctx);
 uint32_t sweet_candidate_page_start(SweetContext *ctx);
+uint32_t sweet_candidate_page_size(SweetContext *ctx);
 uint32_t sweet_candidate_total(SweetContext *ctx);
 uint32_t sweet_candidate_kind(SweetContext *ctx);
 
@@ -152,7 +153,6 @@ typedef struct SweetUiTheme {
     bool background_blur;
     uint32_t background_image_fit;
     float background_image_opacity;
-    uint32_t page_size;
     uint32_t max_width;
     uint32_t columns;
     bool scrollbar_show;

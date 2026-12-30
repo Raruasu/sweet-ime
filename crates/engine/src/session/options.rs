@@ -313,12 +313,15 @@ impl PageIndicatorPosition {
 /// What the page indicator in the fcitx5 candidate window shows (#195 M3).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PageIndicatorStyle {
-    /// The current aux text (for example `1 / 9` or `Tab`).
+    /// The current aux text: the selected position over the total for
+    /// conversion candidates (for example `1 / 9`), the `Tab` hint for
+    /// predictions.
     #[default]
     Current,
-    /// Page numbers, as `1 / 3`.
+    /// Page numbers, as `1 / 3`, for predictions too.
     Page,
-    /// The selected position over the total, as `4 / 25`.
+    /// The selected position over the total, as `4 / 25`, for predictions
+    /// too (where `Current` shows the `Tab` hint instead).
     Count,
 }
 
@@ -804,7 +807,8 @@ pub struct Options {
     /// neither export nor import it.
     pub candidate_page_size: u8,
     /// Widest the fcitx5 candidate window may grow, in pixels (0 = no limit,
-    /// otherwise 200..=2000). Not part of theme bundles.
+    /// otherwise 200..=2000). Not part of theme bundles. Writers omit the
+    /// key when it is 0, and normalize any other value into range.
     pub candidate_max_width: u16,
     /// Columns of the vertical candidate grid (1..=4). Behaviour, not
     /// display: theme bundles neither export nor import it.
@@ -929,6 +933,16 @@ impl Default for Options {
 }
 
 impl Options {
+    /// `candidate_max_width` as it takes effect: 0 (no limit) stays 0, any
+    /// other value is clamped to 200..=2000. Parsing and every writer go
+    /// through this, so a value built in code cannot bypass the range.
+    pub fn normalized_candidate_max_width(&self) -> u16 {
+        match self.candidate_max_width {
+            0 => 0,
+            n => n.clamp(200, 2000),
+        }
+    }
+
     /// Maximum supported value for [`Options::live_debounce_ms`].
     pub const MAX_LIVE_DEBOUNCE_MS: u32 = MAX_LIVE_DEBOUNCE_MS;
 
@@ -1356,9 +1370,9 @@ impl Options {
             b(self.candidate_background_blur),
             self.candidate_background_image_fit.id(),
             self.candidate_background_image_opacity as f32 / 100.0,
-            self.candidate_page_size,
-            self.candidate_max_width,
-            self.candidate_columns,
+            self.candidate_page_size.clamp(1, 9),
+            self.normalized_candidate_max_width(),
+            self.candidate_columns.clamp(1, 4),
             b(self.candidate_scrollbar_show),
             self.candidate_scrollbar_width as f32 / 10.0,
             b(self.update_check),

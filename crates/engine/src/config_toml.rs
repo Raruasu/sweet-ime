@@ -401,10 +401,14 @@ pub fn options_to_table(o: &Options) -> Table {
         "candidate_page_size".into(),
         Value::Integer(i64::from(o.candidate_page_size.clamp(1, 9))),
     );
-    t.insert(
-        "candidate_max_width".into(),
-        Value::Integer(i64::from(o.candidate_max_width)),
-    );
+    // Omitted when unlimited (the default), so saving from the settings
+    // app does not materialize a hand-written-only key the user never set.
+    if o.normalized_candidate_max_width() != 0 {
+        t.insert(
+            "candidate_max_width".into(),
+            Value::Integer(i64::from(o.normalized_candidate_max_width())),
+        );
+    }
     t.insert(
         "candidate_columns".into(),
         Value::Integer(i64::from(o.candidate_columns.clamp(1, 4))),
@@ -1667,6 +1671,16 @@ mod tests {
             Some("/tmp/wallpaper.png")
         );
         assert_eq!(options_from_table(root["options"].as_table().unwrap()), o);
+        // Unlimited max width is omitted, not written as 0, and an
+        // out-of-range value built in code is normalized on write.
+        let unlimited = options_to_table(&Options::default());
+        assert!(!unlimited.contains_key("candidate_max_width"));
+        assert_eq!(options_from_table(&unlimited).candidate_max_width, 0);
+        let narrow = options_to_table(&Options {
+            candidate_max_width: 100,
+            ..Options::default()
+        });
+        assert_eq!(narrow["candidate_max_width"].as_integer(), Some(200));
     }
 
     #[test]

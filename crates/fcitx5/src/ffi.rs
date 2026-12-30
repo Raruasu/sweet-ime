@@ -447,6 +447,16 @@ pub unsafe extern "C" fn sweet_candidate_page_start(p: *mut SweetContext) -> u32
     unsafe { with_ctx(p, 0, |c| c.snap.page_start) }
 }
 
+/// Candidates per page in the current list (0 when there is none). This is
+/// the page size the shown page was actually cut with.
+///
+/// # Safety
+/// `p` is a live context.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sweet_candidate_page_size(p: *mut SweetContext) -> u32 {
+    unsafe { with_ctx(p, 0, |c| c.snap.page_size) }
+}
+
 /// # Safety
 /// `p` is a live context.
 #[unsafe(no_mangle)]
@@ -516,7 +526,6 @@ pub struct SweetUiTheme {
     pub background_blur: bool,
     pub background_image_fit: u32,
     pub background_image_opacity: f32,
-    pub page_size: u32,
     pub max_width: u32,
     pub columns: u32,
     pub scrollbar_show: bool,
@@ -585,7 +594,6 @@ pub unsafe extern "C" fn sweet_ui_load_theme(out: *mut SweetUiTheme) {
             background_blur: true,
             background_image_fit: 0,
             background_image_opacity: 1.0,
-            page_size: 9,
             max_width: 0,
             columns: 1,
             scrollbar_show: false,
@@ -668,8 +676,7 @@ pub unsafe extern "C" fn sweet_ui_load_theme(out: *mut SweetUiTheme) {
                 background_blur: opts.candidate_background_blur,
                 background_image_fit: opts.candidate_background_image_fit.code(),
                 background_image_opacity: opts.candidate_background_image_opacity as f32 / 100.0,
-                page_size: u32::from(opts.candidate_page_size.clamp(1, 9)),
-                max_width: u32::from(opts.candidate_max_width),
+                max_width: u32::from(opts.normalized_candidate_max_width()),
                 columns: u32::from(opts.candidate_columns.clamp(1, 4)),
                 scrollbar_show: opts.candidate_scrollbar_show,
                 scrollbar_width: opts.candidate_scrollbar_width as f32 / 10.0,

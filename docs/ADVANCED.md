@@ -237,7 +237,7 @@ candidate_preedit_underline_width = 1.0 # その下線の太さ (0.25〜4.0)
 
 # M3（config.toml への手書きだけ）
 candidate_page_indicator_position = "bottom-right" # ページ表示の位置: "bottom-right", "bottom-left", "top-right", "top-left", "hidden"
-candidate_page_indicator_style = "current" # ページ表示の内容: "current" (従来表示), "page" (1 / 3), "count" (現在位置 / 総数)
+candidate_page_indicator_style = "current" # ページ表示の内容: "current" (従来表示。予測変換は Tab), "page" (1 / 3), "count" (現在位置 / 総数)。page / count は予測変換にも効く
 candidate_text_shadow = 0.0             # 候補文字の影の強さ (0〜2.0)
 candidate_text_outline_width = 0.0      # 候補文字の輪郭の太さ (0〜3.0)
 candidate_background_blur = true        # 背景のぼかし（下記の制限あり）
@@ -245,7 +245,7 @@ background_image = "/path/to/image.png" # 背景画像（PNG のみ。"~/" 展�
 candidate_background_image_fit = "cover" # 背景画像の収め方: "cover", "contain", "stretch"
 candidate_background_image_opacity = 1.0 # 背景画像の不透明度 (0〜1.0)
 candidate_page_size = 9                 # 1 ページの候補数 (1〜9)。動作設定のためテーマファイルには入らない
-candidate_max_width = 0                 # 候補ウィンドウの最大幅 px (0 = 無制限、それ以外 200〜2000)。テーマファイルには入らない
+candidate_max_width = 800               # 候補ウィンドウの最大幅 px (省略・0 = 無制限、それ以外 200〜2000)。テーマファイルには入らない
 candidate_columns = 1                   # 縦並びの列数 (1〜4)。動作設定のためテーマファイルには入らない
 candidate_scrollbar_show = false        # ページ進捗バーを表示する
 candidate_scrollbar_width = 4.0         # ページ進捗バーの太さ (1.0〜12.0)

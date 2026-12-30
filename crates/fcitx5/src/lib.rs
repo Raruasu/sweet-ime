@@ -238,6 +238,10 @@ struct Snapshot {
     candidates: Vec<CString>,
     cursor: i32,
     page_start: u32,
+    /// Candidates per page in the list this snapshot was taken from. The
+    /// page indicator must use this, not a config re-read: the two can
+    /// disagree while a hand-edited `candidate_page_size` is being picked up.
+    page_size: u32,
     total: u32,
     kind: u32,
 }
@@ -684,12 +688,14 @@ impl SweetContext {
         s.candidates.clear();
         s.cursor = -1;
         s.page_start = 0;
+        s.page_size = 0;
         s.total = 0;
         s.kind = 0;
         if let Some(list) = self.session.candidate_list() {
             let start = list.page_start();
             s.candidates.extend(list.page().iter().map(|t| cs(t)));
             s.page_start = start as u32;
+            s.page_size = list.page_size.max(1) as u32;
             s.total = list.items.len() as u32;
             match list.kind {
                 ListKind::Conversion => s.cursor = (list.selected - start) as i32,

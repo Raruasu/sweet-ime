@@ -30,9 +30,14 @@ public:
     bool has_page_info = false;
     // Absolute index of the first candidate on the page.
     int page_start = 0;
+    // Candidates per page, as the engine cut the shown page. The page
+    // indicator derives page numbers from this, never from a config
+    // re-read, which can disagree mid-edit.
+    int page_size = 0;
     // Candidates in total, across all pages.
     int total = 0;
-    // Predictions (no number labels); the footer is a hint, not a count.
+    // Predictions (no number labels). The `current` footer style shows
+    // the Tab hint for these; `page` / `count` still show numbers.
     bool suggestion = false;
 };
 
