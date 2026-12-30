@@ -297,6 +297,7 @@ impl SweetContext {
             c.apply_options(&o);
         }
         self.session.options = o;
+        self.session.page_size = usize::from(o.candidate_page_size.clamp(1, 9));
         self.session.private = o.private_fields && self.private_field;
         self.keymap = paths::load_keymap();
         paths::apply_romaji_table();
