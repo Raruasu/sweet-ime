@@ -375,7 +375,7 @@ mod tests {
         }
         // The display fields do round-trip.
         let parsed = parse(&text).expect("parses").display.expect("has display");
-        assert_eq!(parsed.candidate_highlight_slide, false);
+        assert!(!parsed.candidate_highlight_slide);
         assert_eq!(parsed.candidate_gaming_colors[3], [10, 11, 12]);
         assert_eq!(
             parsed.candidate_page_size,
