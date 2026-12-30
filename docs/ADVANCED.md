@@ -237,7 +237,7 @@ candidate_preedit_underline_width = 1.0 # その下線の太さ (0.25〜4.0)
 
 # M3（config.toml への手書きだけ）
 candidate_page_indicator_position = "bottom-right" # ページ表示の位置: "bottom-right", "bottom-left", "top-right", "top-left", "hidden"
-candidate_page_indicator_style = "current" # ページ表示の内容: "current" (従来表示。予測変換は Tab), "page" (1 / 3), "count" (現在位置 / 総数)。page / count は予測変換にも効く
+candidate_page_indicator_style = "current" # ページ表示の内容: "current" (従来表示。予測変換は Tab), "page" (1 / 3), "count" (現在位置 / 総数。未選択時は 0 / 総数)。page / count は予測変換にも効く
 candidate_text_shadow = 0.0             # 候補文字の影の強さ (0〜2.0)
 candidate_text_outline_width = 0.0      # 候補文字の輪郭の太さ (0〜3.0)
 candidate_background_blur = true        # 背景のぼかし（下記の制限あり）

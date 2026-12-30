@@ -1042,7 +1042,9 @@ private:
     // provided (position / total for conversion, the Tab hint for
     // predictions); 1 is the page number, 2 the position in the whole
     // list, and those two apply to predictions as well, so `count` is not
-    // just `current` under another name. Page numbers are derived from
+    // just `current` under another name. With nothing selected yet
+    // (cursor < 0, as in predictions) count shows 0 / total rather than
+    // claiming the first candidate. Page numbers are derived from
     // the snapshot's page size -- the size the engine cut this page with
     // -- not from the theme config, whose re-read can land mid-edit and
     // disagree with page_start.
@@ -1057,7 +1059,9 @@ private:
             const int page = std::min(pages, snap_.page_start / pageSize + 1);
             return std::to_string(page) + " / " + std::to_string(pages);
         }
-        const int pos = std::min(snap_.total, snap_.page_start + std::max(snap_.cursor, 0) + 1);
+        const int pos = snap_.cursor < 0
+                            ? 0
+                            : std::min(snap_.total, snap_.page_start + snap_.cursor + 1);
         return std::to_string(pos) + " / " + std::to_string(snap_.total);
     }
 
